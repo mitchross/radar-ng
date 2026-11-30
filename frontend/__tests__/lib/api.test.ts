@@ -226,8 +226,8 @@ describe("fetchBriefing", () => {
   const { fetchBriefing } = jest.requireActual("../../src/lib/api");
 
   it("returns the briefing when the server has one", async () => {
-    mockFetch.mockResolvedValueOnce({ ok: true, json: async () => ({ available: true, headline: "Dry evening", body: "No rain tonight.", model: "qwen3.8-27b" }) });
-    await expect(fetchBriefing("https://radar.example", 42.96, -85.67, "Grand Rapids")).resolves.toEqual({ headline: "Dry evening", body: "No rain tonight.", model: "qwen3.8-27b" });
+    mockFetch.mockResolvedValueOnce({ ok: true, json: async () => ({ available: true, headline: "Dry evening", body: "No rain tonight.", model: "inkling-2-mini" }) });
+    await expect(fetchBriefing("https://radar.example", 42.96, -85.67, "Grand Rapids")).resolves.toEqual({ headline: "Dry evening", body: "No rain tonight.", model: "inkling-2-mini" });
     expect(calledUrl()).toContain("/api/briefing?lat=");
   });
 

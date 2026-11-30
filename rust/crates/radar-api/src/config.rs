@@ -71,7 +71,7 @@ pub struct Config {
     pub llm_base_url: String,
     /// `LLM_API_KEY`.
     pub llm_api_key: String,
-    /// `LLM_MODEL`. Default `qwen3.8-27b`.
+    /// `LLM_MODEL`. Default `inkling-2-mini`.
     pub llm_model: String,
     /// `LLM_TIMEOUT_S`. Default 20.
     pub llm_timeout_s: f64,
@@ -182,7 +182,7 @@ impl Config {
                 .trim_end_matches('/')
                 .to_string(),
             llm_api_key: str_var("LLM_API_KEY", ""),
-            llm_model: str_var("LLM_MODEL", "qwen3.8-27b"),
+            llm_model: str_var("LLM_MODEL", "inkling-2-mini"),
             llm_timeout_s: env::float_var("LLM_TIMEOUT_S", 20.0)?,
             llm_max_concurrency: pos_u64("LLM_MAX_CONCURRENCY", 2)? as usize,
             briefing_ttl_s: pos_u64("BRIEFING_TTL_S", 600)?,
@@ -267,7 +267,7 @@ impl Config {
             temporal_alerts_task_queue: "radar-ng-alerts".into(),
             llm_base_url: String::new(),
             llm_api_key: String::new(),
-            llm_model: "qwen3.8-27b".into(),
+            llm_model: "inkling-2-mini".into(),
             llm_timeout_s: 20.0,
             llm_max_concurrency: 2,
             briefing_ttl_s: 600,
