@@ -451,6 +451,9 @@ fn llm_timeout(state: &AppState) -> Duration {
     Duration::try_from_secs_f64(state.config.llm_timeout_s).unwrap_or(Duration::from_secs(20))
 }
 
+/// Inkling always reasons and the reasoning counts against `max_tokens`, so this headroom sits on top of the answer budget.
+const REASONING_HEADROOM: u32 = 1024;
+
 /// One POST and reply parse. `None` on any failure. The caller records the breaker outcome.
 async fn request_reply(
     state: &AppState,
@@ -462,15 +465,13 @@ async fn request_reply(
     let body = json!({
         "model": state.config.llm_model,
         "messages": [{ "role": "system", "content": system }, { "role": "user", "content": user }],
-        "max_tokens": max_tokens,
+        "max_tokens": max_tokens + REASONING_HEADROOM,
         "response_format": { "type": "json_object" },
-        "temperature": 0.7,
-        "top_p": 0.8,
-        "top_k": 20,
+        "temperature": 1.0,
+        "top_p": 1.0,
+        "top_k": 0,
         "min_p": 0.0,
-        "presence_penalty": 1.5,
-        "repetition_penalty": 1.0,
-        "chat_template_kwargs": { "enable_thinking": false, "preserve_thinking": false },
+        "chat_template_kwargs": { "reasoning_effort": "low" },
     });
     let mut req = state
         .http

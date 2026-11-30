@@ -1270,7 +1270,11 @@ async fn briefing_and_explainer_use_the_llm_in_json_mode() {
                 let llm_seen = llm_seen.clone();
                 async move {
                     llm_seen.fetch_add(1, Ordering::SeqCst);
-                    if req["response_format"]["type"] != json!("json_object") {
+                    let inkling = req["chat_template_kwargs"] == json!({"reasoning_effort": "low"})
+                        && req["temperature"] == json!(1.0)
+                        && req["top_k"] == json!(0)
+                        && req["max_tokens"].as_u64().is_some_and(|n| n >= 1024);
+                    if req["response_format"]["type"] != json!("json_object") || !inkling {
                         return (StatusCode::BAD_REQUEST, Json(json!({}))).into_response_boxed();
                     }
                     let user = req["messages"][1]["content"].as_str().unwrap_or("");
