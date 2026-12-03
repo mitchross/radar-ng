@@ -71,7 +71,7 @@ export const FORECAST_MODELS: readonly ForecastModelSpec[] = [
     id: "hrrr_conus",
     label: "Storm detail",
     technical: "HRRR",
-    bestFor: "Best for storms and rain timing today and tomorrow (US only).",
+    bestFor: "Best for storms and rain timing today and tomorrow (lower 48 US only).",
     resolutionKm: 3,
     updatesPerDay: 24,
     maxDays: 2,
@@ -80,7 +80,7 @@ export const FORECAST_MODELS: readonly ForecastModelSpec[] = [
     id: "nam_conus",
     label: "North America",
     technical: "NAM",
-    bestFor: "Storm and snow detail for the next 2–3 days (US).",
+    bestFor: "Storm and snow detail for the next 2–3 days (lower 48 US only).",
     resolutionKm: 3,
     updatesPerDay: 4,
     maxDays: 3,
@@ -93,10 +93,10 @@ export const FORECAST_SOURCE_TITLE = "WHICH FORECAST";
 /** The "Which one?" help next to Compare, one line per situation. */
 export const MODEL_GUIDE_LINK = "Which one?";
 export const MODEL_GUIDE: readonly string[] = [
-  "Today or tonight → Storm detail.",
+  "Today or tonight → Storm detail (lower 48 US).",
   "This week → European.",
   "Unsure → Best pick.",
-  "Forecasts look off → tap Compare: if the models agree, trust it; if they disagree, the forecast is uncertain.",
+  "Forecasts look off → tap Compare: when the models agree, you can be more confident; when they disagree, the forecast is uncertain.",
 ];
 
 export const COMPARE_TITLE = "COMPARE FORECASTS · HIGH / LOW";
@@ -144,7 +144,7 @@ export interface AgreementModel {
   } | null;
 }
 
-// A day is a disagreement when highs spread 5°F (~3°C) or more, or one model has 0.1″+ of rain while another is dry (<0.01″).
+// A day is a disagreement when highs spread 5°F (~3°C) or more, or one model has 0.1″+ of rain/snow (liquid) while another is dry (<0.01″).
 export const AGREE_HIGH_SPREAD_F = 5;
 export const WET_IN = 0.1;
 export const DRY_IN = 0.01;
@@ -177,15 +177,16 @@ export function forecastAgreement(models: readonly AgreementModel[], maxDays = 7
       if (hi != null) highs.push(hi);
       if (p != null) rain.push(p);
     }
-    if (highs.length < 2 && rain.length < 2) break;
     const spread = highs.length >= 2 ? Math.max(...highs) - Math.min(...highs) : 0;
     const split = rain.length >= 2 && rain.some((p) => p >= WET_IN) && rain.some((p) => p < DRY_IN);
     if (spread >= AGREE_HIGH_SPREAD_F || split) {
-      const what = split && spread >= AGREE_HIGH_SPREAD_F ? "rain and temperature" : split ? "rain" : "temperature";
+      const what = split && spread >= AGREE_HIGH_SPREAD_F ? "rain or snow, and temperature" : split ? "rain or snow" : "temperature";
       return { agree: false, text: `Models disagree on ${dayWord(days[i], i)} (${what}) — less certain` };
     }
-    checked = i + 1;
+    // Agreement only counts for a day where both highs and rain/snow could be compared.
+    if (highs.length >= 2 && rain.length >= 2) checked++;
   }
   if (checked === 0) return null;
-  return { agree: true, text: `Models agree on the next ${checked} day${checked === 1 ? "" : "s"}` };
+  const span = checked === days.length ? `the next ${checked} day${checked === 1 ? "" : "s"}` : `${checked} of the next ${days.length} days`;
+  return { agree: true, text: `Models agree on ${span}` };
 }
