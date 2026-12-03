@@ -702,6 +702,63 @@ async fn forecast_is_cached_per_cell_and_upstream_failures_are_502_without_cache
     let (range, _, range_body) = get_json(&app, "/api/forecast/91/0").await;
     assert_eq!(range, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(range_body, json!({"detail": "lat/lon out of range"}));
+
+    let (bad_model, _, bad_model_body) =
+        get_json(&app, "/api/forecast/42.96/-85.67?model=not_a_model").await;
+    assert_eq!(bad_model, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(bad_model_body, json!({"detail": "unknown forecast model"}));
+}
+
+#[tokio::test]
+async fn forecast_supports_explicit_model_and_compare_endpoint() {
+    use axum::extract::Query;
+    use std::collections::HashMap;
+
+    let seen_models = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let seen_days = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let sm = seen_models.clone();
+    let sd = seen_days.clone();
+    let open_meteo = Router::new().route(
+        "/v1/forecast",
+        get(move |Query(params): Query<HashMap<String, String>>| {
+            let sm = sm.clone();
+            let sd = sd.clone();
+            async move {
+                sm.lock()
+                    .unwrap()
+                    .push(params.get("models").cloned().unwrap_or_default());
+                sd.lock()
+                    .unwrap()
+                    .push(params.get("forecast_days").cloned().unwrap_or_default());
+                Json(open_meteo_body())
+            }
+        }),
+    );
+    let base = mock(open_meteo).await;
+    let env = Env::new();
+    let app = env.app(|c| c.open_meteo_base = format!("{base}/v1/forecast"));
+
+    // Default requests 16 days and omits `models`.
+    let (status, _, _) = get_json(&app, "/api/forecast/42.96/-85.67").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(seen_days.lock().unwrap().as_slice(), ["16"]);
+    assert_eq!(seen_models.lock().unwrap().as_slice(), [""]);
+
+    // Explicit model gets its own cache entry and passes upstream model name.
+    let (status, _, _) = get_json(&app, "/api/forecast/42.96/-85.67?model=ecmwf_ifs025").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(seen_models.lock().unwrap().len(), 2);
+    assert_eq!(seen_models.lock().unwrap()[1], "ecmwf_ifs025");
+
+    // Compare returns all 4 models (reusing cached ecmwf_ifs025!).
+    let (status, headers, body) = get_json(&app, "/api/forecast/42.96/-85.67/compare").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(header_str(&headers, "cache-control"), "public, max-age=900");
+    let models = body["models"].as_array().unwrap();
+    assert_eq!(models.len(), 4);
+    assert!(models.iter().all(|m| m["available"] == true));
+    // 1 default + 1 ecmwf + 3 remaining models in compare = 5 upstream calls total.
+    assert_eq!(seen_models.lock().unwrap().len(), 5);
 }
 
 /// A fresh stack's Open-Meteo answers all-null until the first model sync; that body must not be

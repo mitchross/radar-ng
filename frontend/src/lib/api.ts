@@ -2,6 +2,7 @@ import { SELF_HOSTED } from "./constants";
 import { PRECISION, roundCoords } from "./coordinates";
 import { trace } from "./telemetry";
 import { parseSelfHostedManifest } from "./manifest";
+import { DEFAULT_FORECAST_MODEL, type ForecastModelId } from "../../../web/src/shared/forecastModels";
 import type {
   OpenMeteoResponse,
   RadarNowcastResponse,
@@ -35,6 +36,22 @@ export async function fetchWithTimeout(
   }
 }
 
+export interface ForecastComparisonModel {
+  id: ForecastModelId;
+  label: string;
+  resolution_km: number;
+  updates_per_day: number;
+  max_days: number;
+  available: boolean;
+  forecast: OpenMeteoResponse | null;
+}
+
+export interface ForecastComparisonResponse {
+  latitude: number;
+  longitude: number;
+  models: ForecastComparisonModel[];
+}
+
 /**
  * Forecast, always proxied through the tile-server → open-meteo container.
  * Rounds here rather than at the call sites so no caller can leak a full fix.
@@ -44,14 +61,39 @@ export async function fetchForecast(
   lat: number,
   lon: number,
   signal?: AbortSignal,
+  model: ForecastModelId = DEFAULT_FORECAST_MODEL,
 ): Promise<OpenMeteoResponse> {
   const { lat: rLat, lon: rLon } = roundCoords(lat, lon, PRECISION.WEATHER);
+  const query = model && model !== DEFAULT_FORECAST_MODEL ? `?model=${encodeURIComponent(model)}` : "";
   return trace(
     "api.fetchForecast",
     async (span) => {
-      const res = await fetchWithTimeout(`${serverUrl}${SELF_HOSTED.FORECAST_PATH}/${rLat}/${rLon}`, {}, signal);
+      const res = await fetchWithTimeout(`${serverUrl}${SELF_HOSTED.FORECAST_PATH}/${rLat}/${rLon}${query}`, {}, signal);
       span.setAttribute("http.status_code", res.status);
       if (!res.ok) throw new Error(`Forecast error: ${res.status}`);
+      return res.json();
+    },
+  );
+}
+
+/** Side-by-side comparison across ECMWF, GFS, ICON, and HRRR from `/api/forecast/{lat}/{lon}/compare`. */
+export async function fetchForecastComparison(
+  serverUrl: string,
+  lat: number,
+  lon: number,
+  signal?: AbortSignal,
+): Promise<ForecastComparisonResponse> {
+  const { lat: rLat, lon: rLon } = roundCoords(lat, lon, PRECISION.WEATHER);
+  return trace(
+    "api.fetchForecastComparison",
+    async (span) => {
+      const res = await fetchWithTimeout(
+        `${serverUrl}${SELF_HOSTED.FORECAST_PATH}/${rLat}/${rLon}/compare`,
+        {},
+        signal,
+      );
+      span.setAttribute("http.status_code", res.status);
+      if (!res.ok) throw new Error(`Forecast comparison error: ${res.status}`);
       return res.json();
     },
   );

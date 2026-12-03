@@ -58,6 +58,7 @@ pub const ROUTE_TEMPLATES: &[&str] = &[
     "/api/level2/views/{id}/{revision}/manifest.json",
     "/api/palettes",
     "/api/forecast/{lat}/{lon}",
+    "/api/forecast/{lat}/{lon}/compare",
     "/api/inspect/{layer}/{timestamp}/{lat}/{lon}",
     "/api/nowcast/skill",
     "/api/nowcast/{lat}/{lon}",
@@ -106,6 +107,10 @@ pub fn api_router() -> Router<AppState> {
         )
         .route("/api/palettes", get(palettes::get_palettes))
         .route("/api/forecast/{lat}/{lon}", get(forecast::get_forecast))
+        .route(
+            "/api/forecast/{lat}/{lon}/compare",
+            get(forecast::get_forecast_compare),
+        )
         .route(
             "/api/inspect/{layer}/{timestamp}/{lat}/{lon}",
             get(grid::inspect_point),
@@ -316,6 +321,10 @@ mod tests {
         assert!(template_matches(
             "/api/forecast/{lat}/{lon}",
             "/api/forecast/42.9/-85.6"
+        ));
+        assert!(template_matches(
+            "/api/forecast/{lat}/{lon}/compare",
+            "/api/forecast/42.9/-85.6/compare"
         ));
         assert!(!template_matches(
             "/api/forecast/{lat}/{lon}",

@@ -25,6 +25,11 @@ import type { ReplayCase } from "../lib/replayApi";
 import { replayGuard } from "../lib/replayClient";
 import { layerForCase } from "../lib/replayState";
 import type { Level2View } from "../lib/level2";
+import {
+  DEFAULT_FORECAST_MODEL,
+  parseForecastModel,
+  type ForecastModelId,
+} from "../../../web/src/shared/forecastModels";
 
 /** What the Level II session last decided; the radar screen draws from this and nothing else. */
 export interface Level2State {
@@ -95,6 +100,7 @@ interface WeatherState {
   serverUrl: string;
   viewMode: ViewMode;
   appearanceMode: AppearanceMode;
+  forecastModel: ForecastModelId;
 
   /** `forSource` drops a late publish from a source that is no longer active. */
   setFrameTimeline: (frames: RadarFrame[], fallbackIndex: number, forSource?: SourceContext) => void;
@@ -131,6 +137,7 @@ interface WeatherState {
   setServerUrl: (url: string) => void;
   setViewMode: (mode: ViewMode) => void;
   setAppearanceMode: (mode: AppearanceMode) => void;
+  setForecastModel: (model: ForecastModelId) => void;
 }
 
 const LAST_DEVICE_FIX_KEY = "lastDeviceFix";
@@ -230,6 +237,7 @@ export const useWeatherStore = create<WeatherState>()((set, get) => ({
   serverUrl: parseServerUrl(getString("serverUrl", SELF_HOSTED.DEFAULT_URL), SELF_HOSTED.DEFAULT_URL),
   viewMode: parseViewMode(getString("viewMode", "simple")),
   appearanceMode: parseAppearanceMode(getString("appearanceMode", "system")),
+  forecastModel: parseForecastModel(getString("forecastModel", DEFAULT_FORECAST_MODEL)),
 
   setFrameTimeline: (frames, fallbackIndex, forSource) =>
     set((state) => {
@@ -433,6 +441,11 @@ export const useWeatherStore = create<WeatherState>()((set, get) => ({
   setAppearanceMode: (mode) => {
     setString("appearanceMode", mode);
     set({ appearanceMode: mode });
+  },
+  setForecastModel: (model) => {
+    const next = parseForecastModel(model);
+    setString("forecastModel", next);
+    set({ forecastModel: next });
   },
 }));
 

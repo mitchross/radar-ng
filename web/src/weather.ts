@@ -4,6 +4,7 @@
  */
 
 import { getCumulusCondition, type CumulusCondition } from "./shared/conditions";
+import { DEFAULT_FORECAST_MODEL, type ForecastModelId } from "./shared/forecastModels";
 import { forecastTimeMs } from "./shared/forecastTime";
 import { precipClassNote } from "./shared/precipType";
 import { STARGAZING_LAYER, skyQualityNote } from "./shared/stargazingLayer";
@@ -72,8 +73,34 @@ export function forecastHourLabel(value: string, utcOffsetSeconds?: number): str
   return h < 12 ? `${h}am` : `${h - 12}pm`;
 }
 
-export const fetchForecast = (lat: number, lon: number, signal?: AbortSignal) =>
-  json<Forecast>(`/api/forecast/${round(lat, 2)}/${round(lon, 2)}`, signal);
+export interface ForecastComparisonModel {
+  id: ForecastModelId;
+  label: string;
+  resolution_km: number;
+  updates_per_day: number;
+  max_days: number;
+  available: boolean;
+  forecast: Forecast | null;
+}
+
+export interface ForecastComparison {
+  latitude: number;
+  longitude: number;
+  models: ForecastComparisonModel[];
+}
+
+export const fetchForecast = (
+  lat: number,
+  lon: number,
+  model: ForecastModelId = DEFAULT_FORECAST_MODEL,
+  signal?: AbortSignal,
+) => {
+  const q = model && model !== DEFAULT_FORECAST_MODEL ? `?model=${encodeURIComponent(model)}` : "";
+  return json<Forecast>(`/api/forecast/${round(lat, 2)}/${round(lon, 2)}${q}`, signal);
+};
+
+export const fetchForecastComparison = (lat: number, lon: number, signal?: AbortSignal) =>
+  json<ForecastComparison>(`/api/forecast/${round(lat, 2)}/${round(lon, 2)}/compare`, signal);
 
 export async function searchPlaces(q: string, signal?: AbortSignal): Promise<Place[]> {
   const body = await json<{ results: Place[] }>(`/api/geocode?q=${encodeURIComponent(q)}&limit=6`, signal);

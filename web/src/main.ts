@@ -27,6 +27,7 @@ import {
   describeDbz,
   fetchAlerts,
   fetchForecast,
+  fetchForecastComparison,
   explainAlert,
   fetchBriefing,
   fetchManifest,
@@ -37,8 +38,18 @@ import {
   searchPlaces,
   usAqiFromPm25,
   type Forecast,
+  type ForecastComparison,
   type Place,
 } from "./weather";
+import {
+  DEFAULT_FORECAST_MODEL,
+  FORECAST_MODELS,
+  MAX_DAILY_FORECAST_DAYS,
+  forecastModelCaption,
+  forecastModelSpec,
+  parseForecastModel,
+  type ForecastModelId,
+} from "./shared/forecastModels";
 import { WindLayer } from "./wind";
 import { SatelliteLayer } from "./satellite";
 import { forecastTimeMs, isNightAt } from "./shared/forecastTime";
@@ -181,6 +192,9 @@ const state = {
   ai: stored<boolean>("rng.ai", true),
   /** Optional forecast extras (Nice Day/Bonfire, Coming Up, White Christmas, Sky Tonight); off by default. */
   showWeatherExtras: stored<boolean>("rng.showWeatherExtras", false),
+  forecastModel: parseForecastModel(stored<string>("rng.forecastModel", DEFAULT_FORECAST_MODEL)),
+  compareModelsOpen: false,
+  forecastComparison: null as ForecastComparison | null,
   zoom: "1h" as Zoom,
   manifest: null as Manifest | null,
   /** Explicit data source: the live feeds, or one pinned replay case revision. */
@@ -891,21 +905,61 @@ let countdownModule: typeof import("./countdownCard") | undefined;
 const countdownFor = (fc: Forecast, lat: number, lon: number) =>
   countdownModule?.countdownCardHtml(wallClock(Date.now(), fc.utc_offset_seconds).dateKey, { lat, lon, timeZone: fc.timezone, utcOffsetSeconds: fc.utc_offset_seconds }) ?? "";
 
+function comparisonCardHtml(comp: ForecastComparison | null): string {
+  if (!comp) return `<div class="compare-card muted">Loading model comparison…</div>`;
+  const models = comp.models.filter((m) => m.available && m.forecast);
+  if (models.length === 0) return `<div class="compare-card muted">Model comparison unavailable right now.</div>`;
+  const days = models[0].forecast!.daily.time.slice(0, 7);
+  const fmtDay = (d: string, i: number) =>
+    i === 0 ? "Today" : new Date(`${d}T00:00:00`).toLocaleDateString([], { weekday: "short", day: "numeric" });
+  return `<div class="compare-card">
+    <div class="compare-head">
+      <span>MODEL COMPARISON · HIGH / LOW</span>
+      <span class="muted">ECMWF · GFS · ICON · HRRR</span>
+    </div>
+    <div class="compare-scroll">
+      <table class="compare-table">
+        <thead>
+          <tr>
+            <th>Day</th>
+            ${models.map((m) => `<th>${escapeHtml(m.label)}<small>${m.resolution_km}km</small></th>`).join("")}
+          </tr>
+        </thead>
+        <tbody>
+          ${days.map((d, i) => `<tr>
+            <td><b>${fmtDay(d, i)}</b></td>
+            ${models.map((m) => {
+              const f = m.forecast!.daily;
+              const idx = f.time.indexOf(d);
+              if (idx < 0) return `<td class="muted">—</td>`;
+              const hi = f.temperature_2m_max[idx];
+              const lo = f.temperature_2m_min[idx];
+              const rain = f.precipitation_sum[idx] ?? 0;
+              return `<td><span>${deg(hi)}</span><span class="muted">/${deg(lo)}</span>${rain >= 0.05 ? `<small class="compare-rain">${rain.toFixed(1)}″</small>` : ""}</td>`;
+            }).join("")}
+          </tr>`).join("")}
+        </tbody>
+      </table>
+    </div>
+  </div>`;
+}
+
 /** `refresh` re-renders in place: it keeps the scroll position, the briefing, and the old data if the fetch fails. */
 async function renderForecast(refresh = false) {
   const body = $("panel-body");
   const { latitude: lat, longitude: lon } = state.place;
+  const activeModel = state.forecastModel;
   let fc: Forecast;
   try {
-    fc = await fetchForecast(lat, lon);
+    fc = await fetchForecast(lat, lon, activeModel);
   } catch {
-    if (refresh || lat !== state.place.latitude || lon !== state.place.longitude) return;
+    if (refresh || lat !== state.place.latitude || lon !== state.place.longitude || activeModel !== state.forecastModel) return;
     body.innerHTML = `<p class="muted">Can't reach the forecast API.</p><button id="forecast-retry" class="retry">Retry</button>`;
     return;
   }
   const aq = await airQualityNow(lat, lon);
-  // A place chosen while this was in flight owns the panel now.
-  if (lat !== state.place.latitude || lon !== state.place.longitude) return;
+  // A place or model chosen while this was in flight owns the panel now.
+  if (lat !== state.place.latitude || lon !== state.place.longitude || activeModel !== state.forecastModel) return;
   state.forecast = fc;
   const c = fc.current;
   const cond = conditionOf(c.weather_code);
@@ -915,19 +969,23 @@ async function renderForecast(refresh = false) {
   const rain = hours.map((i) => fc.hourly.precipitation[i] ?? 0);
   const rainTotal = rain.reduce((a, b) => a + b, 0);
   const peak = Math.max(0.05, ...rain);
-  const days = fc.daily.time.slice(0, 7);
+  const days = fc.daily.time.slice(0, MAX_DAILY_FORECAST_DAYS);
   const countdownHtml = state.showWeatherExtras ? countdownFor(fc, lat, lon) : "";
   const wxmasHtml = state.showWeatherExtras ? whiteChristmasFor(fc, lat, lon) : "";
   const skyHtml = state.showWeatherExtras ? skyTonightFor(fc, lat, lon) : "";
   const snowHtml = snowSpotFor(fc, lat, lon);
   const normalsHtml = normalsFor(fc, lat, lon);
-  const lows = fc.daily.temperature_2m_min.slice(0, 7).filter((v): v is number => v != null);
-  const highs = fc.daily.temperature_2m_max.slice(0, 7).filter((v): v is number => v != null);
+  const lows = fc.daily.temperature_2m_min.slice(0, days.length).filter((v): v is number => v != null);
+  const highs = fc.daily.temperature_2m_max.slice(0, days.length).filter((v): v is number => v != null);
   const wLo = Math.min(...lows);
   const wHi = Math.max(...highs);
   const span = Math.max(1, wHi - wLo);
   const fmtHour = (t: string, i: number) => (i === 0 ? "Now" : forecastHourLabel(t, fc.utc_offset_seconds));
-  const dayName = (d: string, i: number) => (i === 0 ? "Today" : new Date(`${d}T00:00:00`).toLocaleDateString([], { weekday: "short" }));
+  const dayName = (d: string, i: number) =>
+    i === 0
+      ? "Today"
+      : new Date(`${d}T00:00:00`).toLocaleDateString([], days.length > 7 ? { weekday: "short", day: "numeric" } : { weekday: "short" });
+  const activeSpec = forecastModelSpec(activeModel);
   const inHg = c.surface_pressure == null ? null : (c.surface_pressure / 33.8639).toFixed(2);
   const aqi = aq.pm25 == null ? null : usAqiFromPm25(aq.pm25);
 
@@ -951,6 +1009,17 @@ async function renderForecast(refresh = false) {
     <div id="snow-spot" class="section snow-spot"${snowHtml ? "" : " hidden"}>${snowHtml}</div>
     <div id="nexthour" class="section" hidden></div>
     <div class="section">
+      <div class="section-label" style="display:flex;justify-content:space-between;align-items:center">
+        <span>FORECAST MODEL</span>
+        <button id="compare-models-btn" class="model-compare-btn${state.compareModelsOpen ? " active" : ""}" type="button">${state.compareModelsOpen ? "Hide compare" : "Compare"}</button>
+      </div>
+      <div class="model-bar" role="radiogroup" aria-label="Forecast model">
+        ${FORECAST_MODELS.map((m) => `<button type="button" class="model-pill${m.id === activeModel ? " active" : ""}" data-forecast-model="${m.id}" aria-pressed="${m.id === activeModel}">${escapeHtml(m.label)}</button>`).join("")}
+      </div>
+      <div class="model-meta">${escapeHtml(forecastModelCaption(activeSpec))}</div>
+      <div id="model-comparison"${state.compareModelsOpen ? "" : " hidden"}>${state.compareModelsOpen ? comparisonCardHtml(state.forecastComparison) : ""}</div>
+    </div>
+    <div class="section">
       <div class="section-label">HOURLY</div>
       <div class="hourly">${hours.map((i, k) => `<div class="hour ${k === 0 ? "now-hour" : ""}"><b>${fmtHour(fc.hourly.time[i], k)}</b>${iconSvg(conditionOf(fc.hourly.weather_code[i]), 22)}<div class="t">${deg(fc.hourly.temperature_2m[i])}</div></div>`).join("")}</div>
     </div>
@@ -960,7 +1029,7 @@ async function renderForecast(refresh = false) {
       <div class="rainbars">${rain.map((v) => `<i class="${v ? "" : "dry"}" style="height:${v ? Math.max(8, (v / peak) * 100) : 6}%"></i>`).join("")}</div>
     </div>
     <div class="section">
-      <div class="section-label">7-DAY</div>
+      <div class="section-label">${days.length}-DAY</div>
       ${days.map((d, i) => {
         const lo = fc.daily.temperature_2m_min[i];
         const hi = fc.daily.temperature_2m_max[i];
@@ -1287,6 +1356,7 @@ let locateSeq = 0;
 function setPlace(place: Place, fly = true) {
   locateSeq++;
   state.place = place;
+  state.forecastComparison = null;
   store("rng.place", place);
   renderLocationCard(null);
   addPlaceMarker();
@@ -1379,6 +1449,44 @@ function choose(p: Place) {
 
 $("panel-body").addEventListener("click", (e) => {
   const t = e.target as HTMLElement;
+  const modelBtn = t.closest<HTMLElement>("[data-forecast-model]");
+  if (modelBtn) {
+    const next = parseForecastModel(modelBtn.dataset.forecastModel) as ForecastModelId;
+    if (next !== state.forecastModel) {
+      state.forecastModel = next;
+      store("rng.forecastModel", next);
+      void renderForecast(true);
+    }
+    return;
+  }
+  if (t.closest("#compare-models-btn")) {
+    state.compareModelsOpen = !state.compareModelsOpen;
+    const el = document.getElementById("model-comparison");
+    const btn = document.getElementById("compare-models-btn");
+    if (btn) {
+      btn.textContent = state.compareModelsOpen ? "Hide compare" : "Compare";
+      btn.classList.toggle("active", state.compareModelsOpen);
+    }
+    if (el) {
+      el.hidden = !state.compareModelsOpen;
+      if (state.compareModelsOpen) {
+        el.innerHTML = comparisonCardHtml(state.forecastComparison);
+        const { latitude: lat, longitude: lon } = state.place;
+        void fetchForecastComparison(lat, lon)
+          .then((comp) => {
+            if (lat !== state.place.latitude || lon !== state.place.longitude) return;
+            state.forecastComparison = comp;
+            const target = document.getElementById("model-comparison");
+            if (target && state.compareModelsOpen) target.innerHTML = comparisonCardHtml(comp);
+          })
+          .catch(() => {
+            const target = document.getElementById("model-comparison");
+            if (target && state.compareModelsOpen) target.innerHTML = `<div class="compare-card muted">Couldn't load model comparison.</div>`;
+          });
+      }
+    }
+    return;
+  }
   if (t.closest("#forecast-retry")) void renderForecast();
   else if (t.closest("#notify-me")) void enableRainAlerts();
   else if (t.closest("#wxmas-map")) void toggleWhiteChristmasDots();

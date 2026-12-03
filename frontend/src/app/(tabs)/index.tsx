@@ -9,7 +9,12 @@ import { ScreenBackground } from "../../components/ui/ScreenBackground";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
 import { useQueryClient } from "@tanstack/react-query";
-import { useForecast } from "../../hooks/useForecast";
+import { useForecast, useForecastComparison } from "../../hooks/useForecast";
+import {
+  FORECAST_MODELS,
+  forecastModelCaption,
+  forecastModelSpec,
+} from "../../../../web/src/shared/forecastModels";
 import { useAlerts } from "../../hooks/useAlerts";
 import { useRadarNowcast } from "../../hooks/useRadarNowcast";
 import { useActiveLocation } from "../../hooks/useActiveLocation";
@@ -67,6 +72,9 @@ export default function HomeScreen() {
   const viewMode = useWeatherStore((s) => s.viewMode);
   const setViewMode = useWeatherStore((s) => s.setViewMode);
   const showWeatherExtras = useWeatherStore((s) => s.showWeatherExtras);
+  const forecastModel = useWeatherStore((s) => s.forecastModel);
+  const setForecastModel = useWeatherStore((s) => s.setForecastModel);
+  const [compareModelsOpen, setCompareModelsOpen] = useState(false);
 
   const {
     data: forecast,
@@ -76,6 +84,11 @@ export default function HomeScreen() {
     refetch,
     dataUpdatedAt,
   } = useForecast();
+  const {
+    data: forecastComparison,
+    isLoading: isComparisonLoading,
+    isError: isComparisonError,
+  } = useForecastComparison(compareModelsOpen);
   const { data: alertData, alertStatus } = useAlerts();
   const briefing = useBriefing(location.name);
   const { data: radarNowcast } = useRadarNowcast();
@@ -187,11 +200,20 @@ export default function HomeScreen() {
 
   // `date` is a date-only string ("2026-07-03"); `new Date(date)` parses it as
   // UTC midnight, the previous day in US timezones, so parse it as local.
-  const daily = dailyView(forecast, temperatureUnit, now).map((d) => ({
+  const rawDaily = dailyView(forecast, temperatureUnit, now);
+  const daily = rawDaily.map((d) => ({
     ...d,
-    day: d.isToday ? "Today" : new Date(`${d.date}T00:00:00`).toLocaleDateString([], { weekday: "short" }),
+    day: d.isToday
+      ? "Today"
+      : new Date(`${d.date}T00:00:00`).toLocaleDateString(
+          [],
+          rawDaily.length > 7 ? { weekday: "short", day: "numeric" } : { weekday: "short" },
+        ),
     now: d.isToday ? temp : null,
   }));
+  const activeModelSpec = forecastModelSpec(forecastModel);
+  const comparisonModels = (forecastComparison?.models ?? []).filter((m) => m.available && m.forecast);
+  const comparisonDays = comparisonModels[0]?.forecast?.daily.time.slice(0, 7) ?? [];
   const week = weekRange(daily);
 
   const precipHours = hourlyPrecipitation(forecast, now.getTime(), 24);
@@ -471,9 +493,105 @@ export default function HomeScreen() {
             </View>
           </View>
 
-          {/* 7-day forecast */}
+          {/* Forecast model switcher & comparison */}
+          <View style={[styles.sectionWrap, styles.modelHeaderRow]}>
+            <SectionLabel>FORECAST MODEL</SectionLabel>
+            <Pressable
+              onPress={() => setCompareModelsOpen((open) => !open)}
+              style={[styles.compareToggle, compareModelsOpen ? styles.compareToggleActive : null]}
+              accessibilityRole="button"
+              accessibilityLabel={compareModelsOpen ? "Hide model comparison" : "Compare forecast models"}
+            >
+              <Text style={[styles.compareToggleText, compareModelsOpen ? styles.compareToggleTextActive : null]}>
+                {compareModelsOpen ? "Hide compare" : "Compare"}
+              </Text>
+            </Pressable>
+          </View>
+          <View style={styles.card}>
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.modelPillRow}>
+              {FORECAST_MODELS.map((m) => {
+                const selected = m.id === forecastModel;
+                return (
+                  <Pressable
+                    key={m.id}
+                    onPress={() => setForecastModel(m.id)}
+                    style={[styles.modelPill, selected ? styles.modelPillActive : null]}
+                    accessibilityRole="radio"
+                    accessibilityState={{ selected }}
+                  >
+                    <Text style={[styles.modelPillText, selected ? styles.modelPillTextActive : null]}>
+                      {m.label}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </ScrollView>
+            <Text style={styles.modelCaption}>{forecastModelCaption(activeModelSpec)}</Text>
+            {compareModelsOpen ? (
+              <View style={styles.compareBox}>
+                {isComparisonLoading ? (
+                  <Text style={styles.compareEmpty}>Loading model comparison…</Text>
+                ) : isComparisonError || comparisonModels.length === 0 ? (
+                  <Text style={styles.compareEmpty}>Model comparison unavailable right now.</Text>
+                ) : (
+                  <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+                    <View>
+                      <View style={[styles.compareRow, styles.compareHeaderRow]}>
+                        <Text style={[styles.compareDayCell, styles.compareHeaderText]}>Day</Text>
+                        {comparisonModels.map((m) => (
+                          <View key={m.id} style={styles.compareCell}>
+                            <Text style={styles.compareHeaderText}>{m.label}</Text>
+                            <Text style={styles.compareSubText}>{m.resolution_km} km</Text>
+                          </View>
+                        ))}
+                      </View>
+                      {comparisonDays.map((dateStr, idx) => {
+                        const label =
+                          idx === 0
+                            ? "Today"
+                            : new Date(`${dateStr}T00:00:00`).toLocaleDateString([], {
+                                weekday: "short",
+                                day: "numeric",
+                              });
+                        return (
+                          <View key={dateStr} style={styles.compareRow}>
+                            <Text style={styles.compareDayCell}>{label}</Text>
+                            {comparisonModels.map((m) => {
+                              const dIdx = m.forecast!.daily.time.indexOf(dateStr);
+                              if (dIdx < 0) {
+                                return (
+                                  <View key={m.id} style={styles.compareCell}>
+                                    <Text style={styles.compareMuted}>—</Text>
+                                  </View>
+                                );
+                              }
+                              const hiVal = displayTemperature(m.forecast!.daily.temperature_2m_max[dIdx], temperatureUnit);
+                              const loVal = displayTemperature(m.forecast!.daily.temperature_2m_min[dIdx], temperatureUnit);
+                              const rainVal = m.forecast!.daily.precipitation_sum[dIdx] ?? 0;
+                              return (
+                                <View key={m.id} style={styles.compareCell}>
+                                  <Text style={styles.compareTempText}>
+                                    {formatDegrees(hiVal)}/{formatDegrees(loVal)}
+                                  </Text>
+                                  {rainVal >= 0.05 ? (
+                                    <Text style={styles.compareRainText}>{`${rainVal.toFixed(1)}″`}</Text>
+                                  ) : null}
+                                </View>
+                              );
+                            })}
+                          </View>
+                        );
+                      })}
+                    </View>
+                  </ScrollView>
+                )}
+              </View>
+            ) : null}
+          </View>
+
+          {/* Extended daily forecast (up to 15 days) */}
           <View style={styles.sectionWrap}>
-            <SectionLabel>7-DAY FORECAST</SectionLabel>
+            <SectionLabel>{`${daily.length}-DAY FORECAST`}</SectionLabel>
           </View>
           <View style={[styles.card, { padding: 0, overflow: "hidden" }]}>
             {daily.map((d, i) => {
@@ -909,7 +1027,7 @@ function createStyles(theme: WeatherClearTheme) {
     fontSize: 14,
     fontWeight: "600",
     fontFamily: cumulusFonts.ui,
-    width: 44,
+    width: 58,
   },
   dailyDayToday: { fontWeight: "700" },
   dailyLo: {
@@ -944,6 +1062,123 @@ function createStyles(theme: WeatherClearTheme) {
     borderWidth: 3,
     borderColor: cumulus.accent,
     marginLeft: -6,
+  },
+
+  // Model switcher & comparison
+  modelHeaderRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+  },
+  modelPillRow: {
+    flexDirection: "row",
+    gap: 8,
+  },
+  modelPill: {
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 999,
+    borderWidth: 1,
+    borderColor: theme.colors.divider,
+    backgroundColor: theme.colors.surface,
+  },
+  modelPillActive: {
+    backgroundColor: cumulus.accent,
+    borderColor: cumulus.accent,
+  },
+  modelPillText: {
+    color: cumulus.ink,
+    fontSize: 13,
+    fontWeight: "600",
+    fontFamily: cumulusFonts.ui,
+  },
+  modelPillTextActive: {
+    color: "#ffffff",
+  },
+  modelCaption: {
+    marginTop: 8,
+    color: cumulus.inkMuted,
+    fontSize: 12,
+    fontFamily: cumulusFonts.ui,
+  },
+  compareToggle: {
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 6,
+    borderWidth: 1,
+    borderColor: theme.colors.divider,
+  },
+  compareToggleActive: {
+    backgroundColor: cumulus.accent,
+    borderColor: cumulus.accent,
+  },
+  compareToggleText: {
+    color: cumulus.ink,
+    fontSize: 11,
+    fontWeight: "600",
+    fontFamily: cumulusFonts.ui,
+  },
+  compareToggleTextActive: {
+    color: "#ffffff",
+  },
+  compareBox: {
+    marginTop: 12,
+    paddingTop: 10,
+    borderTopWidth: 1,
+    borderTopColor: theme.colors.divider,
+  },
+  compareEmpty: {
+    color: cumulus.inkMuted,
+    fontSize: 12,
+    fontFamily: cumulusFonts.ui,
+  },
+  compareRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    paddingVertical: 6,
+    borderTopWidth: 1,
+    borderTopColor: theme.colors.divider,
+  },
+  compareHeaderRow: {
+    borderTopWidth: 0,
+    paddingTop: 0,
+  },
+  compareDayCell: {
+    width: 66,
+    color: cumulus.ink,
+    fontSize: 12,
+    fontWeight: "600",
+    fontFamily: cumulusFonts.ui,
+  },
+  compareCell: {
+    width: 74,
+    paddingRight: 8,
+  },
+  compareHeaderText: {
+    color: cumulus.ink,
+    fontSize: 12,
+    fontWeight: "700",
+    fontFamily: cumulusFonts.ui,
+  },
+  compareSubText: {
+    color: cumulus.inkMuted,
+    fontSize: 10,
+    fontFamily: cumulusFonts.ui,
+  },
+  compareTempText: {
+    color: cumulus.ink,
+    fontSize: 12,
+    fontFamily: cumulusFonts.ui,
+  },
+  compareRainText: {
+    color: "#4d7fb8",
+    fontSize: 10,
+    fontFamily: cumulusFonts.ui,
+  },
+  compareMuted: {
+    color: cumulus.inkMuted,
+    fontSize: 12,
+    fontFamily: cumulusFonts.ui,
   },
 
   // Stats Grid
