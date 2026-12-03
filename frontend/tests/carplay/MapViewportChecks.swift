@@ -8,21 +8,21 @@ struct MapViewportChecks {
         precondition(V.resetSpanMeters(navigating: false, dashboard: false) == 180_000)
         precondition(V.resetSpanMeters(navigating: false, dashboard: true) == 140_000)
         precondition(V.resetSpanMeters(navigating: true, dashboard: true) == 2_400)
-        // The widest view never asks MapKit for tiles below z4, where the server has none.
+        // The widest view never asks MapKit for tiles below z2, where underzoom compositing stops.
         func tileZoom(widthMeters: Double, viewWidth: Double, latitude: Double) -> Double {
             log2(viewWidth * V.equatorMeters * cos(latitude * .pi / 180) / (widthMeters * 256))
         }
         for (view, lat) in [(800.0, 43.0), (800.0, 25.0), (300.0, 43.0), (1920.0, 48.0)] {
-            let widest = V.clampedWidth(10_000_000, viewWidthPoints: view, latitude: lat)
+            let widest = V.clampedWidth(20_000_000, viewWidthPoints: view, latitude: lat)
             precondition(widest <= V.maxWidthMeters)
-            precondition(tileZoom(widthMeters: widest, viewWidth: view, latitude: lat) >= 4.49)
+            precondition(tileZoom(widthMeters: widest, viewWidth: view, latitude: lat) >= 2.49)
         }
-        precondition(V.clampedWidth(10_000_000, viewWidthPoints: 800, latitude: 43) == 2_000_000)
+        precondition(V.clampedWidth(20_000_000, viewWidthPoints: 800, latitude: 43) == 3_500_000)
         precondition(V.clampedWidth(100, viewWidthPoints: 800, latitude: 43) == V.minWidthMeters)
         // One button press is one map zoom level.
         precondition(V.zoomedWidth(40_000, levels: 1, viewWidthPoints: 800, latitude: 43) == 20_000)
         precondition(V.zoomedWidth(40_000, levels: -1, viewWidthPoints: 800, latitude: 43) == 80_000)
-        precondition(V.zoomedWidth(1_500_000, levels: -1, viewWidthPoints: 800, latitude: 43) == 2_000_000)
+        precondition(V.zoomedWidth(2_500_000, levels: -1, viewWidthPoints: 800, latitude: 43) == 3_500_000)
         // Momentum: a slow release stops; a fling coasts, capped to part of the screen.
         precondition(V.momentum(velocityX: 50, velocityY: 50, viewWidth: 800, viewHeight: 480) == (0, 0))
         let fling = V.momentum(velocityX: 800, velocityY: -10_000, viewWidth: 800, viewHeight: 480)
@@ -62,6 +62,11 @@ struct MapViewportChecks {
                 precondition(crop.size >= 1 && crop.x >= 0 && crop.x + crop.size <= 256)
             }
         }
-        print("PASS: reset span, zoom clamp, momentum, radar status text, overzoom crop")
+        // Underzoom places each z4 child in its quadrant (z3: factor 2) or 4x4 cell (z2: factor 4).
+        precondition(V.underzoomCell(dx: 0, dy: 0, factor: 2, targetSize: 256) == (0, 0, 128))
+        precondition(V.underzoomCell(dx: 1, dy: 0, factor: 2, targetSize: 256) == (128, 0, 128))
+        precondition(V.underzoomCell(dx: 1, dy: 1, factor: 2, targetSize: 256) == (128, 128, 128))
+        precondition(V.underzoomCell(dx: 3, dy: 2, factor: 4, targetSize: 256) == (192, 128, 64))
+        print("PASS: reset span, zoom clamp, momentum, radar status text, overzoom crop, underzoom cell")
     }
 }

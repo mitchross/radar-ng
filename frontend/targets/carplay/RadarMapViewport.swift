@@ -8,10 +8,10 @@ enum RadarMapViewport {
     static let equatorMeters = 40_075_016.686
     /// Closest view: a few streets across.
     static let minWidthMeters = 1_000.0
-    /// Widest view: one region, where radar still reads (about z5 on an 800 pt head unit).
-    static let maxWidthMeters = 2_000_000.0
-    /// The server has radar at z4-7; never let MapKit pick a tile zoom below z4 (half a level of margin).
-    static let minTileZoom = 4.5
+    /// Widest view: multi-state / continental region where radar still reads cleanly.
+    static let maxWidthMeters = 3_500_000.0
+    /// RadarTileOverlay composites z4 tiles down to z2; keep MapKit at or above z2 (half a level of margin).
+    static let minTileZoom = 2.5
     /// One map zoom level per +/- press.
     static let zoomStep = 1.0
     /// Fraction of the view one arrow press moves.
@@ -89,6 +89,17 @@ enum RadarMapViewport {
         let size = max(1, sourceSize / factor)
         let x = min(sourceSize - size, (childX % factor) * sourceSize / factor)
         let y = min(sourceSize - size, (childY % factor) * sourceSize / factor)
+        return (x, y, size)
+    }
+
+    /// The destination pixel square one z4 child occupies inside an underzoomed composite tile.
+    static func underzoomCell(dx: Int, dy: Int, factor: Int, targetSize: Int)
+        -> (x: Int, y: Int, size: Int)
+    {
+        let factor = max(1, factor)
+        let size = max(1, targetSize / factor)
+        let x = min(targetSize - size, max(0, dx) * size)
+        let y = min(targetSize - size, max(0, dy) * size)
         return (x, y, size)
     }
 }
