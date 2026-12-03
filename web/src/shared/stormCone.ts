@@ -214,10 +214,10 @@ export const STORM_NOTICE_HINT =
 
 /** Plain headline for how strong a storm cell looks on radar; the dBZ number stays as small print. */
 export function stormStrength(peakDbz: number): string {
-  if (peakDbz >= 55) return "Intense storm";
-  if (peakDbz >= 45) return "Strong storm";
-  if (peakDbz >= 35) return "Moderate storm";
-  return "Weak storm";
+  if (peakDbz >= 55) return "Very strong on radar";
+  if (peakDbz >= 45) return "Strong on radar";
+  if (peakDbz >= 35) return "Moderate on radar";
+  return "Light on radar";
 }
 
 export function approachCopy(a: StormApproach): { title: string; body: string } {

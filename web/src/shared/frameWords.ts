@@ -8,7 +8,7 @@
 /** Storm-scale range: every HRRR run reaches 18 h. */
 export const STORM_SCALE_HORIZON_S = 18 * 3600;
 export const FUTURE_RADAR = "Future radar";
-export const MODEL_GUIDANCE = "Longer-range forecast · less certain";
+export const MODEL_GUIDANCE = "Forecast · less certain";
 
 /** The model behind each forecast frame source, kept as small print after the plain words. */
 export const FORECAST_MODEL: Readonly<Record<string, string>> = {
@@ -35,15 +35,15 @@ export function forecastLine(source: string, frameSec: number, nowSec: number): 
 export function forecastTitle(source: string, frameSec: number, nowSec: number): string | null {
   const words = forecastWords(source, frameSec, nowSec);
   if (!words) return null;
-  return words === FUTURE_RADAR ? "FUTURE RADAR" : "LONGER-RANGE FORECAST";
+  return words === FUTURE_RADAR ? "FUTURE RADAR" : "FORECAST · LESS CERTAIN";
 }
 
 /** Inspector title for a frame source when `forecastTitle` has none: plain words first. */
 export const FRAME_SOURCE_TITLE: Readonly<Record<string, string>> = {
   nowcast: "NEXT HOUR",
   "radar-hrrr": "SHORT-RANGE FORECAST",
-  "radar-gfs": "LONG-RANGE FORECAST",
-  "temperature-gfs": "LONG-RANGE FORECAST",
+  "radar-gfs": "FORECAST",
+  "temperature-gfs": "FORECAST",
   "radar-composite": "COMPOSITE",
 };
 
@@ -51,7 +51,7 @@ export const FRAME_SOURCE_TITLE: Readonly<Record<string, string>> = {
 export const FRAME_SOURCE_SUFFIX: Readonly<Record<string, string>> = {
   nowcast: " · next-hour forecast",
   "radar-hrrr": " · short-range forecast (HRRR)",
-  "radar-gfs": " · long-range forecast (GFS)",
-  "temperature-gfs": " · long-range forecast (GFS)",
+  "radar-gfs": " · forecast (GFS)",
+  "temperature-gfs": " · forecast (GFS)",
   "radar-composite": " · composite",
 };

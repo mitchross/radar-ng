@@ -113,10 +113,10 @@ describe("approachCopy", () => {
 
 describe("stormStrength", () => {
   it("leads with plain words for each band", () => {
-    expect(stormStrength(30)).toBe("Weak storm");
-    expect(stormStrength(40)).toBe("Moderate storm");
-    expect(stormStrength(50)).toBe("Strong storm");
-    expect(stormStrength(55)).toBe("Intense storm");
+    expect(stormStrength(30)).toBe("Light on radar");
+    expect(stormStrength(40)).toBe("Moderate on radar");
+    expect(stormStrength(50)).toBe("Strong on radar");
+    expect(stormStrength(55)).toBe("Very strong on radar");
   });
 });
 
