@@ -34,6 +34,8 @@ import { TropicalDetailSheet } from "../../components/map/TropicalDetailSheet";
 import { StormCellsOverlay } from "../../components/map/StormCellsOverlay";
 import { WarningsOverlay, type WarningDetails } from "../../components/map/WarningsOverlay";
 import { OutlookOverlay } from "../../components/map/OutlookOverlay";
+import { IsobarsOverlay } from "../../components/map/IsobarsOverlay";
+import { ArchiveOverlay } from "../../components/map/ArchiveOverlay";
 import { WhiteChristmasOverlay } from "../../components/map/WhiteChristmasOverlay";
 import { SpcOverlay, type SpcSelection } from "../../components/map/SpcOverlay";
 import { SpcSheet } from "../../components/map/SpcSheet";
@@ -205,6 +207,8 @@ export default function RadarScreen() {
         {/* Always mounted: each overlay renders an empty collection / hidden pin when
             it has nothing to show, so the map's native child count never churns. */}
         <OutlookOverlay />
+        <IsobarsOverlay />
+        <ArchiveOverlay />
         <SpcOverlay kind="watches" onSelect={setSelectedSpc} />
         <SpcOverlay kind="discussions" onSelect={setSelectedSpc} />
         <WarningsOverlay onSelect={(value, point) => {

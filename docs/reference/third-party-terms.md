@@ -318,3 +318,23 @@ retrieval must use the AMQPS service, with `curl`-style HTTPS for ad hoc use onl
 client yet, so the fetch is off unless `ECCC_SEEING_ENABLED=true`. Without it the star map scores on
 cloud, darkness and the moon alone. The server decodes the files (pure Rust: our rotated-grid code
 plus the `grib` crate's JPEG 2000 backend), and clients contact only our server.
+
+## Open-Meteo Marine, NOAA CO-OPS Tides, and IEM NEXRAD Archive
+
+All additional forecast, marine, tide, isobar, altitude, and 1-year archive endpoints are proxied
+through `radar-api` with no API keys required:
+
+- **Open-Meteo Marine & Multi-Model Forecast (`OPEN_METEO_BASE`, `OPEN_METEO_MARINE_BASE`):**
+  Free for non-commercial use under CC-BY 4.0 (or fully self-hosted via the Open-Meteo Docker
+  container). Serves 15–16 day forecasts, ECMWF/GFS/ICON/HRRR/NAM model comparisons, upper-air
+  pressure levels (`850`/`700`/`500`/`300 hPa`), synoptic `pressure_msl` grids, and wave/swell/SST
+  marine forecasts.
+- **NOAA CO-OPS Tides & Currents (`NOAA_COOPS_MDAPI_BASE`, `NOAA_COOPS_DATA_BASE`):**
+  US Government public domain (no key required). Provides coastal harmonic tide station metadata
+  and high/low + hourly MLLW tide predictions.
+- **Iowa Environmental Mesonet (IEM) NEXRAD Archive (`RADAR_ARCHIVE_TILE_BASE`):**
+  Public university weather data archive (Iowa State University, keyless). Provides historical US
+  NEXRAD composite reflectivity tiles for the 1-year radar archive; empty disables the feature.
+- **NASA GIBS GOES GeoColor Archive (`GIBS_WMTS_BASE`):**
+  US Government public domain (NASA EOSDIS, keyless). Provides historical GOES-East and GOES-West
+  GeoColor satellite tiles for the 1-year satellite archive.

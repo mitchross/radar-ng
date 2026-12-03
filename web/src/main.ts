@@ -27,6 +27,12 @@ import {
   describeDbz,
   fetchAlerts,
   fetchForecast,
+  fetchForecastComparison,
+  fetchMarine,
+  fetchTides,
+  fetchAltitude,
+  fetchIsobars,
+  fetchArchiveTimes,
   explainAlert,
   fetchBriefing,
   fetchManifest,
@@ -37,8 +43,33 @@ import {
   searchPlaces,
   usAqiFromPm25,
   type Forecast,
+  type ForecastComparison,
   type Place,
 } from "./weather";
+import {
+  DEFAULT_FORECAST_MODEL,
+  FORECAST_MODELS,
+  MAX_DAILY_FORECAST_DAYS,
+  forecastModelCaption,
+  forecastModelSpec,
+  parseForecastModel,
+  type ForecastModelId,
+} from "./shared/forecastModels";
+import {
+  compassDirection,
+  formatTideTime,
+  normalizeTideCurve,
+  seaStateLabel,
+  type MarineResponse,
+  type TideResponse,
+} from "./shared/marine";
+import {
+  archiveDateBounds,
+  formatAltitudeFt,
+  type AltitudeResponse,
+  type ArchiveFrame,
+  type ArchiveKind,
+} from "./shared/windyExtras";
 import { WindLayer } from "./wind";
 import { SatelliteLayer } from "./satellite";
 import { forecastTimeMs, isNightAt } from "./shared/forecastTime";
@@ -181,6 +212,19 @@ const state = {
   ai: stored<boolean>("rng.ai", true),
   /** Optional forecast extras (Nice Day/Bonfire, Coming Up, White Christmas, Sky Tonight); off by default. */
   showWeatherExtras: stored<boolean>("rng.showWeatherExtras", false),
+  forecastModel: parseForecastModel(stored<string>("rng.forecastModel", DEFAULT_FORECAST_MODEL)),
+  compareModelsOpen: false,
+  forecastComparison: null as ForecastComparison | null,
+  globe3d: stored<boolean>("rng.globe3d", false),
+  isobars: stored<boolean>("rng.isobars", false),
+  altitudeIndex: 0,
+  altitudeData: null as AltitudeResponse | null,
+  archiveKind: "radar" as ArchiveKind,
+  archiveDate: archiveDateBounds().defaultDate,
+  archiveFrames: [] as ArchiveFrame[],
+  archiveTemplate: "",
+  archiveIndex: 0,
+  archiveActive: false,
   zoom: "1h" as Zoom,
   manifest: null as Manifest | null,
   /** Explicit data source: the live feeds, or one pinned replay case revision. */
@@ -849,6 +893,18 @@ function renderSheet() {
       ${seg("severe", severe.map((l) => [l.id, l.name, l.hint]), state.layer)}
       <p class="hint">${escapeHtml(severeHint)} · ${SEVERE_CREDIT}</p>
     </div>` : ""}
+    <div class="sheet-section"><div class="section-label">1-YEAR ARCHIVE</div>
+      ${seg("archive-kind", [["radar", "Radar"], ["satellite", "Satellite"]], state.archiveKind)}
+      <div class="archive-row">
+        <input id="archive-date" type="date" min="${archiveDateBounds().minDate}" max="${archiveDateBounds().maxDate}" value="${escapeHtml(state.archiveDate)}" aria-label="Archive date (UTC)" />
+        <button id="archive-load" type="button" class="archive-btn">Load</button>
+        ${state.archiveActive ? `<button id="archive-exit" type="button" class="archive-btn archive-live">Live</button>` : ""}
+      </div>
+      ${state.archiveActive && state.archiveFrames.length > 0 ? `<div class="archive-scrub">
+        <div class="archive-time">${escapeHtml(state.archiveFrames[state.archiveIndex]?.timestamp ?? "")}</div>
+        <input id="archive-slider" type="range" min="0" max="${state.archiveFrames.length - 1}" value="${state.archiveIndex}" step="1" aria-label="Archive frame" />
+      </div>` : `<p class="hint">Browse up to 365 days of US NEXRAD radar or GOES GeoColor satellite history.</p>`}
+    </div>
     <div class="sheet-section"><div class="section-label">OVERLAYS</div>
       ${toggles.map((t) => `<label class="toggle"><span><b>${t.name}</b><small>${t.hint}</small></span><input type="checkbox" data-overlay="${t.id}" ${t.on ? "checked" : ""} /><i></i></label>`).join("")}
     </div>
@@ -891,21 +947,248 @@ let countdownModule: typeof import("./countdownCard") | undefined;
 const countdownFor = (fc: Forecast, lat: number, lon: number) =>
   countdownModule?.countdownCardHtml(wallClock(Date.now(), fc.utc_offset_seconds).dateKey, { lat, lon, timeZone: fc.timezone, utcOffsetSeconds: fc.utc_offset_seconds }) ?? "";
 
+function altitudeCardHtml(alt: AltitudeResponse | null): string {
+  if (!alt || !alt.levels?.length) return "";
+  const idx = Math.min(state.altitudeIndex, alt.levels.length - 1);
+  const cur = alt.levels[idx];
+  return `<div class="section-label">ALTITUDE · ${escapeHtml(cur.label)} (${formatAltitudeFt(cur.altitude_ft)})</div>
+    <div class="model-bar" role="radiogroup" aria-label="Altitude level">
+      ${alt.levels.map((lv, i) => `<button type="button" class="model-pill${i === idx ? " active" : ""}" data-altitude-idx="${i}" aria-pressed="${i === idx}">${escapeHtml(lv.label)}</button>`).join("")}
+    </div>
+    <div class="tiles" style="margin-top:8px">
+      <div class="tile"><b>TEMP</b><div class="v">${deg(cur.temp_f)}</div><div class="c">${cur.pressure_hpa} hPa</div></div>
+      <div class="tile"><b>WIND</b><div class="v">${cur.wind_mph == null ? "—" : Math.round(cur.wind_mph)}<small>mph</small></div><div class="c">${compassDirection(cur.wind_dir)} · ${formatAltitudeFt(cur.altitude_ft)}</div></div>
+    </div>`;
+}
+
+async function renderAltitude(lat: number, lon: number) {
+  const alt = await fetchAltitude(lat, lon);
+  if (lat !== state.place.latitude || lon !== state.place.longitude) return;
+  state.altitudeData = alt;
+  const el = document.getElementById("altitude-card");
+  if (!el) return;
+  const html = altitudeCardHtml(alt);
+  el.innerHTML = html;
+  el.hidden = !html;
+}
+
+const ISOBARS_SOURCE = "isobars-src";
+const ISOBARS_LINE_LAYER = "isobars-line";
+const ISOBARS_LABEL_LAYER = "isobars-label";
+const ARCHIVE_SOURCE = "archive-overlay-src";
+const ARCHIVE_LAYER = "archive-overlay-layer";
+
+function applyGlobeProjection() {
+  const btn = document.getElementById("globe-toggle");
+  if (btn) {
+    btn.classList.toggle("active", state.globe3d);
+    btn.setAttribute("aria-pressed", String(state.globe3d));
+  }
+  if (!styleReady) return;
+  try {
+    map.setProjection({ type: state.globe3d ? "globe" : "mercator" });
+  } catch {
+    // Older/custom styles without globe support fall back cleanly.
+  }
+}
+
+let isobarsDataCache: FeatureCollection | null = null;
+async function syncIsobarsLayer() {
+  const btn = document.getElementById("isobars-toggle");
+  if (btn) {
+    btn.classList.toggle("active", state.isobars);
+    btn.setAttribute("aria-pressed", String(state.isobars));
+  }
+  if (!styleReady) return;
+  if (!state.isobars) {
+    if (map.getLayer(ISOBARS_LABEL_LAYER)) map.removeLayer(ISOBARS_LABEL_LAYER);
+    if (map.getLayer(ISOBARS_LINE_LAYER)) map.removeLayer(ISOBARS_LINE_LAYER);
+    if (map.getSource(ISOBARS_SOURCE)) map.removeSource(ISOBARS_SOURCE);
+    return;
+  }
+  const data = isobarsDataCache ?? (await fetchIsobars());
+  if (!data || !state.isobars || !styleReady) return;
+  isobarsDataCache = data;
+  if (!map.getSource(ISOBARS_SOURCE)) {
+    map.addSource(ISOBARS_SOURCE, { type: "geojson", data });
+  } else {
+    (map.getSource(ISOBARS_SOURCE) as maplibregl.GeoJSONSource).setData(data);
+  }
+  if (!map.getLayer(ISOBARS_LINE_LAYER)) {
+    map.addLayer({
+      id: ISOBARS_LINE_LAYER,
+      type: "line",
+      source: ISOBARS_SOURCE,
+      filter: ["==", ["get", "kind"], "isobar"],
+      paint: { "line-color": "rgba(255,255,255,0.75)", "line-width": 1.4 },
+    });
+  }
+  if (!map.getLayer(ISOBARS_LABEL_LAYER)) {
+    map.addLayer({
+      id: ISOBARS_LABEL_LAYER,
+      type: "symbol",
+      source: ISOBARS_SOURCE,
+      filter: ["==", ["get", "kind"], "center"],
+      layout: {
+        "text-field": ["concat", ["get", "label"], "\n", ["to-string", ["get", "pressure_hpa"]]],
+        "text-size": 14,
+        "text-allow-overlap": true,
+      },
+      paint: {
+        "text-color": ["case", ["==", ["get", "label"], "H"], "#3b82f6", "#ef4444"],
+        "text-halo-color": "#ffffff",
+        "text-halo-width": 2,
+      },
+    });
+  }
+}
+
+function clearArchiveOverlay() {
+  if (!styleReady) return;
+  if (map.getLayer(ARCHIVE_LAYER)) map.removeLayer(ARCHIVE_LAYER);
+  if (map.getSource(ARCHIVE_SOURCE)) map.removeSource(ARCHIVE_SOURCE);
+}
+
+function syncArchiveOverlay() {
+  clearArchiveOverlay();
+  if (!styleReady || !state.archiveActive || state.archiveFrames.length === 0) return;
+  const frame = state.archiveFrames[state.archiveIndex];
+  if (!frame || !state.archiveTemplate) return;
+  const tileUrl = state.archiveTemplate.replace("{path}", encodeURIComponent(frame.path));
+  map.addSource(ARCHIVE_SOURCE, {
+    type: "raster",
+    tiles: [tileUrl],
+    tileSize: 256,
+    maxzoom: frame.max_zoom ?? 7,
+  });
+  map.addLayer({
+    id: ARCHIVE_LAYER,
+    type: "raster",
+    source: ARCHIVE_SOURCE,
+    paint: { "raster-opacity": state.opacity },
+  });
+}
+
+async function loadArchiveDay() {
+  try {
+    const res = await fetchArchiveTimes(state.archiveKind, state.archiveDate);
+    state.archiveFrames = res.frames;
+    state.archiveTemplate = res.tile_url_template;
+    state.archiveIndex = Math.max(0, res.frames.length - 1);
+    state.archiveActive = res.frames.length > 0;
+    renderSheet();
+    syncArchiveOverlay();
+    if (!state.archiveActive) toast("No archive frames found for that date.");
+  } catch {
+    toast("Couldn't load archive frames for that date.");
+  }
+}
+
+function marineTidesCardHtml(marine: MarineResponse | null, tides: TideResponse | null): string {
+  const hasWaves = Boolean(marine?.available && marine.marine?.current);
+  const hasTides = Boolean(tides?.available && tides.station);
+  if (!hasWaves && !hasTides) return "";
+  const mc = marine?.marine?.current;
+  const waveBlock = hasWaves && mc
+    ? `<div class="tiles" style="margin-bottom:${hasTides ? "12px" : "0"}">
+        <div class="tile"><b>WAVES</b><div class="v">${mc.wave_height == null ? "—" : mc.wave_height.toFixed(1)}<small>ft</small></div><div class="c">${seaStateLabel(mc.wave_height)} · ${compassDirection(mc.wave_direction)}</div></div>
+        <div class="tile"><b>PERIOD</b><div class="v">${mc.wave_period == null ? "—" : Math.round(mc.wave_period)}<small>s</small></div><div class="c">${mc.swell_wave_height == null ? "" : `Swell ${mc.swell_wave_height.toFixed(1)} ft`}</div></div>
+        <div class="tile"><b>SEA TEMP</b><div class="v">${mc.sea_surface_temperature == null ? "—" : Math.round(mc.sea_surface_temperature)}<small>°F</small></div><div class="c">${mc.swell_wave_period == null ? "" : `Swell ${Math.round(mc.swell_wave_period)}s ${compassDirection(mc.swell_wave_direction)}`}</div></div>
+        <div class="tile"><b>WIND WAVE</b><div class="v">${mc.wind_wave_height == null ? "—" : mc.wind_wave_height.toFixed(1)}<small>ft</small></div></div>
+      </div>`
+    : "";
+  let tideBlock = "";
+  if (hasTides && tides?.station) {
+    const pts = normalizeTideCurve(tides.hourly, 48);
+    const svgCurve = pts.length >= 2
+      ? (() => {
+          const w = 260;
+          const h = 64;
+          const poly = pts.map((p) => `${(p.x * w).toFixed(1)},${(h - 6 - p.y * (h - 14)).toFixed(1)}`).join(" ");
+          const area = `0,${h} ${poly} ${w},${h}`;
+          return `<svg class="tide-svg" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none" aria-label="48-hour tide curve">
+            <polygon points="${area}" fill="rgba(77,127,184,0.18)"/>
+            <polyline points="${poly}" fill="none" stroke="#4d7fb8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>`;
+        })()
+      : "";
+    const hiloRows = tides.hilo.slice(0, 6).map((p) =>
+      `<div class="tide-row"><b>${p.type === "H" ? "High" : "Low"}</b><span>${escapeHtml(formatTideTime(p.time))}</span><span class="tide-ft">${p.height_ft.toFixed(1)} ft</span></div>`,
+    ).join("");
+    tideBlock = `<div class="tide-card">
+      <div class="tide-station">${escapeHtml(tides.station.name)}${tides.station.state ? `, ${escapeHtml(tides.station.state)}` : ""} · ${Math.round(tides.station.distance_km)} km</div>
+      ${svgCurve}
+      <div class="tide-list">${hiloRows}</div>
+    </div>`;
+  }
+  return `<div class="section-label">WAVES &amp; TIDES</div>${waveBlock}${tideBlock}`;
+}
+
+async function renderMarineTides(lat: number, lon: number) {
+  const [marine, tides] = await Promise.all([fetchMarine(lat, lon), fetchTides(lat, lon)]);
+  if (lat !== state.place.latitude || lon !== state.place.longitude) return;
+  const el = document.getElementById("marine-tides");
+  if (!el) return;
+  const html = marineTidesCardHtml(marine, tides);
+  el.innerHTML = html;
+  el.hidden = !html;
+}
+
+function comparisonCardHtml(comp: ForecastComparison | null): string {
+  if (!comp) return `<div class="compare-card muted">Loading model comparison…</div>`;
+  const models = comp.models.filter((m) => m.available && m.forecast);
+  if (models.length === 0) return `<div class="compare-card muted">Model comparison unavailable right now.</div>`;
+  const days = models[0].forecast!.daily.time.slice(0, 7);
+  const fmtDay = (d: string, i: number) =>
+    i === 0 ? "Today" : new Date(`${d}T00:00:00`).toLocaleDateString([], { weekday: "short", day: "numeric" });
+  return `<div class="compare-card">
+    <div class="compare-head">
+      <span>MODEL COMPARISON · HIGH / LOW</span>
+      <span class="muted">ECMWF · GFS · ICON · HRRR</span>
+    </div>
+    <div class="compare-scroll">
+      <table class="compare-table">
+        <thead>
+          <tr>
+            <th>Day</th>
+            ${models.map((m) => `<th>${escapeHtml(m.label)}<small>${m.resolution_km}km</small></th>`).join("")}
+          </tr>
+        </thead>
+        <tbody>
+          ${days.map((d, i) => `<tr>
+            <td><b>${fmtDay(d, i)}</b></td>
+            ${models.map((m) => {
+              const f = m.forecast!.daily;
+              const idx = f.time.indexOf(d);
+              if (idx < 0) return `<td class="muted">—</td>`;
+              const hi = f.temperature_2m_max[idx];
+              const lo = f.temperature_2m_min[idx];
+              const rain = f.precipitation_sum[idx] ?? 0;
+              return `<td><span>${deg(hi)}</span><span class="muted">/${deg(lo)}</span>${rain >= 0.05 ? `<small class="compare-rain">${rain.toFixed(1)}″</small>` : ""}</td>`;
+            }).join("")}
+          </tr>`).join("")}
+        </tbody>
+      </table>
+    </div>
+  </div>`;
+}
+
 /** `refresh` re-renders in place: it keeps the scroll position, the briefing, and the old data if the fetch fails. */
 async function renderForecast(refresh = false) {
   const body = $("panel-body");
   const { latitude: lat, longitude: lon } = state.place;
+  const activeModel = state.forecastModel;
   let fc: Forecast;
   try {
-    fc = await fetchForecast(lat, lon);
+    fc = await fetchForecast(lat, lon, activeModel);
   } catch {
-    if (refresh || lat !== state.place.latitude || lon !== state.place.longitude) return;
+    if (refresh || lat !== state.place.latitude || lon !== state.place.longitude || activeModel !== state.forecastModel) return;
     body.innerHTML = `<p class="muted">Can't reach the forecast API.</p><button id="forecast-retry" class="retry">Retry</button>`;
     return;
   }
   const aq = await airQualityNow(lat, lon);
-  // A place chosen while this was in flight owns the panel now.
-  if (lat !== state.place.latitude || lon !== state.place.longitude) return;
+  // A place or model chosen while this was in flight owns the panel now.
+  if (lat !== state.place.latitude || lon !== state.place.longitude || activeModel !== state.forecastModel) return;
   state.forecast = fc;
   const c = fc.current;
   const cond = conditionOf(c.weather_code);
@@ -915,19 +1198,23 @@ async function renderForecast(refresh = false) {
   const rain = hours.map((i) => fc.hourly.precipitation[i] ?? 0);
   const rainTotal = rain.reduce((a, b) => a + b, 0);
   const peak = Math.max(0.05, ...rain);
-  const days = fc.daily.time.slice(0, 7);
+  const days = fc.daily.time.slice(0, MAX_DAILY_FORECAST_DAYS);
   const countdownHtml = state.showWeatherExtras ? countdownFor(fc, lat, lon) : "";
   const wxmasHtml = state.showWeatherExtras ? whiteChristmasFor(fc, lat, lon) : "";
   const skyHtml = state.showWeatherExtras ? skyTonightFor(fc, lat, lon) : "";
   const snowHtml = snowSpotFor(fc, lat, lon);
   const normalsHtml = normalsFor(fc, lat, lon);
-  const lows = fc.daily.temperature_2m_min.slice(0, 7).filter((v): v is number => v != null);
-  const highs = fc.daily.temperature_2m_max.slice(0, 7).filter((v): v is number => v != null);
+  const lows = fc.daily.temperature_2m_min.slice(0, days.length).filter((v): v is number => v != null);
+  const highs = fc.daily.temperature_2m_max.slice(0, days.length).filter((v): v is number => v != null);
   const wLo = Math.min(...lows);
   const wHi = Math.max(...highs);
   const span = Math.max(1, wHi - wLo);
   const fmtHour = (t: string, i: number) => (i === 0 ? "Now" : forecastHourLabel(t, fc.utc_offset_seconds));
-  const dayName = (d: string, i: number) => (i === 0 ? "Today" : new Date(`${d}T00:00:00`).toLocaleDateString([], { weekday: "short" }));
+  const dayName = (d: string, i: number) =>
+    i === 0
+      ? "Today"
+      : new Date(`${d}T00:00:00`).toLocaleDateString([], days.length > 7 ? { weekday: "short", day: "numeric" } : { weekday: "short" });
+  const activeSpec = forecastModelSpec(activeModel);
   const inHg = c.surface_pressure == null ? null : (c.surface_pressure / 33.8639).toFixed(2);
   const aqi = aq.pm25 == null ? null : usAqiFromPm25(aq.pm25);
 
@@ -951,6 +1238,17 @@ async function renderForecast(refresh = false) {
     <div id="snow-spot" class="section snow-spot"${snowHtml ? "" : " hidden"}>${snowHtml}</div>
     <div id="nexthour" class="section" hidden></div>
     <div class="section">
+      <div class="section-label" style="display:flex;justify-content:space-between;align-items:center">
+        <span>FORECAST MODEL</span>
+        <button id="compare-models-btn" class="model-compare-btn${state.compareModelsOpen ? " active" : ""}" type="button">${state.compareModelsOpen ? "Hide compare" : "Compare"}</button>
+      </div>
+      <div class="model-bar" role="radiogroup" aria-label="Forecast model">
+        ${FORECAST_MODELS.map((m) => `<button type="button" class="model-pill${m.id === activeModel ? " active" : ""}" data-forecast-model="${m.id}" aria-pressed="${m.id === activeModel}">${escapeHtml(m.label)}</button>`).join("")}
+      </div>
+      <div class="model-meta">${escapeHtml(forecastModelCaption(activeSpec))}</div>
+      <div id="model-comparison"${state.compareModelsOpen ? "" : " hidden"}>${state.compareModelsOpen ? comparisonCardHtml(state.forecastComparison) : ""}</div>
+    </div>
+    <div class="section">
       <div class="section-label">HOURLY</div>
       <div class="hourly">${hours.map((i, k) => `<div class="hour ${k === 0 ? "now-hour" : ""}"><b>${fmtHour(fc.hourly.time[i], k)}</b>${iconSvg(conditionOf(fc.hourly.weather_code[i]), 22)}<div class="t">${deg(fc.hourly.temperature_2m[i])}</div></div>`).join("")}</div>
     </div>
@@ -960,7 +1258,7 @@ async function renderForecast(refresh = false) {
       <div class="rainbars">${rain.map((v) => `<i class="${v ? "" : "dry"}" style="height:${v ? Math.max(8, (v / peak) * 100) : 6}%"></i>`).join("")}</div>
     </div>
     <div class="section">
-      <div class="section-label">7-DAY</div>
+      <div class="section-label">${days.length}-DAY</div>
       ${days.map((d, i) => {
         const lo = fc.daily.temperature_2m_min[i];
         const hi = fc.daily.temperature_2m_max[i];
@@ -972,6 +1270,8 @@ async function renderForecast(refresh = false) {
     <div id="countdown" class="section countdown"${countdownHtml ? "" : " hidden"}>${countdownHtml}</div>
     <div id="white-christmas" class="section white-christmas"${wxmasHtml ? "" : " hidden"}>${wxmasHtml}</div>
     <div id="sky-tonight" class="section sky-tonight"${skyHtml ? "" : " hidden"}>${skyHtml}</div>
+    <div id="marine-tides" class="section" hidden></div>
+    <div id="altitude-card" class="section" hidden></div>
     <div class="section">
       <div class="section-label">CONDITIONS</div>
       <div class="tiles">
@@ -1002,6 +1302,8 @@ async function renderForecast(refresh = false) {
   }
   void renderSnowSpot(fc, lat, lon);
   void renderNormals(fc, lat, lon);
+  void renderMarineTides(lat, lon);
+  void renderAltitude(lat, lon);
 }
 
 /** Normal high and low per point and local date; they never change, so they are kept for the session. */
@@ -1287,6 +1589,7 @@ let locateSeq = 0;
 function setPlace(place: Place, fly = true) {
   locateSeq++;
   state.place = place;
+  state.forecastComparison = null;
   store("rng.place", place);
   renderLocationCard(null);
   addPlaceMarker();
@@ -1379,6 +1682,54 @@ function choose(p: Place) {
 
 $("panel-body").addEventListener("click", (e) => {
   const t = e.target as HTMLElement;
+  const modelBtn = t.closest<HTMLElement>("[data-forecast-model]");
+  if (modelBtn) {
+    const next = parseForecastModel(modelBtn.dataset.forecastModel) as ForecastModelId;
+    if (next !== state.forecastModel) {
+      state.forecastModel = next;
+      store("rng.forecastModel", next);
+      void renderForecast(true);
+    }
+    return;
+  }
+  const altBtn = t.closest<HTMLElement>("[data-altitude-idx]");
+  if (altBtn && state.altitudeData) {
+    const idx = Number(altBtn.dataset.altitudeIdx);
+    if (Number.isInteger(idx) && idx >= 0 && idx < state.altitudeData.levels.length) {
+      state.altitudeIndex = idx;
+      const el = document.getElementById("altitude-card");
+      if (el) el.innerHTML = altitudeCardHtml(state.altitudeData);
+    }
+    return;
+  }
+  if (t.closest("#compare-models-btn")) {
+    state.compareModelsOpen = !state.compareModelsOpen;
+    const el = document.getElementById("model-comparison");
+    const btn = document.getElementById("compare-models-btn");
+    if (btn) {
+      btn.textContent = state.compareModelsOpen ? "Hide compare" : "Compare";
+      btn.classList.toggle("active", state.compareModelsOpen);
+    }
+    if (el) {
+      el.hidden = !state.compareModelsOpen;
+      if (state.compareModelsOpen) {
+        el.innerHTML = comparisonCardHtml(state.forecastComparison);
+        const { latitude: lat, longitude: lon } = state.place;
+        void fetchForecastComparison(lat, lon)
+          .then((comp) => {
+            if (lat !== state.place.latitude || lon !== state.place.longitude) return;
+            state.forecastComparison = comp;
+            const target = document.getElementById("model-comparison");
+            if (target && state.compareModelsOpen) target.innerHTML = comparisonCardHtml(comp);
+          })
+          .catch(() => {
+            const target = document.getElementById("model-comparison");
+            if (target && state.compareModelsOpen) target.innerHTML = `<div class="compare-card muted">Couldn't load model comparison.</div>`;
+          });
+      }
+    }
+    return;
+  }
   if (t.closest("#forecast-retry")) void renderForecast();
   else if (t.closest("#notify-me")) void enableRainAlerts();
   else if (t.closest("#wxmas-map")) void toggleWhiteChristmasDots();
@@ -1434,6 +1785,18 @@ $("styles").addEventListener("click", (e) => {
   }
 });
 
+$("globe-toggle").addEventListener("click", () => {
+  state.globe3d = !state.globe3d;
+  store("rng.globe3d", state.globe3d);
+  applyGlobeProjection();
+});
+
+$("isobars-toggle").addEventListener("click", () => {
+  state.isobars = !state.isobars;
+  store("rng.isobars", state.isobars);
+  void syncIsobarsLayer();
+});
+
 $("zoom").addEventListener("click", (e) => {
   const b = (e.target as HTMLElement).closest<HTMLButtonElement>("button[data-zoom]");
   if (!b || b.dataset.zoom === state.zoom) return;
@@ -1472,10 +1835,29 @@ $("sheet-toggle").addEventListener("click", () => toggleSheet());
 $("sheet-close").addEventListener("click", () => toggleSheet(false));
 
 $("sheet-body").addEventListener("click", (e) => {
-  const b = (e.target as HTMLElement).closest<HTMLButtonElement>("[data-group] button[data-value]");
+  const target = e.target as HTMLElement;
+  if (target.closest("#archive-load")) {
+    const input = document.getElementById("archive-date") as HTMLInputElement | null;
+    if (input?.value) state.archiveDate = input.value;
+    void loadArchiveDay();
+    return;
+  }
+  if (target.closest("#archive-exit")) {
+    state.archiveActive = false;
+    state.archiveFrames = [];
+    clearArchiveOverlay();
+    renderSheet();
+    return;
+  }
+  const b = target.closest<HTMLButtonElement>("[data-group] button[data-value]");
   if (!b) return;
   const group = b.closest<HTMLElement>("[data-group]")!.dataset.group;
   const value = b.dataset.value!;
+  if (group === "archive-kind") {
+    state.archiveKind = value as ArchiveKind;
+    renderSheet();
+    return;
+  }
   if (group === "product" && value !== state.product) {
     state.product = value as ProductId;
     if (!replaying()) store("rng.product", value);
@@ -1498,6 +1880,18 @@ $("sheet-body").addEventListener("click", (e) => {
     rebuildFrames(currentFrame()?.time);
   }
   renderSheet();
+});
+
+$("sheet-body").addEventListener("input", (e) => {
+  const el = e.target as HTMLInputElement;
+  if (el.id === "archive-date" && el.value) {
+    state.archiveDate = el.value;
+  } else if (el.id === "archive-slider") {
+    state.archiveIndex = Number(el.value);
+    const label = document.querySelector(".archive-time");
+    if (label) label.textContent = state.archiveFrames[state.archiveIndex]?.timestamp ?? "";
+    syncArchiveOverlay();
+  }
 });
 
 $("sheet-body").addEventListener("input", (e) => {
@@ -1982,6 +2376,9 @@ map.on("style.load", () => {
   overlays.install();
   addPlaceMarker();
   showCurrentFrame();
+  applyGlobeProjection();
+  void syncIsobarsLayer();
+  syncArchiveOverlay();
 });
 
 overlays.onStorms = renderThreat;

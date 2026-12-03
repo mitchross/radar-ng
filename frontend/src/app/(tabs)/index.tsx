@@ -9,7 +9,21 @@ import { ScreenBackground } from "../../components/ui/ScreenBackground";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
 import { useQueryClient } from "@tanstack/react-query";
-import { useForecast } from "../../hooks/useForecast";
+import { useForecast, useForecastComparison } from "../../hooks/useForecast";
+import { useMarine, useTides } from "../../hooks/useMarine";
+import { useAltitude } from "../../hooks/useWindyExtras";
+import { formatAltitudeFt } from "../../../../web/src/shared/windyExtras";
+import {
+  FORECAST_MODELS,
+  forecastModelCaption,
+  forecastModelSpec,
+} from "../../../../web/src/shared/forecastModels";
+import {
+  compassDirection,
+  formatTideTime,
+  normalizeTideCurve,
+  seaStateLabel,
+} from "../../../../web/src/shared/marine";
 import { useAlerts } from "../../hooks/useAlerts";
 import { useRadarNowcast } from "../../hooks/useRadarNowcast";
 import { useActiveLocation } from "../../hooks/useActiveLocation";
@@ -67,6 +81,9 @@ export default function HomeScreen() {
   const viewMode = useWeatherStore((s) => s.viewMode);
   const setViewMode = useWeatherStore((s) => s.setViewMode);
   const showWeatherExtras = useWeatherStore((s) => s.showWeatherExtras);
+  const forecastModel = useWeatherStore((s) => s.forecastModel);
+  const setForecastModel = useWeatherStore((s) => s.setForecastModel);
+  const [compareModelsOpen, setCompareModelsOpen] = useState(false);
 
   const {
     data: forecast,
@@ -76,6 +93,15 @@ export default function HomeScreen() {
     refetch,
     dataUpdatedAt,
   } = useForecast();
+  const {
+    data: forecastComparison,
+    isLoading: isComparisonLoading,
+    isError: isComparisonError,
+  } = useForecastComparison(compareModelsOpen);
+  const { data: marine } = useMarine();
+  const { data: tides } = useTides();
+  const { data: altitude } = useAltitude();
+  const [altitudeIndex, setAltitudeIndex] = useState(0);
   const { data: alertData, alertStatus } = useAlerts();
   const briefing = useBriefing(location.name);
   const { data: radarNowcast } = useRadarNowcast();
@@ -187,11 +213,20 @@ export default function HomeScreen() {
 
   // `date` is a date-only string ("2026-07-03"); `new Date(date)` parses it as
   // UTC midnight, the previous day in US timezones, so parse it as local.
-  const daily = dailyView(forecast, temperatureUnit, now).map((d) => ({
+  const rawDaily = dailyView(forecast, temperatureUnit, now);
+  const daily = rawDaily.map((d) => ({
     ...d,
-    day: d.isToday ? "Today" : new Date(`${d.date}T00:00:00`).toLocaleDateString([], { weekday: "short" }),
+    day: d.isToday
+      ? "Today"
+      : new Date(`${d.date}T00:00:00`).toLocaleDateString(
+          [],
+          rawDaily.length > 7 ? { weekday: "short", day: "numeric" } : { weekday: "short" },
+        ),
     now: d.isToday ? temp : null,
   }));
+  const activeModelSpec = forecastModelSpec(forecastModel);
+  const comparisonModels = (forecastComparison?.models ?? []).filter((m) => m.available && m.forecast);
+  const comparisonDays = comparisonModels[0]?.forecast?.daily.time.slice(0, 7) ?? [];
   const week = weekRange(daily);
 
   const precipHours = hourlyPrecipitation(forecast, now.getTime(), 24);
@@ -471,9 +506,105 @@ export default function HomeScreen() {
             </View>
           </View>
 
-          {/* 7-day forecast */}
+          {/* Forecast model switcher & comparison */}
+          <View style={[styles.sectionWrap, styles.modelHeaderRow]}>
+            <SectionLabel>FORECAST MODEL</SectionLabel>
+            <Pressable
+              onPress={() => setCompareModelsOpen((open) => !open)}
+              style={[styles.compareToggle, compareModelsOpen ? styles.compareToggleActive : null]}
+              accessibilityRole="button"
+              accessibilityLabel={compareModelsOpen ? "Hide model comparison" : "Compare forecast models"}
+            >
+              <Text style={[styles.compareToggleText, compareModelsOpen ? styles.compareToggleTextActive : null]}>
+                {compareModelsOpen ? "Hide compare" : "Compare"}
+              </Text>
+            </Pressable>
+          </View>
+          <View style={styles.card}>
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.modelPillRow}>
+              {FORECAST_MODELS.map((m) => {
+                const selected = m.id === forecastModel;
+                return (
+                  <Pressable
+                    key={m.id}
+                    onPress={() => setForecastModel(m.id)}
+                    style={[styles.modelPill, selected ? styles.modelPillActive : null]}
+                    accessibilityRole="radio"
+                    accessibilityState={{ selected }}
+                  >
+                    <Text style={[styles.modelPillText, selected ? styles.modelPillTextActive : null]}>
+                      {m.label}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </ScrollView>
+            <Text style={styles.modelCaption}>{forecastModelCaption(activeModelSpec)}</Text>
+            {compareModelsOpen ? (
+              <View style={styles.compareBox}>
+                {isComparisonLoading ? (
+                  <Text style={styles.compareEmpty}>Loading model comparison…</Text>
+                ) : isComparisonError || comparisonModels.length === 0 ? (
+                  <Text style={styles.compareEmpty}>Model comparison unavailable right now.</Text>
+                ) : (
+                  <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+                    <View>
+                      <View style={[styles.compareRow, styles.compareHeaderRow]}>
+                        <Text style={[styles.compareDayCell, styles.compareHeaderText]}>Day</Text>
+                        {comparisonModels.map((m) => (
+                          <View key={m.id} style={styles.compareCell}>
+                            <Text style={styles.compareHeaderText}>{m.label}</Text>
+                            <Text style={styles.compareSubText}>{m.resolution_km} km</Text>
+                          </View>
+                        ))}
+                      </View>
+                      {comparisonDays.map((dateStr, idx) => {
+                        const label =
+                          idx === 0
+                            ? "Today"
+                            : new Date(`${dateStr}T00:00:00`).toLocaleDateString([], {
+                                weekday: "short",
+                                day: "numeric",
+                              });
+                        return (
+                          <View key={dateStr} style={styles.compareRow}>
+                            <Text style={styles.compareDayCell}>{label}</Text>
+                            {comparisonModels.map((m) => {
+                              const dIdx = m.forecast!.daily.time.indexOf(dateStr);
+                              if (dIdx < 0) {
+                                return (
+                                  <View key={m.id} style={styles.compareCell}>
+                                    <Text style={styles.compareMuted}>—</Text>
+                                  </View>
+                                );
+                              }
+                              const hiVal = displayTemperature(m.forecast!.daily.temperature_2m_max[dIdx], temperatureUnit);
+                              const loVal = displayTemperature(m.forecast!.daily.temperature_2m_min[dIdx], temperatureUnit);
+                              const rainVal = m.forecast!.daily.precipitation_sum[dIdx] ?? 0;
+                              return (
+                                <View key={m.id} style={styles.compareCell}>
+                                  <Text style={styles.compareTempText}>
+                                    {formatDegrees(hiVal)}/{formatDegrees(loVal)}
+                                  </Text>
+                                  {rainVal >= 0.05 ? (
+                                    <Text style={styles.compareRainText}>{`${rainVal.toFixed(1)}″`}</Text>
+                                  ) : null}
+                                </View>
+                              );
+                            })}
+                          </View>
+                        );
+                      })}
+                    </View>
+                  </ScrollView>
+                )}
+              </View>
+            ) : null}
+          </View>
+
+          {/* Extended daily forecast (up to 15 days) */}
           <View style={styles.sectionWrap}>
-            <SectionLabel>7-DAY FORECAST</SectionLabel>
+            <SectionLabel>{`${daily.length}-DAY FORECAST`}</SectionLabel>
           </View>
           <View style={[styles.card, { padding: 0, overflow: "hidden" }]}>
             {daily.map((d, i) => {
@@ -538,6 +669,133 @@ export default function HomeScreen() {
               <SkyTonightCard forecast={forecast} nowMs={now.getTime()} />
             </>
           ) : null}
+
+          {/* Waves & Tides (auto-shown for coastal / marine locations) */}
+          {(marine?.available && marine.marine?.current) || (tides?.available && tides.station) ? (
+            <>
+              <View style={styles.sectionWrap}>
+                <SectionLabel>WAVES &amp; TIDES</SectionLabel>
+              </View>
+              <View style={styles.card}>
+                {marine?.available && marine.marine?.current ? (
+                  <View style={styles.marineGrid}>
+                    <View style={styles.marineTile}>
+                      <Text style={styles.marineLabel}>WAVES</Text>
+                      <Text style={styles.marineValue}>
+                        {marine.marine.current.wave_height == null
+                          ? "—"
+                          : `${marine.marine.current.wave_height.toFixed(1)} ft`}
+                      </Text>
+                      <Text style={styles.marineSub}>
+                        {`${seaStateLabel(marine.marine.current.wave_height)} · ${compassDirection(marine.marine.current.wave_direction)}`}
+                      </Text>
+                    </View>
+                    <View style={styles.marineTile}>
+                      <Text style={styles.marineLabel}>PERIOD</Text>
+                      <Text style={styles.marineValue}>
+                        {marine.marine.current.wave_period == null
+                          ? "—"
+                          : `${Math.round(marine.marine.current.wave_period)} s`}
+                      </Text>
+                      <Text style={styles.marineSub}>
+                        {marine.marine.current.swell_wave_height == null
+                          ? "—"
+                          : `Swell ${marine.marine.current.swell_wave_height.toFixed(1)} ft`}
+                      </Text>
+                    </View>
+                    <View style={styles.marineTile}>
+                      <Text style={styles.marineLabel}>SEA TEMP</Text>
+                      <Text style={styles.marineValue}>
+                        {marine.marine.current.sea_surface_temperature == null
+                          ? "—"
+                          : `${Math.round(marine.marine.current.sea_surface_temperature)}°F`}
+                      </Text>
+                      <Text style={styles.marineSub}>
+                        {marine.marine.current.wind_wave_height == null
+                          ? "—"
+                          : `Wind wave ${marine.marine.current.wind_wave_height.toFixed(1)} ft`}
+                      </Text>
+                    </View>
+                  </View>
+                ) : null}
+                {tides?.available && tides.station ? (
+                  <View style={marine?.available ? styles.tideSection : null}>
+                    <Text style={styles.tideStationText}>
+                      {`${tides.station.name}${tides.station.state ? `, ${tides.station.state}` : ""} · ${Math.round(tides.station.distance_km)} km`}
+                    </Text>
+                    {tides.hourly.length >= 2 ? (
+                      <View style={styles.tideBars}>
+                        {normalizeTideCurve(tides.hourly, 24).map((p, idx) => (
+                          <View
+                            key={idx}
+                            style={[styles.tideBar, { height: `${Math.max(12, Math.round(p.y * 100))}%` }]}
+                          />
+                        ))}
+                      </View>
+                    ) : null}
+                    {tides.hilo.slice(0, 6).map((p, idx) => (
+                      <View key={`${p.time}-${idx}`} style={[styles.tideRow, idx > 0 ? styles.tideRowBorder : null]}>
+                        <Text style={styles.tideKind}>{p.type === "H" ? "High" : "Low"}</Text>
+                        <Text style={styles.tideTime}>{formatTideTime(p.time)}</Text>
+                        <Text style={styles.tideHeight}>{`${p.height_ft.toFixed(1)} ft`}</Text>
+                      </View>
+                    ))}
+                  </View>
+                ) : null}
+              </View>
+            </>
+          ) : null}
+
+          {/* Altitude / pressure levels */}
+          {altitude?.levels?.length ? (() => {
+            const safeIdx = Math.min(altitudeIndex, altitude.levels.length - 1);
+            const curAlt = altitude.levels[safeIdx];
+            return (
+              <>
+                <View style={styles.sectionWrap}>
+                  <SectionLabel>{`ALTITUDE · ${curAlt.label.toUpperCase()} (${formatAltitudeFt(curAlt.altitude_ft).toUpperCase()})`}</SectionLabel>
+                </View>
+                <View style={styles.card}>
+                  <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.modelPillRow}>
+                    {altitude.levels.map((lv, idx) => {
+                      const selected = idx === safeIdx;
+                      return (
+                        <Pressable
+                          key={lv.id}
+                          onPress={() => setAltitudeIndex(idx)}
+                          style={[styles.modelPill, selected ? styles.modelPillActive : null]}
+                          accessibilityRole="radio"
+                          accessibilityState={{ selected }}
+                        >
+                          <Text style={[styles.modelPillText, selected ? styles.modelPillTextActive : null]}>
+                            {lv.label}
+                          </Text>
+                        </Pressable>
+                      );
+                    })}
+                  </ScrollView>
+                  <View style={[styles.marineGrid, { marginTop: 10 }]}>
+                    <View style={styles.marineTile}>
+                      <Text style={styles.marineLabel}>TEMP</Text>
+                      <Text style={styles.marineValue}>
+                        {formatDegrees(displayTemperature(curAlt.temp_f, temperatureUnit))}
+                      </Text>
+                      <Text style={styles.marineSub}>{`${curAlt.pressure_hpa} hPa`}</Text>
+                    </View>
+                    <View style={styles.marineTile}>
+                      <Text style={styles.marineLabel}>WIND</Text>
+                      <Text style={styles.marineValue}>
+                        {curAlt.wind_mph == null ? "—" : `${Math.round(curAlt.wind_mph)} mph`}
+                      </Text>
+                      <Text style={styles.marineSub}>
+                        {`${compassDirection(curAlt.wind_dir)} · ${formatAltitudeFt(curAlt.altitude_ft)}`}
+                      </Text>
+                    </View>
+                  </View>
+                </View>
+              </>
+            );
+          })() : null}
 
           {/* Mini radar map */}
           <RadarMiniMap />
@@ -909,7 +1167,7 @@ function createStyles(theme: WeatherClearTheme) {
     fontSize: 14,
     fontWeight: "600",
     fontFamily: cumulusFonts.ui,
-    width: 44,
+    width: 58,
   },
   dailyDayToday: { fontWeight: "700" },
   dailyLo: {
@@ -944,6 +1202,210 @@ function createStyles(theme: WeatherClearTheme) {
     borderWidth: 3,
     borderColor: cumulus.accent,
     marginLeft: -6,
+  },
+
+  // Model switcher & comparison
+  modelHeaderRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+  },
+  modelPillRow: {
+    flexDirection: "row",
+    gap: 8,
+  },
+  modelPill: {
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 999,
+    borderWidth: 1,
+    borderColor: theme.colors.divider,
+    backgroundColor: theme.colors.surface,
+  },
+  modelPillActive: {
+    backgroundColor: cumulus.accent,
+    borderColor: cumulus.accent,
+  },
+  modelPillText: {
+    color: cumulus.ink,
+    fontSize: 13,
+    fontWeight: "600",
+    fontFamily: cumulusFonts.ui,
+  },
+  modelPillTextActive: {
+    color: "#ffffff",
+  },
+  modelCaption: {
+    marginTop: 8,
+    color: cumulus.inkMuted,
+    fontSize: 12,
+    fontFamily: cumulusFonts.ui,
+  },
+  compareToggle: {
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 6,
+    borderWidth: 1,
+    borderColor: theme.colors.divider,
+  },
+  compareToggleActive: {
+    backgroundColor: cumulus.accent,
+    borderColor: cumulus.accent,
+  },
+  compareToggleText: {
+    color: cumulus.ink,
+    fontSize: 11,
+    fontWeight: "600",
+    fontFamily: cumulusFonts.ui,
+  },
+  compareToggleTextActive: {
+    color: "#ffffff",
+  },
+  compareBox: {
+    marginTop: 12,
+    paddingTop: 10,
+    borderTopWidth: 1,
+    borderTopColor: theme.colors.divider,
+  },
+  compareEmpty: {
+    color: cumulus.inkMuted,
+    fontSize: 12,
+    fontFamily: cumulusFonts.ui,
+  },
+  compareRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    paddingVertical: 6,
+    borderTopWidth: 1,
+    borderTopColor: theme.colors.divider,
+  },
+  compareHeaderRow: {
+    borderTopWidth: 0,
+    paddingTop: 0,
+  },
+  compareDayCell: {
+    width: 66,
+    color: cumulus.ink,
+    fontSize: 12,
+    fontWeight: "600",
+    fontFamily: cumulusFonts.ui,
+  },
+  compareCell: {
+    width: 74,
+    paddingRight: 8,
+  },
+  compareHeaderText: {
+    color: cumulus.ink,
+    fontSize: 12,
+    fontWeight: "700",
+    fontFamily: cumulusFonts.ui,
+  },
+  compareSubText: {
+    color: cumulus.inkMuted,
+    fontSize: 10,
+    fontFamily: cumulusFonts.ui,
+  },
+  compareTempText: {
+    color: cumulus.ink,
+    fontSize: 12,
+    fontFamily: cumulusFonts.ui,
+  },
+  compareRainText: {
+    color: "#4d7fb8",
+    fontSize: 10,
+    fontFamily: cumulusFonts.ui,
+  },
+  compareMuted: {
+    color: cumulus.inkMuted,
+    fontSize: 12,
+    fontFamily: cumulusFonts.ui,
+  },
+
+  // Waves & Tides
+  marineGrid: {
+    flexDirection: "row",
+    gap: 10,
+  },
+  marineTile: {
+    flex: 1,
+    padding: 8,
+    borderRadius: 10,
+    backgroundColor: theme.colors.surface,
+    borderWidth: 1,
+    borderColor: theme.colors.divider,
+  },
+  marineLabel: {
+    fontSize: 10,
+    fontWeight: "700",
+    color: cumulus.inkMuted,
+    fontFamily: cumulusFonts.ui,
+  },
+  marineValue: {
+    fontSize: 16,
+    fontWeight: "700",
+    color: cumulus.ink,
+    marginTop: 2,
+    fontFamily: cumulusFonts.ui,
+  },
+  marineSub: {
+    fontSize: 11,
+    color: cumulus.inkMuted,
+    marginTop: 2,
+    fontFamily: cumulusFonts.ui,
+  },
+  tideSection: {
+    marginTop: 12,
+    paddingTop: 10,
+    borderTopWidth: 1,
+    borderTopColor: theme.colors.divider,
+  },
+  tideStationText: {
+    fontSize: 12,
+    fontWeight: "600",
+    color: cumulus.inkMuted,
+    marginBottom: 8,
+    fontFamily: cumulusFonts.ui,
+  },
+  tideBars: {
+    height: 44,
+    flexDirection: "row",
+    alignItems: "flex-end",
+    gap: 2,
+    marginBottom: 8,
+  },
+  tideBar: {
+    flex: 1,
+    borderRadius: 2,
+    backgroundColor: "#4d7fb8",
+    opacity: 0.75,
+  },
+  tideRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    paddingVertical: 5,
+  },
+  tideRowBorder: {
+    borderTopWidth: 1,
+    borderTopColor: theme.colors.divider,
+  },
+  tideKind: {
+    width: 44,
+    fontSize: 12,
+    fontWeight: "700",
+    color: cumulus.ink,
+    fontFamily: cumulusFonts.ui,
+  },
+  tideTime: {
+    flex: 1,
+    fontSize: 12,
+    color: cumulus.inkMuted,
+    fontFamily: cumulusFonts.ui,
+  },
+  tideHeight: {
+    fontSize: 12,
+    fontWeight: "600",
+    color: cumulus.ink,
+    fontFamily: cumulusFonts.ui,
   },
 
   // Stats Grid

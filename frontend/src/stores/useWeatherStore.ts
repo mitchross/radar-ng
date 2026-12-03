@@ -25,6 +25,11 @@ import type { ReplayCase } from "../lib/replayApi";
 import { replayGuard } from "../lib/replayClient";
 import { layerForCase } from "../lib/replayState";
 import type { Level2View } from "../lib/level2";
+import {
+  DEFAULT_FORECAST_MODEL,
+  parseForecastModel,
+  type ForecastModelId,
+} from "../../../web/src/shared/forecastModels";
 
 /** What the Level II session last decided; the radar screen draws from this and nothing else. */
 export interface Level2State {
@@ -83,6 +88,12 @@ interface WeatherState {
   spcDiscussionsVisible: boolean;
   /** GOES satellite imagery under the radar (manifest `satellite` layer). */
   satelliteVisible: boolean;
+  /** 4 hPa MSLP pressure isobar contours on the radar map. */
+  isobarsVisible: boolean;
+  /** 3D globe / tilted perspective on the radar map. */
+  globe3d: boolean;
+  /** Active 1-year historical archive tile overlay (null = live mode). */
+  archiveOverlay: { kind: "radar" | "satellite"; date: string; timestamp: string; tileUrl: string; maxZoom: number } | null;
   /** Optional local-LLM briefing card; the card hides itself whenever the model is unavailable. */
   aiNarration: boolean;
   /** Optional forecast extras (Nice Day/Bonfire, holiday countdown, White Christmas, Sky Tonight); off by default. */
@@ -95,6 +106,7 @@ interface WeatherState {
   serverUrl: string;
   viewMode: ViewMode;
   appearanceMode: AppearanceMode;
+  forecastModel: ForecastModelId;
 
   /** `forSource` drops a late publish from a source that is no longer active. */
   setFrameTimeline: (frames: RadarFrame[], fallbackIndex: number, forSource?: SourceContext) => void;
@@ -131,6 +143,10 @@ interface WeatherState {
   setServerUrl: (url: string) => void;
   setViewMode: (mode: ViewMode) => void;
   setAppearanceMode: (mode: AppearanceMode) => void;
+  setForecastModel: (model: ForecastModelId) => void;
+  setIsobarsVisible: (on: boolean) => void;
+  setGlobe3d: (on: boolean) => void;
+  setArchiveOverlay: (overlay: WeatherState["archiveOverlay"]) => void;
 }
 
 const LAST_DEVICE_FIX_KEY = "lastDeviceFix";
@@ -222,6 +238,9 @@ export const useWeatherStore = create<WeatherState>()((set, get) => ({
   spcDiscussionsVisible: getString("spcDiscussionsVisible", "0") === "1",
   extrasVisible: getString("extrasVisible", "0") === "1",
   satelliteVisible: getString("satelliteVisible", "0") === "1",
+  isobarsVisible: getString("isobarsVisible", "0") === "1",
+  globe3d: getString("globe3d", "0") === "1",
+  archiveOverlay: null,
   aiNarration: getString("aiNarration", "1") === "1",
   showWeatherExtras: getString("showWeatherExtras", "0") === "1",
   rainAlertsEnabled: getString("rainAlertsEnabled", "0") === "1",
@@ -230,6 +249,7 @@ export const useWeatherStore = create<WeatherState>()((set, get) => ({
   serverUrl: parseServerUrl(getString("serverUrl", SELF_HOSTED.DEFAULT_URL), SELF_HOSTED.DEFAULT_URL),
   viewMode: parseViewMode(getString("viewMode", "simple")),
   appearanceMode: parseAppearanceMode(getString("appearanceMode", "system")),
+  forecastModel: parseForecastModel(getString("forecastModel", DEFAULT_FORECAST_MODEL)),
 
   setFrameTimeline: (frames, fallbackIndex, forSource) =>
     set((state) => {
@@ -434,6 +454,20 @@ export const useWeatherStore = create<WeatherState>()((set, get) => ({
     setString("appearanceMode", mode);
     set({ appearanceMode: mode });
   },
+  setForecastModel: (model) => {
+    const next = parseForecastModel(model);
+    setString("forecastModel", next);
+    set({ forecastModel: next });
+  },
+  setIsobarsVisible: (on) => {
+    setString("isobarsVisible", on ? "1" : "0");
+    set({ isobarsVisible: on });
+  },
+  setGlobe3d: (on) => {
+    setString("globe3d", on ? "1" : "0");
+    set({ globe3d: on });
+  },
+  setArchiveOverlay: (archiveOverlay) => set({ archiveOverlay }),
 }));
 
 function sameSequence(a?: readonly number[], b?: readonly number[]): boolean {

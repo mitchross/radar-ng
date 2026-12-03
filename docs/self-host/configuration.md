@@ -189,6 +189,10 @@ EXPO_PUBLIC_BASEMAP_DARK_STYLE_URL=https://maps.vanillax.me/styles/dark.json
 | `GEOCODER_URL` / `PHOTON_URL` | unset | Geocoder behind `/api/geocode` and `/api/reverse-geocode`; neither set means 503. |
 | `LLM_BASE_URL` / `LLM_MODEL` / `LLM_API_KEY` | unset | Optional OpenAI-compatible endpoint for `/api/briefing`; unset hides the briefing. |
 | `GIBS_WMTS_BASE` | `https://gibs.earthdata.nasa.gov/wmts/epsg3857/nrt` | NASA GIBS WMTS root for the GOES satellite layer (`/tiles/satellite/*` and the manifest `satellite` layer). Empty turns the layer off. |
+| `OPEN_METEO_MARINE_BASE` | `https://marine-api.open-meteo.com/v1/marine` | Open-Meteo Marine API base for `/api/marine/{lat}/{lon}` (waves, swell, period, sea surface temperature). |
+| `NOAA_COOPS_MDAPI_BASE` | `https://api.tidesandcurrents.noaa.gov/mdapi/prod/webapi` | NOAA CO-OPS station metadata root for `/api/tides/stations` and nearest-station lookup. |
+| `NOAA_COOPS_DATA_BASE` | `https://api.tidesandcurrents.noaa.gov/api/prod/datagetter` | NOAA CO-OPS tide prediction endpoint for `/api/tides/{lat}/{lon}` (15-day high/low + hourly curve). |
+| `RADAR_ARCHIVE_TILE_BASE` | `https://mesonet.agron.iastate.edu/cache/tile.py/1.0.0` | Public IEM NEXRAD composite archive tile base for `/tiles/archive/radar/*` (up to 365 days). Empty disables it. |
 | `SATELLITE_CACHE_MAX_BYTES` | `134217728` (128 MiB) | In-process cache for satellite tiles. Count it in the api memory limit. `0` turns the cache off. |
 | `OTLP_UPSTREAM` | unset | OTLP/HTTP collector base (for example `http://otel-collector:4318`). Turns on `POST /api/telemetry/v1/{traces,logs}`, which forwards the app's telemetry there. Unset answers 404. |
 | `TELEMETRY_TOKEN` | unset | When set, the relay requires `Authorization: Bearer <token>` (401 otherwise). Build the app with the same value in `EXPO_PUBLIC_TELEMETRY_TOKEN`. It ships inside the app, so treat it as a revocable abuse filter, not a secret. |

@@ -702,6 +702,211 @@ async fn forecast_is_cached_per_cell_and_upstream_failures_are_502_without_cache
     let (range, _, range_body) = get_json(&app, "/api/forecast/91/0").await;
     assert_eq!(range, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(range_body, json!({"detail": "lat/lon out of range"}));
+
+    let (bad_model, _, bad_model_body) =
+        get_json(&app, "/api/forecast/42.96/-85.67?model=not_a_model").await;
+    assert_eq!(bad_model, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(bad_model_body, json!({"detail": "unknown forecast model"}));
+}
+
+#[tokio::test]
+async fn forecast_supports_explicit_model_and_compare_endpoint() {
+    use axum::extract::Query;
+    use std::collections::HashMap;
+
+    let seen_models = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let seen_days = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let sm = seen_models.clone();
+    let sd = seen_days.clone();
+    let open_meteo = Router::new().route(
+        "/v1/forecast",
+        get(move |Query(params): Query<HashMap<String, String>>| {
+            let sm = sm.clone();
+            let sd = sd.clone();
+            async move {
+                sm.lock()
+                    .unwrap()
+                    .push(params.get("models").cloned().unwrap_or_default());
+                sd.lock()
+                    .unwrap()
+                    .push(params.get("forecast_days").cloned().unwrap_or_default());
+                Json(open_meteo_body())
+            }
+        }),
+    );
+    let base = mock(open_meteo).await;
+    let env = Env::new();
+    let app = env.app(|c| c.open_meteo_base = format!("{base}/v1/forecast"));
+
+    // Default requests 16 days and omits `models`.
+    let (status, _, _) = get_json(&app, "/api/forecast/42.96/-85.67").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(seen_days.lock().unwrap().as_slice(), ["16"]);
+    assert_eq!(seen_models.lock().unwrap().as_slice(), [""]);
+
+    // Explicit model gets its own cache entry and passes upstream model name.
+    let (status, _, _) = get_json(&app, "/api/forecast/42.96/-85.67?model=ecmwf_ifs025").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(seen_models.lock().unwrap().len(), 2);
+    assert_eq!(seen_models.lock().unwrap()[1], "ecmwf_ifs025");
+
+    // Compare returns all 4 models (reusing cached ecmwf_ifs025!).
+    let (status, headers, body) = get_json(&app, "/api/forecast/42.96/-85.67/compare").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(header_str(&headers, "cache-control"), "public, max-age=900");
+    let models = body["models"].as_array().unwrap();
+    assert_eq!(models.len(), 4);
+    assert!(models.iter().all(|m| m["available"] == true));
+    // 1 default + 1 ecmwf + 3 remaining models in compare = 5 upstream calls total.
+    assert_eq!(seen_models.lock().unwrap().len(), 5);
+}
+
+#[tokio::test]
+async fn marine_and_tides_endpoints_serve_coastal_data_and_handle_inland_gracefully() {
+    use axum::extract::Query;
+    use std::collections::HashMap;
+
+    let upstream_mock = Router::new()
+        .route(
+            "/v1/marine",
+            get(|| async {
+                Json(json!({
+                    "current": {
+                        "wave_height": 4.2,
+                        "wave_direction": 285,
+                        "wave_period": 11.4,
+                        "wind_wave_height": 1.3,
+                        "swell_wave_height": 3.8,
+                        "swell_wave_direction": 290,
+                        "swell_wave_period": 12.1,
+                        "sea_surface_temperature": 56.2
+                    },
+                    "hourly": {
+                        "time": ["2026-12-03T00:00"],
+                        "wave_height": [4.2],
+                        "wave_direction": [285],
+                        "wave_period": [11.4],
+                        "swell_wave_height": [3.8],
+                        "swell_wave_period": [12.1],
+                        "sea_surface_temperature": [56.2]
+                    },
+                    "daily": {
+                        "time": ["2026-12-03"],
+                        "wave_height_max": [5.1],
+                        "wave_direction_dominant": [285],
+                        "wave_period_max": [12.5],
+                        "swell_wave_height_max": [4.4]
+                    }
+                }))
+            }),
+        )
+        .route(
+            "/mdapi/stations.json",
+            get(|| async {
+                Json(json!({
+                    "stations": [
+                        { "id": "9414290", "name": "San Francisco", "state": "CA", "lat": 37.806, "lng": -122.465 }
+                    ]
+                }))
+            }),
+        )
+        .route(
+            "/datagetter",
+            get(|Query(params): Query<HashMap<String, String>>| async move {
+                if params.get("interval").map(String::as_str) == Some("hilo") {
+                    Json(json!({
+                        "predictions": [
+                            { "t": "2026-12-03 05:12", "v": "5.42", "type": "H" },
+                            { "t": "2026-12-03 11:45", "v": "0.85", "type": "L" }
+                        ]
+                    }))
+                } else {
+                    Json(json!({
+                        "predictions": [
+                            { "t": "2026-12-03 00:00", "v": "2.10" },
+                            { "t": "2026-12-03 01:00", "v": "3.05" }
+                        ]
+                    }))
+                }
+            }),
+        );
+    let base = mock(upstream_mock).await;
+    let env = Env::new();
+    let app = env.app(|c| {
+        c.open_meteo_marine_base = format!("{base}/v1/marine");
+        c.noaa_coops_mdapi_base = format!("{base}/mdapi");
+        c.noaa_coops_data_base = format!("{base}/datagetter");
+    });
+
+    let (status, _, marine) = get_json(&app, "/api/marine/37.77/-122.42").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(marine["available"], true);
+    assert_eq!(marine["marine"]["current"]["wave_height"], 4.2);
+
+    let (status, _, tides) = get_json(&app, "/api/tides/37.77/-122.42").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(tides["available"], true);
+    assert_eq!(tides["station"]["id"], "9414290");
+    assert_eq!(tides["hilo"].as_array().unwrap().len(), 2);
+    assert_eq!(tides["hourly"].as_array().unwrap().len(), 2);
+
+    // Inland point returns available: false cleanly.
+    let (status, _, inland) = get_json(&app, "/api/tides/42.96/-85.67").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(inland["available"], false);
+    assert_eq!(inland["reason"], "no_nearby_station");
+
+    // GeoJSON stations endpoint works.
+    let (status, _, stations) = get_json(&app, "/api/tides/stations").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(stations["type"], "FeatureCollection");
+    assert_eq!(stations["features"].as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn archive_radar_and_satellite_endpoints_serve_365_day_history() {
+    let png_bytes = vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
+    let png_clone = png_bytes.clone();
+    let upstream_mock = Router::new().route(
+        "/iem/{layer}/{z}/{x}/{ypng}",
+        get(move || {
+            let bytes = png_clone.clone();
+            async move { (StatusCode::OK, [("content-type", "image/png")], bytes) }
+        }),
+    );
+    let base = mock(upstream_mock).await;
+    let env = Env::new();
+    let app = env.app(|c| {
+        c.radar_archive_tile_base = format!("{base}/iem");
+        c.gibs_wmts_base = format!("{base}/gibs");
+    });
+
+    let yesterday = (chrono::Utc::now() - chrono::TimeDelta::days(1))
+        .format("%Y-%m-%d")
+        .to_string();
+    let (status, _, body) =
+        get_json(&app, &format!("/api/archive/radar/times?date={yesterday}")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["max_days"], 365);
+    let frames = body["frames"].as_array().unwrap();
+    assert_eq!(frames.len(), 144);
+
+    // Fetch a tile for the first archived frame.
+    let ts = frames[0]["path"].as_str().unwrap();
+    let (tile_status, tile_headers, tile_bytes) = send(
+        &app,
+        Request::get(format!("/tiles/archive/radar/{ts}/4/4/6.png"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(tile_status, StatusCode::OK);
+    assert_eq!(header_str(&tile_headers, "content-type"), "image/png");
+    assert_eq!(tile_bytes, png_bytes);
+
+    // Date older than 365 days is rejected with 422.
+    let (old_status, _, _) = get_json(&app, "/api/archive/radar/times?date=2020-01-01").await;
+    assert_eq!(old_status, StatusCode::UNPROCESSABLE_ENTITY);
 }
 
 /// A fresh stack's Open-Meteo answers all-null until the first model sync; that body must not be

@@ -2,6 +2,13 @@ import { SELF_HOSTED } from "./constants";
 import { PRECISION, roundCoords } from "./coordinates";
 import { trace } from "./telemetry";
 import { parseSelfHostedManifest } from "./manifest";
+import { DEFAULT_FORECAST_MODEL, type ForecastModelId } from "../../../web/src/shared/forecastModels";
+import type { MarineResponse, TideResponse } from "../../../web/src/shared/marine";
+import type {
+  AltitudeResponse,
+  ArchiveKind,
+  ArchiveTimesResponse,
+} from "../../../web/src/shared/windyExtras";
 import type {
   OpenMeteoResponse,
   RadarNowcastResponse,
@@ -35,6 +42,22 @@ export async function fetchWithTimeout(
   }
 }
 
+export interface ForecastComparisonModel {
+  id: ForecastModelId;
+  label: string;
+  resolution_km: number;
+  updates_per_day: number;
+  max_days: number;
+  available: boolean;
+  forecast: OpenMeteoResponse | null;
+}
+
+export interface ForecastComparisonResponse {
+  latitude: number;
+  longitude: number;
+  models: ForecastComparisonModel[];
+}
+
 /**
  * Forecast, always proxied through the tile-server → open-meteo container.
  * Rounds here rather than at the call sites so no caller can leak a full fix.
@@ -44,17 +67,122 @@ export async function fetchForecast(
   lat: number,
   lon: number,
   signal?: AbortSignal,
+  model: ForecastModelId = DEFAULT_FORECAST_MODEL,
 ): Promise<OpenMeteoResponse> {
   const { lat: rLat, lon: rLon } = roundCoords(lat, lon, PRECISION.WEATHER);
+  const query = model && model !== DEFAULT_FORECAST_MODEL ? `?model=${encodeURIComponent(model)}` : "";
   return trace(
     "api.fetchForecast",
     async (span) => {
-      const res = await fetchWithTimeout(`${serverUrl}${SELF_HOSTED.FORECAST_PATH}/${rLat}/${rLon}`, {}, signal);
+      const res = await fetchWithTimeout(`${serverUrl}${SELF_HOSTED.FORECAST_PATH}/${rLat}/${rLon}${query}`, {}, signal);
       span.setAttribute("http.status_code", res.status);
       if (!res.ok) throw new Error(`Forecast error: ${res.status}`);
       return res.json();
     },
   );
+}
+
+/** Side-by-side comparison across ECMWF, GFS, ICON, and HRRR from `/api/forecast/{lat}/{lon}/compare`. */
+export async function fetchForecastComparison(
+  serverUrl: string,
+  lat: number,
+  lon: number,
+  signal?: AbortSignal,
+): Promise<ForecastComparisonResponse> {
+  const { lat: rLat, lon: rLon } = roundCoords(lat, lon, PRECISION.WEATHER);
+  return trace(
+    "api.fetchForecastComparison",
+    async (span) => {
+      const res = await fetchWithTimeout(
+        `${serverUrl}${SELF_HOSTED.FORECAST_PATH}/${rLat}/${rLon}/compare`,
+        {},
+        signal,
+      );
+      span.setAttribute("http.status_code", res.status);
+      if (!res.ok) throw new Error(`Forecast comparison error: ${res.status}`);
+      return res.json();
+    },
+  );
+}
+
+/** Marine wave/swell/SST forecast from `/api/marine/{lat}/{lon}`. */
+export async function fetchMarine(
+  serverUrl: string,
+  lat: number,
+  lon: number,
+  signal?: AbortSignal,
+): Promise<MarineResponse> {
+  const { lat: rLat, lon: rLon } = roundCoords(lat, lon, PRECISION.WEATHER);
+  return trace("api.fetchMarine", async (span) => {
+    const res = await fetchWithTimeout(`${serverUrl}${SELF_HOSTED.MARINE_PATH}/${rLat}/${rLon}`, {}, signal);
+    span.setAttribute("http.status_code", res.status);
+    if (!res.ok) throw new Error(`Marine error: ${res.status}`);
+    return res.json();
+  });
+}
+
+/** Coastal NOAA CO-OPS tide predictions from `/api/tides/{lat}/{lon}`. */
+export async function fetchTides(
+  serverUrl: string,
+  lat: number,
+  lon: number,
+  signal?: AbortSignal,
+): Promise<TideResponse> {
+  const { lat: rLat, lon: rLon } = roundCoords(lat, lon, PRECISION.WEATHER);
+  return trace("api.fetchTides", async (span) => {
+    const res = await fetchWithTimeout(`${serverUrl}${SELF_HOSTED.TIDES_PATH}/${rLat}/${rLon}`, {}, signal);
+    span.setAttribute("http.status_code", res.status);
+    if (!res.ok) throw new Error(`Tides error: ${res.status}`);
+    return res.json();
+  });
+}
+
+/** Multi-altitude wind and temperature profile from `/api/altitude/{lat}/{lon}`. */
+export async function fetchAltitude(
+  serverUrl: string,
+  lat: number,
+  lon: number,
+  signal?: AbortSignal,
+): Promise<AltitudeResponse> {
+  const { lat: rLat, lon: rLon } = roundCoords(lat, lon, PRECISION.WEATHER);
+  return trace("api.fetchAltitude", async (span) => {
+    const res = await fetchWithTimeout(`${serverUrl}${SELF_HOSTED.ALTITUDE_PATH}/${rLat}/${rLon}`, {}, signal);
+    span.setAttribute("http.status_code", res.status);
+    if (!res.ok) throw new Error(`Altitude error: ${res.status}`);
+    return res.json();
+  });
+}
+
+/** GeoJSON 4 hPa MSLP isobar contours from `/api/isobars`. */
+export async function fetchIsobars(
+  serverUrl: string,
+  signal?: AbortSignal,
+): Promise<GeoJSON.FeatureCollection> {
+  return trace("api.fetchIsobars", async (span) => {
+    const res = await fetchWithTimeout(`${serverUrl}${SELF_HOSTED.ISOBARS_PATH}`, {}, signal);
+    span.setAttribute("http.status_code", res.status);
+    if (!res.ok) throw new Error(`Isobars error: ${res.status}`);
+    return res.json();
+  });
+}
+
+/** 1-year historical radar or satellite archive frame timestamps from `/api/archive/{kind}/times`. */
+export async function fetchArchiveTimes(
+  serverUrl: string,
+  kind: ArchiveKind,
+  date: string,
+  signal?: AbortSignal,
+): Promise<ArchiveTimesResponse> {
+  return trace("api.fetchArchiveTimes", async (span) => {
+    const res = await fetchWithTimeout(
+      `${serverUrl}${SELF_HOSTED.ARCHIVE_PATH}/${kind}/times?date=${encodeURIComponent(date)}`,
+      {},
+      signal,
+    );
+    span.setAttribute("http.status_code", res.status);
+    if (!res.ok) throw new Error(`Archive times error: ${res.status}`);
+    return res.json();
+  });
 }
 
 /** Location-sampled pySTEPS/MRMS motion nowcast from the self-hosted stack. */

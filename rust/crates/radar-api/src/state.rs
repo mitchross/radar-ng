@@ -131,6 +131,16 @@ pub struct Inner {
     pub skill: Mutex<Option<crate::nowcast::SkillCache>>,
     /// Open-Meteo bodies by rounded cell.
     pub forecast_cache: AsyncCache<String, Bytes>,
+    /// Open-Meteo Marine wave bodies by rounded cell (TTL 30 min).
+    pub marine_cache: AsyncCache<String, Bytes>,
+    /// NOAA CO-OPS tide prediction station catalog (TTL 24 h).
+    pub tide_stations_cache: AsyncCache<(), Arc<Vec<crate::tides::TideStation>>>,
+    /// NOAA CO-OPS tide predictions by `station:YYYYMMDD` (TTL 60 min).
+    pub tides_cache: AsyncCache<String, Bytes>,
+    /// GeoJSON 4 hPa MSLP isobar contours (TTL 30 min).
+    pub isobars_cache: AsyncCache<(), Bytes>,
+    /// Multi-altitude wind & temperature soundings by rounded cell (TTL 30 min).
+    pub altitude_cache: AsyncCache<String, Bytes>,
     /// `/api/snow` bodies by rounded cell (TTL 15 min, byte-capped).
     pub snow_cache: AsyncCache<String, Bytes>,
     /// Wind-field responses by resolved timestamp (TTL 300 s).
@@ -167,6 +177,8 @@ pub struct Inner {
     /// Satellite tiles by `(epoch minute, z, x, y)`, weighted by body length. `try_get_with` makes
     /// concurrent misses for one tile share one GIBS fetch.
     pub satellite_tiles: moka::future::Cache<crate::satellite::TileKey, Bytes>,
+    /// Historical radar archive tiles by `(epoch minute, z, x, y)`, weighted by body length.
+    pub archive_radar_tiles: moka::future::Cache<crate::archive::ArchiveTileKey, Bytes>,
     /// GIBS frame times for the `satellite` manifest layer.
     pub satellite_domain: crate::satellite::DomainCache,
     /// Lazily connected Temporal client. Reset to `None` after an RPC failure.
@@ -239,6 +251,13 @@ impl AppState {
                 crate::satellite::ACCEPT_WINDOW_S.unsigned_abs(),
             ))
             .build();
+        let archive_radar_tiles = moka::future::Cache::builder()
+            .max_capacity(config.satellite_cache_max_bytes)
+            .weigher(|_k: &crate::archive::ArchiveTileKey, v: &Bytes| {
+                u32::try_from(v.len()).unwrap_or(u32::MAX)
+            })
+            .time_to_live(Duration::from_secs(86_400))
+            .build();
         let web = crate::web::WebLane::from_config(&config)?;
         let inner = Inner {
             web,
@@ -265,6 +284,29 @@ impl AppState {
                 .max_capacity(config.forecast_cache_max_bytes)
                 .weigher(|k: &String, v: &Bytes| weight(k.len() + v.len()))
                 .time_to_live(ttl(config.forecast_ttl_s))
+                .build(),
+            marine_cache: AsyncCache::builder()
+                .max_capacity(16 << 20)
+                .weigher(|k: &String, v: &Bytes| weight(k.len() + v.len()))
+                .time_to_live(ttl(crate::marine::TTL_S))
+                .build(),
+            tide_stations_cache: AsyncCache::builder()
+                .max_capacity(1)
+                .time_to_live(ttl(crate::tides::STATIONS_TTL_S))
+                .build(),
+            tides_cache: AsyncCache::builder()
+                .max_capacity(16 << 20)
+                .weigher(|k: &String, v: &Bytes| weight(k.len() + v.len()))
+                .time_to_live(ttl(crate::tides::TIDES_TTL_S))
+                .build(),
+            isobars_cache: AsyncCache::builder()
+                .max_capacity(1)
+                .time_to_live(ttl(crate::isobars::TTL_S))
+                .build(),
+            altitude_cache: AsyncCache::builder()
+                .max_capacity(8 << 20)
+                .weigher(|k: &String, v: &Bytes| weight(k.len() + v.len()))
+                .time_to_live(ttl(crate::isobars::TTL_S))
                 .build(),
             snow_cache: AsyncCache::builder()
                 .max_capacity(config.snow_cache_max_bytes)
@@ -327,6 +369,7 @@ impl AppState {
             inflight: Mutex::new(HashMap::new()),
             imagery_cache,
             satellite_tiles,
+            archive_radar_tiles,
             satellite_domain: crate::satellite::DomainCache::default(),
             temporal: AsyncMutex::new(None),
             pmtiles: AsyncMutex::new(None),

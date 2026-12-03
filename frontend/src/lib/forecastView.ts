@@ -10,6 +10,7 @@ import { describeNowcastSkill } from "./nowcastSkill";
 import { interpolateRadarNowcast } from "./radarNowcast";
 import { getNowcastVerdict } from "./weatherPresentation";
 import { displayTemperature } from "./temperature";
+import { MAX_DAILY_FORECAST_DAYS } from "../../../web/src/shared/forecastModels";
 import type { OpenMeteoResponse, RadarNowcastResponse, TemperatureUnit } from "../types/weather";
 
 type Daily = OpenMeteoResponse["daily"];
@@ -114,7 +115,7 @@ export interface DayView {
 export function dailyView(forecast: OpenMeteoResponse, unit: TemperatureUnit, now = new Date()): DayView[] {
   const today = wallClock(now, forecast.utc_offset_seconds).dateKey;
   const { daily } = forecast;
-  return daily.time.map((t, i) => {
+  return daily.time.slice(0, MAX_DAILY_FORECAST_DAYS).map((t, i) => {
     const chance = daily.precipitation_probability_max?.[i];
     return {
       date: t,

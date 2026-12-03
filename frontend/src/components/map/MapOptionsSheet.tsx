@@ -5,10 +5,12 @@
  */
 import { SPC_OVERLAYS } from "../../lib/spc";
 import { BottomSheet, RNHostView } from "@expo/ui";
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import { View, Text, StyleSheet, Pressable, Switch, ScrollView, useWindowDimensions } from "react-native";
 import { SymbolView } from "expo-symbols";
 import { useWeatherStore } from "../../stores/useWeatherStore";
+import { fetchArchiveTimes } from "../../lib/api";
+import { utcDateKey, type ArchiveKind } from "../../../../web/src/shared/windyExtras";
 import { selectionHaptic } from "../../lib/haptics";
 import { useWeatherClearTheme } from "../../theme/WeatherClearThemeProvider";
 import type { WeatherClearTheme } from "../../theme/weatherClearTheme";
@@ -25,6 +27,10 @@ const MAP_STYLES: { id: MapStyle; label: string; color: string }[] = [
   { id: "satellite", label: "Satellite", color: "#385346" },
 ];
 
+function archiveDateDaysAgo(daysAgo: number): string {
+  return utcDateKey(Date.now() - daysAgo * 86_400_000);
+}
+
 export function MapOptionsSheet({ visible, onClose }: { visible: boolean; onClose: () => void }) {
   const { width, height } = useWindowDimensions();
   const { theme } = useWeatherClearTheme();
@@ -40,6 +46,36 @@ export function MapOptionsSheet({ visible, onClose }: { visible: boolean; onClos
   const toggleExtras = useWeatherStore((s) => s.toggleExtras);
   const satelliteVisible = useWeatherStore((s) => s.satelliteVisible);
   const setSatelliteVisible = useWeatherStore((s) => s.setSatelliteVisible);
+  const isobarsVisible = useWeatherStore((s) => s.isobarsVisible);
+  const setIsobarsVisible = useWeatherStore((s) => s.setIsobarsVisible);
+  const serverUrl = useWeatherStore((s) => s.serverUrl);
+  const archiveOverlay = useWeatherStore((s) => s.archiveOverlay);
+  const setArchiveOverlay = useWeatherStore((s) => s.setArchiveOverlay);
+  const [archiveKind, setArchiveKind] = useState<ArchiveKind>("radar");
+  const [archiveBusy, setArchiveBusy] = useState(false);
+
+  const loadArchivePreset = async (daysAgo: number) => {
+    setArchiveBusy(true);
+    try {
+      const date = archiveDateDaysAgo(daysAgo);
+      const res = await fetchArchiveTimes(serverUrl, archiveKind, date);
+      const frame = res.frames[res.frames.length - 1];
+      if (frame) {
+        const tileUrl = `${serverUrl}${res.tile_url_template.replace("{path}", encodeURIComponent(frame.path))}`;
+        setArchiveOverlay({
+          kind: archiveKind,
+          date,
+          timestamp: frame.timestamp,
+          tileUrl,
+          maxZoom: frame.max_zoom ?? 7,
+        });
+      }
+    } catch {
+      // Soft fail; leave current map view intact.
+    } finally {
+      setArchiveBusy(false);
+    }
+  };
   const replayCase = useWeatherStore((s) => s.replayCase);
   // Replay offers only the case's layers; live overlays have no historical data.
   const replaying = useWeatherStore((s) => s.source.kind === "replay");
@@ -222,6 +258,77 @@ export function MapOptionsSheet({ visible, onClose }: { visible: boolean; onClos
             />
           </View>}
 
+          {replaying ? null : <View style={styles.switchRow}>
+            <SymbolView name={{ ios: "gauge.with.dots.needle.33percent", android: "speed" }} size={22} tintColor={theme.colors.text} type="hierarchical" />
+            <View style={{ flex: 1 }}>
+              <Text style={styles.switchTitle}>Pressure isobars</Text>
+              <Text style={styles.switchDetail}>4 hPa sea-level contours and H/L centers</Text>
+            </View>
+            <Switch
+              value={isobarsVisible}
+              onValueChange={setIsobarsVisible}
+              trackColor={{ true: theme.colors.accent }}
+              style={styles.switch}
+              accessibilityLabel="Toggle pressure isobars"
+            />
+          </View>}
+
+          {replaying ? null : (
+            <>
+              <Text style={styles.section}>1-YEAR ARCHIVE</Text>
+              <View style={styles.archiveKindRow}>
+                {(["radar", "satellite"] as const).map((k) => {
+                  const active = archiveKind === k;
+                  return (
+                    <Pressable
+                      key={k}
+                      onPress={() => { selectionHaptic(); setArchiveKind(k); }}
+                      style={[styles.archiveChip, active ? styles.archiveChipActive : null]}
+                    >
+                      <Text style={[styles.archiveChipText, active ? styles.archiveChipTextActive : null]}>
+                        {k === "radar" ? "Radar" : "Satellite"}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+                {archiveOverlay ? (
+                  <Pressable
+                    onPress={() => { selectionHaptic(); setArchiveOverlay(null); }}
+                    style={styles.archiveChip}
+                  >
+                    <Text style={styles.archiveChipText}>Back to Live</Text>
+                  </Pressable>
+                ) : null}
+              </View>
+              <View style={styles.archiveKindRow}>
+                {[
+                  { label: "1d ago", days: 1 },
+                  { label: "7d", days: 7 },
+                  { label: "30d", days: 30 },
+                  { label: "90d", days: 90 },
+                  { label: "180d", days: 180 },
+                  { label: "1y", days: 365 },
+                ].map((preset) => (
+                  <Pressable
+                    key={preset.days}
+                    disabled={archiveBusy}
+                    onPress={() => { selectionHaptic(); void loadArchivePreset(preset.days); }}
+                    style={styles.archiveChip}
+                  >
+                    <Text style={styles.archiveChipText}>{preset.label}</Text>
+                  </Pressable>
+                ))}
+              </View>
+              {archiveOverlay ? (
+                <Text style={styles.tip}>
+                  {`Showing ${archiveOverlay.kind} archive: ${archiveOverlay.timestamp}`}
+                </Text>
+              ) : (
+                <Text style={styles.tip}>Browse up to 365 days of US NEXRAD radar or GOES satellite history.</Text>
+              )}
+            </>
+          )}
+
           <Text style={styles.section}>MAP STYLE</Text>
           <View style={styles.grid}>
             {MAP_STYLES.map((opt) => {
@@ -349,5 +456,20 @@ function createStyles(theme: WeatherClearTheme) {
       textAlign: "center",
       marginTop: theme.spacing.md,
     },
+    archiveKindRow: { flexDirection: "row", flexWrap: "wrap", gap: 8, marginBottom: 8 },
+    archiveChip: {
+      paddingHorizontal: 10,
+      paddingVertical: 6,
+      borderRadius: 999,
+      borderWidth: 1,
+      borderColor: theme.colors.divider,
+      backgroundColor: theme.colors.surface,
+    },
+    archiveChipActive: {
+      backgroundColor: theme.colors.accent,
+      borderColor: theme.colors.accent,
+    },
+    archiveChipText: { color: theme.colors.text, fontSize: 12, fontWeight: "600" },
+    archiveChipTextActive: { color: "#ffffff" },
   });
 }

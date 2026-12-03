@@ -10,6 +10,7 @@
 //! reads the process configuration.
 
 mod alerts;
+mod archive;
 mod basemap;
 mod briefing;
 mod client_ip;
@@ -20,8 +21,10 @@ mod files;
 mod forecast;
 mod grid;
 mod health;
+mod isobars;
 mod level2;
 mod manifest;
+mod marine;
 mod metrics;
 mod normals;
 mod nowcast;
@@ -39,6 +42,7 @@ mod snow;
 mod spc;
 mod state;
 mod telemetry;
+mod tides;
 mod upstream;
 mod web;
 mod wind;

@@ -41,6 +41,15 @@ pub struct Config {
     pub pmtiles_recheck_s: u64,
     /// `OPEN_METEO_BASE`. Default `https://api.open-meteo.com/v1/forecast`.
     pub open_meteo_base: String,
+    /// `OPEN_METEO_MARINE_BASE`. Default `https://marine-api.open-meteo.com/v1/marine`.
+    pub open_meteo_marine_base: String,
+    /// `NOAA_COOPS_MDAPI_BASE`. Default `https://api.tidesandcurrents.noaa.gov/mdapi/prod/webapi`.
+    pub noaa_coops_mdapi_base: String,
+    /// `NOAA_COOPS_DATA_BASE`. Default `https://api.tidesandcurrents.noaa.gov/api/prod/datagetter`.
+    pub noaa_coops_data_base: String,
+    /// `RADAR_ARCHIVE_TILE_BASE`. Free public IEM NEXRAD composite archive tile base (up to 1 year).
+    /// Default `https://mesonet.agron.iastate.edu/cache/tile.py/1.0.0`. Empty disables it.
+    pub radar_archive_tile_base: String,
     /// `MRMS_MAX_AGE_S`, staleness threshold for health. Default 600.
     pub mrms_max_age_s: i64,
     /// `FORECAST_TTL_S`. Default 900 (code), not the 300 in the docs.
@@ -165,6 +174,26 @@ impl Config {
             pmtiles_path: env::path_var("BASEMAP_PMTILES", "/data/basemap.pmtiles"),
             pmtiles_recheck_s: pos_u64("BASEMAP_PMTILES_RECHECK_S", 10)?,
             open_meteo_base: str_var("OPEN_METEO_BASE", "https://api.open-meteo.com/v1/forecast"),
+            open_meteo_marine_base: str_var(
+                "OPEN_METEO_MARINE_BASE",
+                "https://marine-api.open-meteo.com/v1/marine",
+            ),
+            noaa_coops_mdapi_base: str_var(
+                "NOAA_COOPS_MDAPI_BASE",
+                "https://api.tidesandcurrents.noaa.gov/mdapi/prod/webapi",
+            )
+            .trim_end_matches('/')
+            .to_string(),
+            noaa_coops_data_base: str_var(
+                "NOAA_COOPS_DATA_BASE",
+                "https://api.tidesandcurrents.noaa.gov/api/prod/datagetter",
+            ),
+            radar_archive_tile_base: str_var(
+                "RADAR_ARCHIVE_TILE_BASE",
+                "https://mesonet.agron.iastate.edu/cache/tile.py/1.0.0",
+            )
+            .trim_end_matches('/')
+            .to_string(),
             mrms_max_age_s: env::int_var("MRMS_MAX_AGE_S", 600, 0, i64::MAX)?,
             forecast_ttl_s: pos_u64("FORECAST_TTL_S", 900)?,
             forecast_cache_max_bytes: pos_u64("FORECAST_CACHE_MAX_BYTES", 64 * MIB)?,
@@ -252,6 +281,11 @@ impl Config {
             pmtiles_path: PathBuf::from("/data/basemap.pmtiles"),
             pmtiles_recheck_s: 10,
             open_meteo_base: "https://api.open-meteo.com/v1/forecast".into(),
+            open_meteo_marine_base: "https://marine-api.open-meteo.com/v1/marine".into(),
+            noaa_coops_mdapi_base: "https://api.tidesandcurrents.noaa.gov/mdapi/prod/webapi".into(),
+            noaa_coops_data_base: "https://api.tidesandcurrents.noaa.gov/api/prod/datagetter"
+                .into(),
+            radar_archive_tile_base: "https://mesonet.agron.iastate.edu/cache/tile.py/1.0.0".into(),
             mrms_max_age_s: 600,
             forecast_ttl_s: 900,
             forecast_cache_max_bytes: 64 << 20,
