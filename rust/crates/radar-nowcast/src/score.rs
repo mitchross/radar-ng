@@ -41,10 +41,8 @@ pub fn score_observation(
     let Some(obs_dt) = parse_iso_as_utc(observed_ts) else {
         return Ok(Vec::new());
     };
+    // No local is_dir() check: with RADAR_GRIDS_READ_S3=1 the runs live only in S3.
     let runs_root = cfg.paths.grid_dir.join("nowcast").join("runs");
-    if !runs_root.is_dir() {
-        return Ok(Vec::new());
-    }
     let obs = skill::downsample_for_points(observed, cfg.point_grid_max_cells);
     let obs_bounds = axis_bounds(lats, lons);
     let scored_at = isoformat_utc(&now);
