@@ -33,8 +33,9 @@ use tower::{ServiceBuilder, ServiceExt};
 use tower_http::services::ServeDir;
 use tower_http::set_header::SetResponseHeaderLayer;
 
+use crate::imagery_cache::{CachedEntry, unix_now};
 use crate::respond;
-use crate::state::{AppState, CachedImagery};
+use crate::state::AppState;
 use crate::upstream;
 
 /// Marker for responses that Caddy does not treat as errors (the imagery `respond 404`).
@@ -364,29 +365,80 @@ pub async fn get_imagery(
         return bare_404();
     }
     let key = (zoom, xn, yn);
-    if let Some(hit) = state.imagery_cache.get(&key) {
-        return image_response(hit.body, &hit.headers);
+    let now = unix_now();
+    let policy = state.imagery_cache.policy();
+    // Fast path: fresh hit in RAM or disk without acquiring the per-key lock.
+    if let Some(hit) = state.imagery_cache.get(key, now)
+        && hit.is_fresh(now, policy)
+    {
+        return cached_imagery_response(hit);
     }
+
+    // Single-flight per-key lock so concurrent misses/refreshes make one upstream request.
+    let key_lock = state.imagery_cache.key_lock(key);
+    let _guard = key_lock.lock().await;
+    let now = unix_now();
+    let stale = match state.imagery_cache.get(key, now) {
+        Some(hit) if hit.is_fresh(now, policy) => return cached_imagery_response(hit),
+        other => other,
+    };
+
     let url = format!(
         "{}{}/{zoom}/{y}/{x}",
         state.config.usgs_imagery_base, USGS_TILE_PATH
     );
-    let fetched = match upstream::get(&state.http, &url, &[], &[], Duration::from_secs(30)).await {
-        Ok(f) => f,
-        Err(_) => return respond::caddy_error(StatusCode::BAD_GATEWAY),
-    };
-    if !fetched.is_success() {
-        return respond::caddy_error(fetched.status);
+    let fetched = upstream::get(&state.http, &url, &[], &[], Duration::from_secs(30)).await;
+    match fetched {
+        Ok(f) if f.is_success() => {
+            let forwarded = forwarded_headers(&f.headers);
+            let entry = CachedEntry {
+                status: 200,
+                body: f.body.clone(),
+                headers: forwarded.clone(),
+                stored_at: now,
+                last_access: now,
+            };
+            state.imagery_cache.put(key, entry);
+            image_response(f.body, &forwarded)
+        }
+        Ok(f) if f.status == StatusCode::NOT_FOUND => {
+            let entry = CachedEntry {
+                status: 404,
+                body: Bytes::new(),
+                headers: HeaderMap::new(),
+                stored_at: now,
+                last_access: now,
+            };
+            state.imagery_cache.put(key, entry);
+            respond::caddy_error(StatusCode::NOT_FOUND)
+        }
+        Ok(f) => {
+            // Stale-on-error: serve the stale cached 200 tile if USGS returned 5xx/error.
+            if let Some(hit) = stale
+                && hit.status == 200
+            {
+                return image_response(hit.body, &hit.headers);
+            }
+            respond::caddy_error(f.status)
+        }
+        Err(_) => {
+            // Stale-on-error: serve the stale cached 200 tile if USGS is unreachable.
+            if let Some(hit) = stale
+                && hit.status == 200
+            {
+                return image_response(hit.body, &hit.headers);
+            }
+            respond::caddy_error(StatusCode::BAD_GATEWAY)
+        }
     }
-    let forwarded = forwarded_headers(&fetched.headers);
-    state.imagery_cache.insert(
-        key,
-        CachedImagery {
-            body: fetched.body.clone(),
-            headers: forwarded.clone(),
-        },
-    );
-    image_response(fetched.body, &forwarded)
+}
+
+fn cached_imagery_response(hit: CachedEntry) -> Response {
+    if hit.status == 404 {
+        respond::caddy_error(StatusCode::NOT_FOUND)
+    } else {
+        image_response(hit.body, &hit.headers)
+    }
 }
 
 /// A positioned-read backend for the basemap archive (F6).

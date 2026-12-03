@@ -129,6 +129,17 @@ pub struct Config {
     pub basemap_tiles_upstream: String,
     /// `IMAGERY_CACHE_MAX_BYTES` (new, moka). Default 128 MiB. Zero disables the cache.
     pub imagery_cache_max_bytes: u64,
+    /// `IMAGERY_CACHE_DIR`: optional persistent disk cache directory for USGS imagery (issue #375).
+    /// Unset keeps RAM-only caching.
+    pub imagery_cache_dir: Option<PathBuf>,
+    /// `IMAGERY_DISK_MAX_BYTES`: byte budget for persistent imagery disk cache. Default 18 GiB.
+    pub imagery_disk_max_bytes: u64,
+    /// `IMAGERY_FRESH_S`: freshness window for cached 200 imagery tiles. Default 30 days.
+    pub imagery_fresh_s: u64,
+    /// `IMAGERY_NOT_FOUND_TTL_S`: negative cache TTL for upstream 404s. Default 1 day.
+    pub imagery_not_found_ttl_s: u64,
+    /// `IMAGERY_INACTIVE_S`: inactivity expiry for unused imagery tiles. Default 365 days.
+    pub imagery_inactive_s: u64,
     /// `GIBS_WMTS_BASE`: NASA GIBS WMTS root for the satellite layer (tiles and DescribeDomains).
     /// Default `https://gibs.earthdata.nasa.gov/wmts/epsg3857/nrt`. Empty turns the satellite layer off.
     pub gibs_wmts_base: String,
@@ -248,6 +259,25 @@ impl Config {
                 .trim_end_matches('/')
                 .to_string(),
             imagery_cache_max_bytes: pos_u64("IMAGERY_CACHE_MAX_BYTES", 128 * MIB)?,
+            imagery_cache_dir: Some(str_var("IMAGERY_CACHE_DIR", ""))
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from),
+            imagery_disk_max_bytes: pos_u64(
+                "IMAGERY_DISK_MAX_BYTES",
+                crate::imagery_cache::DEFAULT_DISK_MAX_BYTES as i64,
+            )?,
+            imagery_fresh_s: pos_u64(
+                "IMAGERY_FRESH_S",
+                crate::imagery_cache::DEFAULT_FRESH_S as i64,
+            )?,
+            imagery_not_found_ttl_s: pos_u64(
+                "IMAGERY_NOT_FOUND_TTL_S",
+                crate::imagery_cache::DEFAULT_NOT_FOUND_TTL_S as i64,
+            )?,
+            imagery_inactive_s: pos_u64(
+                "IMAGERY_INACTIVE_S",
+                crate::imagery_cache::DEFAULT_INACTIVE_S as i64,
+            )?,
             gibs_wmts_base: str_var(
                 "GIBS_WMTS_BASE",
                 "https://gibs.earthdata.nasa.gov/wmts/epsg3857/nrt",
@@ -323,6 +353,11 @@ impl Config {
             usgs_imagery_base: "https://basemap.nationalmap.gov".into(),
             basemap_tiles_upstream: String::new(),
             imagery_cache_max_bytes: 0,
+            imagery_cache_dir: None,
+            imagery_disk_max_bytes: crate::imagery_cache::DEFAULT_DISK_MAX_BYTES,
+            imagery_fresh_s: crate::imagery_cache::DEFAULT_FRESH_S,
+            imagery_not_found_ttl_s: crate::imagery_cache::DEFAULT_NOT_FOUND_TTL_S,
+            imagery_inactive_s: crate::imagery_cache::DEFAULT_INACTIVE_S,
             gibs_wmts_base: String::new(),
             satellite_cache_max_bytes: 0,
             trusted_proxies_extra: String::new(),

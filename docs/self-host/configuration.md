@@ -193,6 +193,11 @@ EXPO_PUBLIC_BASEMAP_DARK_STYLE_URL=https://maps.vanillax.me/styles/dark.json
 | `NOAA_COOPS_MDAPI_BASE` | `https://api.tidesandcurrents.noaa.gov/mdapi/prod/webapi` | NOAA CO-OPS station metadata root for `/api/tides/stations` and nearest-station lookup. |
 | `NOAA_COOPS_DATA_BASE` | `https://api.tidesandcurrents.noaa.gov/api/prod/datagetter` | NOAA CO-OPS tide prediction endpoint for `/api/tides/{lat}/{lon}` (15-day high/low + hourly curve). |
 | `RADAR_ARCHIVE_TILE_BASE` | `https://mesonet.agron.iastate.edu/cache/tile.py/1.0.0` | Public IEM NEXRAD composite archive tile base for `/tiles/archive/radar/*` (up to 365 days). Empty disables it. |
+| `IMAGERY_CACHE_DIR` | unset | Optional persistent disk directory for USGS imagery tiles (`/basemap/imagery/*`, issue #375). Survives restarts and serves stale tiles during USGS outages. |
+| `IMAGERY_DISK_MAX_BYTES` | `19327352832` (18 GiB) | Byte budget for the persistent imagery disk cache (LRU eviction by last access). |
+| `IMAGERY_FRESH_S` | `2592000` (30 days) | Freshness window for cached 200 imagery tiles before revalidating against USGS. |
+| `IMAGERY_NOT_FOUND_TTL_S` | `86400` (1 day) | Negative-cache TTL for upstream USGS 404 responses. |
+| `IMAGERY_INACTIVE_S` | `31536000` (365 days) | Inactivity expiry for unused imagery tiles on disk. |
 | `SATELLITE_CACHE_MAX_BYTES` | `134217728` (128 MiB) | In-process cache for satellite tiles. Count it in the api memory limit. `0` turns the cache off. |
 | `OTLP_UPSTREAM` | unset | OTLP/HTTP collector base (for example `http://otel-collector:4318`). Turns on `POST /api/telemetry/v1/{traces,logs}`, which forwards the app's telemetry there. Unset answers 404. |
 | `TELEMETRY_TOKEN` | unset | When set, the relay requires `Authorization: Bearer <token>` (401 otherwise). Build the app with the same value in `EXPO_PUBLIC_TELEMETRY_TOKEN`. It ships inside the app, so treat it as a revocable abuse filter, not a secret. |

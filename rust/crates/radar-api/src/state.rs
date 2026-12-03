@@ -41,15 +41,6 @@ pub struct ManifestSnapshot {
     pub etag: String,
 }
 
-/// One cached imagery tile: the JPEG bytes and the upstream headers the proxy forwards.
-#[derive(Debug, Clone)]
-pub struct CachedImagery {
-    /// The tile bytes.
-    pub body: Bytes,
-    /// The forwarded upstream headers (content type, `ETag`, `Last-Modified`).
-    pub headers: reqwest::header::HeaderMap,
-}
-
 /// The LLM breaker (spec 7.3): stop calling after N consecutive failures for a cooldown.
 #[derive(Debug)]
 pub struct Breaker {
@@ -171,9 +162,8 @@ pub struct Inner {
     pub llm_slots: Semaphore,
     /// Single-flight map for briefings: followers wait on the leader's watch channel.
     pub inflight: Mutex<HashMap<String, watch::Receiver<Option<Arc<Value>>>>>,
-    /// USGS imagery tiles by `(z, x, y)`, weighted by body length. Each entry keeps the forwarded
-    /// upstream headers (`ETag`, `Last-Modified`) so a hit answers exactly like a miss.
-    pub imagery_cache: Cache<(u8, u64, u64), CachedImagery>,
+    /// Persistent + RAM USGS imagery cache with stale-on-error and per-key coalescing (#375).
+    pub imagery_cache: crate::imagery_cache::ImageryStore,
     /// Satellite tiles by `(epoch minute, z, x, y)`, weighted by body length. `try_get_with` makes
     /// concurrent misses for one tile share one GIBS fetch.
     pub satellite_tiles: moka::future::Cache<crate::satellite::TileKey, Bytes>,
@@ -237,11 +227,17 @@ impl AppState {
         let storm_cfg = StormConfig::from_env().context("storm configuration")?;
         let skill_cfg = SkillConfig::from_env().context("nowcast skill configuration")?;
         let ttl = |secs: u64| Duration::from_secs(secs);
-        let imagery_cache = Cache::builder()
-            .max_capacity(config.imagery_cache_max_bytes)
-            .weigher(|_k: &(u8, u64, u64), v: &CachedImagery| weight(v.body.len()))
-            .time_to_live(Duration::from_secs(604_800))
-            .build();
+        let imagery_cache = crate::imagery_cache::ImageryStore::open(
+            crate::imagery_cache::ImageryPolicy {
+                dir: config.imagery_cache_dir.clone(),
+                disk_max_bytes: config.imagery_disk_max_bytes,
+                fresh_s: config.imagery_fresh_s,
+                not_found_ttl_s: config.imagery_not_found_ttl_s,
+                inactive_s: config.imagery_inactive_s,
+            },
+            config.imagery_cache_max_bytes,
+        )
+        .context("opening imagery cache")?;
         let satellite_tiles = moka::future::Cache::builder()
             .max_capacity(config.satellite_cache_max_bytes)
             .weigher(|_k: &crate::satellite::TileKey, v: &Bytes| {
