@@ -52,6 +52,12 @@ function buildSelfHostedFrames(manifest: SelfHostedManifest, layer: string): Rad
     return dedupe([...past, ...nowcast, ...hrrr, ...gfs].sort((a, b) => a.time - b.time));
   }
 
+  if (layer === "temperature") {
+    const hrrr = toFrames("temperature");
+    const gfs = longRangeFrames(toFrames("temperature-gfs", "temperature-gfs"), hrrr, nowSec);
+    return dedupe([...hrrr, ...gfs].sort((a, b) => a.time - b.time));
+  }
+
   return toFrames(layer);
 }
 

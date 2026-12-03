@@ -48,7 +48,7 @@ pub async fn find_latest_run(
         return Ok(GlobalModelFindResult::default());
     }
     let run = match product {
-        Product::GfsRadar | Product::TempAnomaly => {
+        Product::GfsRadar | Product::GfsTemp | Product::TempAnomaly => {
             radar_grib::gfs::find_latest_run(&ctx.gfs_s3, now, probe).await?
         }
         Product::Uv => radar_grib::uvi::find_latest_run(&ctx.uv_http, now, probe).await?,
@@ -259,6 +259,7 @@ pub async fn process_hour(
                 radar_grib::gfs::fetch_refc_typed(&ctx.gfs_s3, init, fhr_u32).await
             }
             Product::GfsRadar => radar_grib::gfs::fetch_refc(&ctx.gfs_s3, init, fhr_u32).await,
+            Product::GfsTemp => radar_grib::gfs::fetch_t2m(&ctx.gfs_s3, init, fhr_u32).await,
             Product::Uv => radar_grib::uvi::fetch_hour(&ctx.uv_http, init, fhr_u32).await,
             Product::TempAnomaly => unreachable!("temp-anomaly returned above"),
         }

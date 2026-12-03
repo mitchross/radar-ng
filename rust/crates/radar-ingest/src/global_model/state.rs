@@ -34,7 +34,9 @@ pub const CONUS_BBOX: Bbox = Bbox {
 /// Forecast hours a run renders, ascending.
 pub fn forecast_hours(product: Product, cfg: &IngestConfig) -> Vec<u32> {
     match product {
-        Product::GfsRadar => (cfg.gfs_radar_first_hour..=cfg.gfs_radar_last_hour).collect(),
+        Product::GfsRadar | Product::GfsTemp => {
+            (cfg.gfs_radar_first_hour..=cfg.gfs_radar_last_hour).collect()
+        }
         Product::Uv => (1..=cfg.uv_last_hour).collect(),
         // One frame a day; the hours depend on the init (see `run_hours`).
         Product::TempAnomaly => vec![super::anomaly::PROBE_FHR],
@@ -52,7 +54,7 @@ pub fn run_hours(product: Product, cfg: &IngestConfig, init: DateTime<Utc>) -> V
 /// Whether the product is switched on.
 pub fn enabled(product: Product, cfg: &IngestConfig) -> bool {
     match product {
-        Product::GfsRadar => cfg.gfs_radar_enabled,
+        Product::GfsRadar | Product::GfsTemp => cfg.gfs_radar_enabled,
         Product::Uv => cfg.uv_enabled,
         Product::TempAnomaly => cfg.temp_anomaly_enabled,
     }

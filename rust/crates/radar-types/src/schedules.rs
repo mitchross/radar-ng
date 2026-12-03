@@ -51,6 +51,8 @@ pub const SCHEDULE_OPEN_METEO_SYNC_GFS025: &str = "open-meteo-sync-gfs025";
 pub const SCHEDULE_OPEN_METEO_SYNC_HRRR: &str = "open-meteo-sync-hrrr";
 /// Schedule ID of the GFS long-range radar schedule (`radar-gfs`).
 pub const SCHEDULE_INGEST_GFS_RADAR: &str = "ingest-gfs-radar";
+/// Schedule ID of the GFS long-range 2m temperature schedule (`temperature-gfs`, out to 72 h).
+pub const SCHEDULE_INGEST_GFS_TEMP: &str = "ingest-gfs-temp";
 /// Schedule ID of the UV Index schedule (`uv`).
 pub const SCHEDULE_INGEST_UV: &str = "ingest-uv";
 /// Schedule ID of the ISS elements schedule (`IngestSkyWorkflow`, product `iss`).
@@ -313,6 +315,14 @@ pub fn all_schedules() -> Vec<ScheduleDef> {
             HRRR_TASK_QUEUE,
         )
         .with_args(vec![json!("radar-gfs")]),
+        ScheduleDef::new(
+            SCHEDULE_INGEST_GFS_TEMP,
+            wire::WORKFLOW_INGEST_GLOBAL_MODEL,
+            30 * 60,
+            40 * 60,
+            HRRR_TASK_QUEUE,
+        )
+        .with_args(vec![json!("temperature-gfs")]),
         ScheduleDef::new(
             SCHEDULE_INGEST_UV,
             wire::WORKFLOW_INGEST_GLOBAL_MODEL,

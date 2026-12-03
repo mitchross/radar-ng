@@ -9,7 +9,7 @@ export function buildReplayTileUrl(serverUrl: string, template: string, layer: s
 /** Tile URL template for MapLibre RasterSource. */
 export function buildSelfHostedTileUrl(
   serverUrl: string,
-  layer: LayerType | "nowcast" | "radar-gfs",
+  layer: LayerType | "nowcast" | "radar-gfs" | "temperature-gfs",
   timestamp: string,
   palette: Palette = "classic",
 ): string {

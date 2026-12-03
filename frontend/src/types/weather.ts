@@ -16,6 +16,7 @@ export interface RadarFrame {
     | "nowcast"
     | "radar-hrrr"
     | "radar-gfs"
+    | "temperature-gfs"
     | "radar-composite"
     | "hail-size"
     | "rotation-track"

@@ -17,10 +17,10 @@ export interface Manifest {
   layers: Record<string, { frames?: ManifestFrame[]; timestamps?: string[]; packed?: unknown; precip_type?: boolean; palette_key?: string }>;
 }
 
-export type FrameSource = "radar" | "nowcast" | "radar-hrrr" | "radar-gfs" | string;
+export type FrameSource = "radar" | "nowcast" | "radar-hrrr" | "radar-gfs" | "temperature-gfs" | string;
 
 /** Model and nowcast series: future guesses, never the "latest observed" frame. */
-const FORECAST_SOURCES = new Set(["nowcast", "radar-hrrr", "radar-gfs"]);
+const FORECAST_SOURCES = new Set(["nowcast", "radar-hrrr", "radar-gfs", "temperature-gfs"]);
 export const isForecastSource = (source: string) => FORECAST_SOURCES.has(source);
 
 /** Future radar ends here: GFS fills from the last HRRR frame out to 72 h. */
@@ -40,7 +40,14 @@ export interface Frame {
   level2?: Level2Frame;
 }
 
-const DEFAULT_MAX_ZOOM: Record<string, number> = { radar: 7, "radar-composite": 7, nowcast: 6, "radar-hrrr": 6, "radar-gfs": 6 };
+const DEFAULT_MAX_ZOOM: Record<string, number> = {
+  radar: 7,
+  "radar-composite": 7,
+  nowcast: 6,
+  "radar-hrrr": 6,
+  "radar-gfs": 6,
+  "temperature-gfs": 6,
+};
 
 function layerFrames(manifest: Manifest, key: string): Frame[] {
   const entry = manifest.layers[key];
@@ -61,6 +68,17 @@ function layerFrames(manifest: Manifest, key: string): Frame[] {
  * `observed` picks the MRMS product for the past frames (base or composite reflectivity).
  */
 export function buildFrames(manifest: Manifest, layer: string, nowSec: number, observed = "radar"): Frame[] {
+  if (layer === "temperature") {
+    const hrrr = layerFrames(manifest, "temperature");
+    const hrrrEnd = hrrr.reduce((t, f) => Math.max(t, f.time), nowSec);
+    const gfs = layerFrames(manifest, "temperature-gfs").filter(
+      (f) => f.time > hrrrEnd && f.time <= nowSec + RADAR_HORIZON_S,
+    );
+    const seen = new Set<number>();
+    return [...hrrr, ...gfs]
+      .sort((a, b) => a.time - b.time)
+      .filter((f) => (seen.has(f.time) ? false : (seen.add(f.time), true)));
+  }
   if (layer !== "radar") return layerFrames(manifest, layer);
   const source = manifest.layers[observed] ? observed : "radar";
   const past = layerFrames(manifest, source).filter((f) => f.time <= nowSec);

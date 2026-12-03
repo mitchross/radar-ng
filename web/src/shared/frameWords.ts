@@ -15,12 +15,13 @@ export const FORECAST_MODEL: Readonly<Record<string, string>> = {
   nowcast: "nowcast",
   "radar-hrrr": "HRRR",
   "radar-gfs": "GFS",
+  "temperature-gfs": "GFS",
 };
 
 /** "Future radar" or model guidance for a forecast frame; `null` for observed or past frames. */
 export function forecastWords(source: string, frameSec: number, nowSec: number): string | null {
   if (!(source in FORECAST_MODEL) || frameSec <= nowSec) return null;
-  if (source === "radar-gfs" || frameSec - nowSec > STORM_SCALE_HORIZON_S) return MODEL_GUIDANCE;
+  if (source === "radar-gfs" || source === "temperature-gfs" || frameSec - nowSec > STORM_SCALE_HORIZON_S) return MODEL_GUIDANCE;
   return FUTURE_RADAR;
 }
 
