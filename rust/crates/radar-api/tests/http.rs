@@ -761,6 +761,108 @@ async fn forecast_supports_explicit_model_and_compare_endpoint() {
     assert_eq!(seen_models.lock().unwrap().len(), 5);
 }
 
+#[tokio::test]
+async fn marine_and_tides_endpoints_serve_coastal_data_and_handle_inland_gracefully() {
+    use axum::extract::Query;
+    use std::collections::HashMap;
+
+    let upstream_mock = Router::new()
+        .route(
+            "/v1/marine",
+            get(|| async {
+                Json(json!({
+                    "current": {
+                        "wave_height": 4.2,
+                        "wave_direction": 285,
+                        "wave_period": 11.4,
+                        "wind_wave_height": 1.3,
+                        "swell_wave_height": 3.8,
+                        "swell_wave_direction": 290,
+                        "swell_wave_period": 12.1,
+                        "sea_surface_temperature": 56.2
+                    },
+                    "hourly": {
+                        "time": ["2026-12-03T00:00"],
+                        "wave_height": [4.2],
+                        "wave_direction": [285],
+                        "wave_period": [11.4],
+                        "swell_wave_height": [3.8],
+                        "swell_wave_period": [12.1],
+                        "sea_surface_temperature": [56.2]
+                    },
+                    "daily": {
+                        "time": ["2026-12-03"],
+                        "wave_height_max": [5.1],
+                        "wave_direction_dominant": [285],
+                        "wave_period_max": [12.5],
+                        "swell_wave_height_max": [4.4]
+                    }
+                }))
+            }),
+        )
+        .route(
+            "/mdapi/stations.json",
+            get(|| async {
+                Json(json!({
+                    "stations": [
+                        { "id": "9414290", "name": "San Francisco", "state": "CA", "lat": 37.806, "lng": -122.465 }
+                    ]
+                }))
+            }),
+        )
+        .route(
+            "/datagetter",
+            get(|Query(params): Query<HashMap<String, String>>| async move {
+                if params.get("interval").map(String::as_str) == Some("hilo") {
+                    Json(json!({
+                        "predictions": [
+                            { "t": "2026-12-03 05:12", "v": "5.42", "type": "H" },
+                            { "t": "2026-12-03 11:45", "v": "0.85", "type": "L" }
+                        ]
+                    }))
+                } else {
+                    Json(json!({
+                        "predictions": [
+                            { "t": "2026-12-03 00:00", "v": "2.10" },
+                            { "t": "2026-12-03 01:00", "v": "3.05" }
+                        ]
+                    }))
+                }
+            }),
+        );
+    let base = mock(upstream_mock).await;
+    let env = Env::new();
+    let app = env.app(|c| {
+        c.open_meteo_marine_base = format!("{base}/v1/marine");
+        c.noaa_coops_mdapi_base = format!("{base}/mdapi");
+        c.noaa_coops_data_base = format!("{base}/datagetter");
+    });
+
+    let (status, _, marine) = get_json(&app, "/api/marine/37.77/-122.42").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(marine["available"], true);
+    assert_eq!(marine["marine"]["current"]["wave_height"], 4.2);
+
+    let (status, _, tides) = get_json(&app, "/api/tides/37.77/-122.42").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(tides["available"], true);
+    assert_eq!(tides["station"]["id"], "9414290");
+    assert_eq!(tides["hilo"].as_array().unwrap().len(), 2);
+    assert_eq!(tides["hourly"].as_array().unwrap().len(), 2);
+
+    // Inland point returns available: false cleanly.
+    let (status, _, inland) = get_json(&app, "/api/tides/42.96/-85.67").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(inland["available"], false);
+    assert_eq!(inland["reason"], "no_nearby_station");
+
+    // GeoJSON stations endpoint works.
+    let (status, _, stations) = get_json(&app, "/api/tides/stations").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(stations["type"], "FeatureCollection");
+    assert_eq!(stations["features"].as_array().unwrap().len(), 1);
+}
+
 /// A fresh stack's Open-Meteo answers all-null until the first model sync; that body must not be
 /// cached, or the forecast stays empty for `FORECAST_TTL_S` after the data lands.
 #[tokio::test]

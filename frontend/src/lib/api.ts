@@ -3,6 +3,7 @@ import { PRECISION, roundCoords } from "./coordinates";
 import { trace } from "./telemetry";
 import { parseSelfHostedManifest } from "./manifest";
 import { DEFAULT_FORECAST_MODEL, type ForecastModelId } from "../../../web/src/shared/forecastModels";
+import type { MarineResponse, TideResponse } from "../../../web/src/shared/marine";
 import type {
   OpenMeteoResponse,
   RadarNowcastResponse,
@@ -97,6 +98,38 @@ export async function fetchForecastComparison(
       return res.json();
     },
   );
+}
+
+/** Marine wave/swell/SST forecast from `/api/marine/{lat}/{lon}`. */
+export async function fetchMarine(
+  serverUrl: string,
+  lat: number,
+  lon: number,
+  signal?: AbortSignal,
+): Promise<MarineResponse> {
+  const { lat: rLat, lon: rLon } = roundCoords(lat, lon, PRECISION.WEATHER);
+  return trace("api.fetchMarine", async (span) => {
+    const res = await fetchWithTimeout(`${serverUrl}${SELF_HOSTED.MARINE_PATH}/${rLat}/${rLon}`, {}, signal);
+    span.setAttribute("http.status_code", res.status);
+    if (!res.ok) throw new Error(`Marine error: ${res.status}`);
+    return res.json();
+  });
+}
+
+/** Coastal NOAA CO-OPS tide predictions from `/api/tides/{lat}/{lon}`. */
+export async function fetchTides(
+  serverUrl: string,
+  lat: number,
+  lon: number,
+  signal?: AbortSignal,
+): Promise<TideResponse> {
+  const { lat: rLat, lon: rLon } = roundCoords(lat, lon, PRECISION.WEATHER);
+  return trace("api.fetchTides", async (span) => {
+    const res = await fetchWithTimeout(`${serverUrl}${SELF_HOSTED.TIDES_PATH}/${rLat}/${rLon}`, {}, signal);
+    span.setAttribute("http.status_code", res.status);
+    if (!res.ok) throw new Error(`Tides error: ${res.status}`);
+    return res.json();
+  });
 }
 
 /** Location-sampled pySTEPS/MRMS motion nowcast from the self-hosted stack. */

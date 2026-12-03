@@ -5,6 +5,7 @@
 
 import { getCumulusCondition, type CumulusCondition } from "./shared/conditions";
 import { DEFAULT_FORECAST_MODEL, type ForecastModelId } from "./shared/forecastModels";
+import type { MarineResponse, TideResponse } from "./shared/marine";
 import { forecastTimeMs } from "./shared/forecastTime";
 import { precipClassNote } from "./shared/precipType";
 import { STARGAZING_LAYER, skyQualityNote } from "./shared/stargazingLayer";
@@ -101,6 +102,22 @@ export const fetchForecast = (
 
 export const fetchForecastComparison = (lat: number, lon: number, signal?: AbortSignal) =>
   json<ForecastComparison>(`/api/forecast/${round(lat, 2)}/${round(lon, 2)}/compare`, signal);
+
+export async function fetchMarine(lat: number, lon: number, signal?: AbortSignal): Promise<MarineResponse | null> {
+  try {
+    return await json<MarineResponse>(`/api/marine/${round(lat, 2)}/${round(lon, 2)}`, signal);
+  } catch {
+    return null;
+  }
+}
+
+export async function fetchTides(lat: number, lon: number, signal?: AbortSignal): Promise<TideResponse | null> {
+  try {
+    return await json<TideResponse>(`/api/tides/${round(lat, 2)}/${round(lon, 2)}`, signal);
+  } catch {
+    return null;
+  }
+}
 
 export async function searchPlaces(q: string, signal?: AbortSignal): Promise<Place[]> {
   const body = await json<{ results: Place[] }>(`/api/geocode?q=${encodeURIComponent(q)}&limit=6`, signal);

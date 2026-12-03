@@ -28,6 +28,8 @@ import {
   fetchAlerts,
   fetchForecast,
   fetchForecastComparison,
+  fetchMarine,
+  fetchTides,
   explainAlert,
   fetchBriefing,
   fetchManifest,
@@ -50,6 +52,14 @@ import {
   parseForecastModel,
   type ForecastModelId,
 } from "./shared/forecastModels";
+import {
+  compassDirection,
+  formatTideTime,
+  normalizeTideCurve,
+  seaStateLabel,
+  type MarineResponse,
+  type TideResponse,
+} from "./shared/marine";
 import { WindLayer } from "./wind";
 import { SatelliteLayer } from "./satellite";
 import { forecastTimeMs, isNightAt } from "./shared/forecastTime";
@@ -905,6 +915,56 @@ let countdownModule: typeof import("./countdownCard") | undefined;
 const countdownFor = (fc: Forecast, lat: number, lon: number) =>
   countdownModule?.countdownCardHtml(wallClock(Date.now(), fc.utc_offset_seconds).dateKey, { lat, lon, timeZone: fc.timezone, utcOffsetSeconds: fc.utc_offset_seconds }) ?? "";
 
+function marineTidesCardHtml(marine: MarineResponse | null, tides: TideResponse | null): string {
+  const hasWaves = Boolean(marine?.available && marine.marine?.current);
+  const hasTides = Boolean(tides?.available && tides.station);
+  if (!hasWaves && !hasTides) return "";
+  const mc = marine?.marine?.current;
+  const waveBlock = hasWaves && mc
+    ? `<div class="tiles" style="margin-bottom:${hasTides ? "12px" : "0"}">
+        <div class="tile"><b>WAVES</b><div class="v">${mc.wave_height == null ? "—" : mc.wave_height.toFixed(1)}<small>ft</small></div><div class="c">${seaStateLabel(mc.wave_height)} · ${compassDirection(mc.wave_direction)}</div></div>
+        <div class="tile"><b>PERIOD</b><div class="v">${mc.wave_period == null ? "—" : Math.round(mc.wave_period)}<small>s</small></div><div class="c">${mc.swell_wave_height == null ? "" : `Swell ${mc.swell_wave_height.toFixed(1)} ft`}</div></div>
+        <div class="tile"><b>SEA TEMP</b><div class="v">${mc.sea_surface_temperature == null ? "—" : Math.round(mc.sea_surface_temperature)}<small>°F</small></div><div class="c">${mc.swell_wave_period == null ? "" : `Swell ${Math.round(mc.swell_wave_period)}s ${compassDirection(mc.swell_wave_direction)}`}</div></div>
+        <div class="tile"><b>WIND WAVE</b><div class="v">${mc.wind_wave_height == null ? "—" : mc.wind_wave_height.toFixed(1)}<small>ft</small></div></div>
+      </div>`
+    : "";
+  let tideBlock = "";
+  if (hasTides && tides?.station) {
+    const pts = normalizeTideCurve(tides.hourly, 48);
+    const svgCurve = pts.length >= 2
+      ? (() => {
+          const w = 260;
+          const h = 64;
+          const poly = pts.map((p) => `${(p.x * w).toFixed(1)},${(h - 6 - p.y * (h - 14)).toFixed(1)}`).join(" ");
+          const area = `0,${h} ${poly} ${w},${h}`;
+          return `<svg class="tide-svg" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none" aria-label="48-hour tide curve">
+            <polygon points="${area}" fill="rgba(77,127,184,0.18)"/>
+            <polyline points="${poly}" fill="none" stroke="#4d7fb8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>`;
+        })()
+      : "";
+    const hiloRows = tides.hilo.slice(0, 6).map((p) =>
+      `<div class="tide-row"><b>${p.type === "H" ? "High" : "Low"}</b><span>${escapeHtml(formatTideTime(p.time))}</span><span class="tide-ft">${p.height_ft.toFixed(1)} ft</span></div>`,
+    ).join("");
+    tideBlock = `<div class="tide-card">
+      <div class="tide-station">${escapeHtml(tides.station.name)}${tides.station.state ? `, ${escapeHtml(tides.station.state)}` : ""} · ${Math.round(tides.station.distance_km)} km</div>
+      ${svgCurve}
+      <div class="tide-list">${hiloRows}</div>
+    </div>`;
+  }
+  return `<div class="section-label">WAVES &amp; TIDES</div>${waveBlock}${tideBlock}`;
+}
+
+async function renderMarineTides(lat: number, lon: number) {
+  const [marine, tides] = await Promise.all([fetchMarine(lat, lon), fetchTides(lat, lon)]);
+  if (lat !== state.place.latitude || lon !== state.place.longitude) return;
+  const el = document.getElementById("marine-tides");
+  if (!el) return;
+  const html = marineTidesCardHtml(marine, tides);
+  el.innerHTML = html;
+  el.hidden = !html;
+}
+
 function comparisonCardHtml(comp: ForecastComparison | null): string {
   if (!comp) return `<div class="compare-card muted">Loading model comparison…</div>`;
   const models = comp.models.filter((m) => m.available && m.forecast);
@@ -1041,6 +1101,7 @@ async function renderForecast(refresh = false) {
     <div id="countdown" class="section countdown"${countdownHtml ? "" : " hidden"}>${countdownHtml}</div>
     <div id="white-christmas" class="section white-christmas"${wxmasHtml ? "" : " hidden"}>${wxmasHtml}</div>
     <div id="sky-tonight" class="section sky-tonight"${skyHtml ? "" : " hidden"}>${skyHtml}</div>
+    <div id="marine-tides" class="section" hidden></div>
     <div class="section">
       <div class="section-label">CONDITIONS</div>
       <div class="tiles">
@@ -1071,6 +1132,7 @@ async function renderForecast(refresh = false) {
   }
   void renderSnowSpot(fc, lat, lon);
   void renderNormals(fc, lat, lon);
+  void renderMarineTides(lat, lon);
 }
 
 /** Normal high and low per point and local date; they never change, so they are kept for the session. */

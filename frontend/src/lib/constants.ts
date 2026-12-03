@@ -85,6 +85,8 @@ export const SELF_HOSTED = {
   MANIFEST_PATH: "/api/manifest.json",
   TILE_PATTERN: "/tiles/{layer}/{palette}/{timestamp}/{z}/{x}/{y}.png",
   FORECAST_PATH: "/api/forecast",
+  MARINE_PATH: "/api/marine",
+  TIDES_PATH: "/api/tides",
   NOWCAST_PATH: "/api/nowcast",
   HEALTH_PATH: "/api/health",
   ALERTS_PATH: "/api/alerts",

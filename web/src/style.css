@@ -138,6 +138,13 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .compare-table th small { display: block; font-size: 10px; font-weight: 500; color: var(--ink-3); }
 .compare-table tr:last-child td { border-bottom: none; }
 .compare-rain { margin-left: 4px; color: #4d7fb8; font-size: 10px; }
+.tide-card { border: 1px solid var(--border); background: var(--surface); border-radius: 10px; padding: 10px; }
+.tide-station { font-size: 11px; color: var(--ink-2); margin-bottom: 6px; font-weight: 600; }
+.tide-svg { width: 100%; height: 64px; display: block; margin-bottom: 6px; }
+.tide-list { display: grid; gap: 4px; }
+.tide-row { display: grid; grid-template-columns: 40px 1fr auto; gap: 8px; font-size: 12px; align-items: center; padding: 3px 0; border-top: 1px solid var(--border); }
+.tide-row:first-child { border-top: none; }
+.tide-ft { font-weight: 600; color: var(--ink); }
 .bar { position: relative; height: 5px; border-radius: 3px; background: rgba(120, 110, 95, 0.18); }
 .bar span { position: absolute; top: 0; bottom: 0; border-radius: 3px; background: linear-gradient(90deg, #6aa9d8, #f2c23a, #e06a3c); }
 

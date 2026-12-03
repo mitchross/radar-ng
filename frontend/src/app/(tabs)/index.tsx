@@ -10,11 +10,18 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
 import { useQueryClient } from "@tanstack/react-query";
 import { useForecast, useForecastComparison } from "../../hooks/useForecast";
+import { useMarine, useTides } from "../../hooks/useMarine";
 import {
   FORECAST_MODELS,
   forecastModelCaption,
   forecastModelSpec,
 } from "../../../../web/src/shared/forecastModels";
+import {
+  compassDirection,
+  formatTideTime,
+  normalizeTideCurve,
+  seaStateLabel,
+} from "../../../../web/src/shared/marine";
 import { useAlerts } from "../../hooks/useAlerts";
 import { useRadarNowcast } from "../../hooks/useRadarNowcast";
 import { useActiveLocation } from "../../hooks/useActiveLocation";
@@ -89,6 +96,8 @@ export default function HomeScreen() {
     isLoading: isComparisonLoading,
     isError: isComparisonError,
   } = useForecastComparison(compareModelsOpen);
+  const { data: marine } = useMarine();
+  const { data: tides } = useTides();
   const { data: alertData, alertStatus } = useAlerts();
   const briefing = useBriefing(location.name);
   const { data: radarNowcast } = useRadarNowcast();
@@ -657,6 +666,82 @@ export default function HomeScreen() {
             </>
           ) : null}
 
+          {/* Waves & Tides (auto-shown for coastal / marine locations) */}
+          {(marine?.available && marine.marine?.current) || (tides?.available && tides.station) ? (
+            <>
+              <View style={styles.sectionWrap}>
+                <SectionLabel>WAVES &amp; TIDES</SectionLabel>
+              </View>
+              <View style={styles.card}>
+                {marine?.available && marine.marine?.current ? (
+                  <View style={styles.marineGrid}>
+                    <View style={styles.marineTile}>
+                      <Text style={styles.marineLabel}>WAVES</Text>
+                      <Text style={styles.marineValue}>
+                        {marine.marine.current.wave_height == null
+                          ? "—"
+                          : `${marine.marine.current.wave_height.toFixed(1)} ft`}
+                      </Text>
+                      <Text style={styles.marineSub}>
+                        {`${seaStateLabel(marine.marine.current.wave_height)} · ${compassDirection(marine.marine.current.wave_direction)}`}
+                      </Text>
+                    </View>
+                    <View style={styles.marineTile}>
+                      <Text style={styles.marineLabel}>PERIOD</Text>
+                      <Text style={styles.marineValue}>
+                        {marine.marine.current.wave_period == null
+                          ? "—"
+                          : `${Math.round(marine.marine.current.wave_period)} s`}
+                      </Text>
+                      <Text style={styles.marineSub}>
+                        {marine.marine.current.swell_wave_height == null
+                          ? "—"
+                          : `Swell ${marine.marine.current.swell_wave_height.toFixed(1)} ft`}
+                      </Text>
+                    </View>
+                    <View style={styles.marineTile}>
+                      <Text style={styles.marineLabel}>SEA TEMP</Text>
+                      <Text style={styles.marineValue}>
+                        {marine.marine.current.sea_surface_temperature == null
+                          ? "—"
+                          : `${Math.round(marine.marine.current.sea_surface_temperature)}°F`}
+                      </Text>
+                      <Text style={styles.marineSub}>
+                        {marine.marine.current.wind_wave_height == null
+                          ? "—"
+                          : `Wind wave ${marine.marine.current.wind_wave_height.toFixed(1)} ft`}
+                      </Text>
+                    </View>
+                  </View>
+                ) : null}
+                {tides?.available && tides.station ? (
+                  <View style={marine?.available ? styles.tideSection : null}>
+                    <Text style={styles.tideStationText}>
+                      {`${tides.station.name}${tides.station.state ? `, ${tides.station.state}` : ""} · ${Math.round(tides.station.distance_km)} km`}
+                    </Text>
+                    {tides.hourly.length >= 2 ? (
+                      <View style={styles.tideBars}>
+                        {normalizeTideCurve(tides.hourly, 24).map((p, idx) => (
+                          <View
+                            key={idx}
+                            style={[styles.tideBar, { height: `${Math.max(12, Math.round(p.y * 100))}%` }]}
+                          />
+                        ))}
+                      </View>
+                    ) : null}
+                    {tides.hilo.slice(0, 6).map((p, idx) => (
+                      <View key={`${p.time}-${idx}`} style={[styles.tideRow, idx > 0 ? styles.tideRowBorder : null]}>
+                        <Text style={styles.tideKind}>{p.type === "H" ? "High" : "Low"}</Text>
+                        <Text style={styles.tideTime}>{formatTideTime(p.time)}</Text>
+                        <Text style={styles.tideHeight}>{`${p.height_ft.toFixed(1)} ft`}</Text>
+                      </View>
+                    ))}
+                  </View>
+                ) : null}
+              </View>
+            </>
+          ) : null}
+
           {/* Mini radar map */}
           <RadarMiniMap />
 
@@ -1178,6 +1263,93 @@ function createStyles(theme: WeatherClearTheme) {
   compareMuted: {
     color: cumulus.inkMuted,
     fontSize: 12,
+    fontFamily: cumulusFonts.ui,
+  },
+
+  // Waves & Tides
+  marineGrid: {
+    flexDirection: "row",
+    gap: 10,
+  },
+  marineTile: {
+    flex: 1,
+    padding: 8,
+    borderRadius: 10,
+    backgroundColor: theme.colors.surface,
+    borderWidth: 1,
+    borderColor: theme.colors.divider,
+  },
+  marineLabel: {
+    fontSize: 10,
+    fontWeight: "700",
+    color: cumulus.inkMuted,
+    fontFamily: cumulusFonts.ui,
+  },
+  marineValue: {
+    fontSize: 16,
+    fontWeight: "700",
+    color: cumulus.ink,
+    marginTop: 2,
+    fontFamily: cumulusFonts.ui,
+  },
+  marineSub: {
+    fontSize: 11,
+    color: cumulus.inkMuted,
+    marginTop: 2,
+    fontFamily: cumulusFonts.ui,
+  },
+  tideSection: {
+    marginTop: 12,
+    paddingTop: 10,
+    borderTopWidth: 1,
+    borderTopColor: theme.colors.divider,
+  },
+  tideStationText: {
+    fontSize: 12,
+    fontWeight: "600",
+    color: cumulus.inkMuted,
+    marginBottom: 8,
+    fontFamily: cumulusFonts.ui,
+  },
+  tideBars: {
+    height: 44,
+    flexDirection: "row",
+    alignItems: "flex-end",
+    gap: 2,
+    marginBottom: 8,
+  },
+  tideBar: {
+    flex: 1,
+    borderRadius: 2,
+    backgroundColor: "#4d7fb8",
+    opacity: 0.75,
+  },
+  tideRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    paddingVertical: 5,
+  },
+  tideRowBorder: {
+    borderTopWidth: 1,
+    borderTopColor: theme.colors.divider,
+  },
+  tideKind: {
+    width: 44,
+    fontSize: 12,
+    fontWeight: "700",
+    color: cumulus.ink,
+    fontFamily: cumulusFonts.ui,
+  },
+  tideTime: {
+    flex: 1,
+    fontSize: 12,
+    color: cumulus.inkMuted,
+    fontFamily: cumulusFonts.ui,
+  },
+  tideHeight: {
+    fontSize: 12,
+    fontWeight: "600",
+    color: cumulus.ink,
     fontFamily: cumulusFonts.ui,
   },
 

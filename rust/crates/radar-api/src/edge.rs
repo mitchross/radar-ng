@@ -33,6 +33,7 @@ use crate::forecast;
 use crate::grid;
 use crate::health;
 use crate::manifest;
+use crate::marine;
 use crate::normals;
 use crate::nowcast;
 use crate::outlooks;
@@ -44,6 +45,7 @@ use crate::respond;
 use crate::sky;
 use crate::snow;
 use crate::state::AppState;
+use crate::tides;
 use crate::wind;
 
 /// Route templates, used for the redirect check and to recognize API paths.
@@ -59,6 +61,9 @@ pub const ROUTE_TEMPLATES: &[&str] = &[
     "/api/palettes",
     "/api/forecast/{lat}/{lon}",
     "/api/forecast/{lat}/{lon}/compare",
+    "/api/marine/{lat}/{lon}",
+    "/api/tides/stations",
+    "/api/tides/{lat}/{lon}",
     "/api/inspect/{layer}/{timestamp}/{lat}/{lon}",
     "/api/nowcast/skill",
     "/api/nowcast/{lat}/{lon}",
@@ -111,6 +116,9 @@ pub fn api_router() -> Router<AppState> {
             "/api/forecast/{lat}/{lon}/compare",
             get(forecast::get_forecast_compare),
         )
+        .route("/api/marine/{lat}/{lon}", get(marine::get_marine))
+        .route("/api/tides/stations", get(tides::get_tide_stations))
+        .route("/api/tides/{lat}/{lon}", get(tides::get_tides))
         .route(
             "/api/inspect/{layer}/{timestamp}/{lat}/{lon}",
             get(grid::inspect_point),

@@ -131,6 +131,12 @@ pub struct Inner {
     pub skill: Mutex<Option<crate::nowcast::SkillCache>>,
     /// Open-Meteo bodies by rounded cell.
     pub forecast_cache: AsyncCache<String, Bytes>,
+    /// Open-Meteo Marine wave bodies by rounded cell (TTL 30 min).
+    pub marine_cache: AsyncCache<String, Bytes>,
+    /// NOAA CO-OPS tide prediction station catalog (TTL 24 h).
+    pub tide_stations_cache: AsyncCache<(), Arc<Vec<crate::tides::TideStation>>>,
+    /// NOAA CO-OPS tide predictions by `station:YYYYMMDD` (TTL 60 min).
+    pub tides_cache: AsyncCache<String, Bytes>,
     /// `/api/snow` bodies by rounded cell (TTL 15 min, byte-capped).
     pub snow_cache: AsyncCache<String, Bytes>,
     /// Wind-field responses by resolved timestamp (TTL 300 s).
@@ -265,6 +271,20 @@ impl AppState {
                 .max_capacity(config.forecast_cache_max_bytes)
                 .weigher(|k: &String, v: &Bytes| weight(k.len() + v.len()))
                 .time_to_live(ttl(config.forecast_ttl_s))
+                .build(),
+            marine_cache: AsyncCache::builder()
+                .max_capacity(16 << 20)
+                .weigher(|k: &String, v: &Bytes| weight(k.len() + v.len()))
+                .time_to_live(ttl(crate::marine::TTL_S))
+                .build(),
+            tide_stations_cache: AsyncCache::builder()
+                .max_capacity(1)
+                .time_to_live(ttl(crate::tides::STATIONS_TTL_S))
+                .build(),
+            tides_cache: AsyncCache::builder()
+                .max_capacity(16 << 20)
+                .weigher(|k: &String, v: &Bytes| weight(k.len() + v.len()))
+                .time_to_live(ttl(crate::tides::TIDES_TTL_S))
                 .build(),
             snow_cache: AsyncCache::builder()
                 .max_capacity(config.snow_cache_max_bytes)
