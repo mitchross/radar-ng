@@ -909,6 +909,129 @@ async fn archive_radar_and_satellite_endpoints_serve_365_day_history() {
     assert_eq!(old_status, StatusCode::UNPROCESSABLE_ENTITY);
 }
 
+#[tokio::test]
+async fn imagery_disk_cache_survives_restart_coalesces_misses_and_serves_stale_on_outage() {
+    use axum::extract::Path as AxPath;
+    use axum::http::HeaderValue;
+    use std::sync::atomic::AtomicBool;
+
+    let calls = counter();
+    let fail_upstream = Arc::new(AtomicBool::new(false));
+    let c_clone = calls.clone();
+    let f_clone = fail_upstream.clone();
+    let usgs = Router::new().route(
+        "/arcgis/rest/services/USGSImageryOnly/MapServer/tile/{z}/{y}/{x}",
+        get(
+            move |AxPath((_z, y, _x)): AxPath<(String, String, String)>| {
+                let calls = c_clone.clone();
+                let fail = f_clone.clone();
+                async move {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    tokio::time::sleep(Duration::from_millis(25)).await;
+                    if y == "404" {
+                        return (StatusCode::NOT_FOUND, HeaderMap::new(), Vec::new());
+                    }
+                    if fail.load(Ordering::SeqCst) {
+                        return (
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            HeaderMap::new(),
+                            Vec::new(),
+                        );
+                    }
+                    let mut h = HeaderMap::new();
+                    h.insert(header::CONTENT_TYPE, HeaderValue::from_static("image/jpeg"));
+                    h.insert(header::ETAG, HeaderValue::from_static("\"usgs-v1\""));
+                    (StatusCode::OK, h, b"real-jpeg-tile".to_vec())
+                }
+            },
+        ),
+    );
+    let base = mock(usgs).await;
+    let cache_dir = tempfile::tempdir().unwrap();
+    let env = Env::new();
+    let make_app = |fresh_s: u64| {
+        let dir = cache_dir.path().to_path_buf();
+        let base = base.clone();
+        env.app(move |c| {
+            c.usgs_imagery_base = base;
+            c.imagery_cache_max_bytes = 1024 * 1024;
+            c.imagery_cache_dir = Some(dir);
+            c.imagery_fresh_s = fresh_s;
+        })
+    };
+
+    // 1. Single-flight cache locking: 6 concurrent cold misses -> 1 upstream call.
+    let app = make_app(3600);
+    let mut set = tokio::task::JoinSet::new();
+    for _ in 0..6 {
+        let a = app.clone();
+        set.spawn(async move {
+            send(
+                &a,
+                Request::get("/basemap/imagery/5/10/20.jpg")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+        });
+    }
+    while let Some(res) = set.join_next().await {
+        let (st, hdrs, body) = res.unwrap();
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(header_str(&hdrs, "etag"), "\"usgs-v1\"");
+        assert_eq!(body, b"real-jpeg-tile");
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+    // 2. Negative 404 caching: two requests -> 1 upstream call.
+    let (s1, _, _) = send(
+        &app,
+        Request::get("/basemap/imagery/10/10/404.jpg")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    let (s2, _, _) = send(
+        &app,
+        Request::get("/basemap/imagery/10/10/404.jpg")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(s1, StatusCode::NOT_FOUND);
+    assert_eq!(s2, StatusCode::NOT_FOUND);
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+
+    // 3. Warm restart: brand-new AppState serves persisted tile with 0 new upstream calls.
+    drop(app);
+    let restarted = make_app(3600);
+    let (st, hdrs, body) = send(
+        &restarted,
+        Request::get("/basemap/imagery/5/10/20.jpg")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(header_str(&hdrs, "etag"), "\"usgs-v1\"");
+    assert_eq!(body, b"real-jpeg-tile");
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+
+    // 4. Stale-on-error during USGS outage: fresh_s=0 forces revalidation; 500 falls back to stale 200.
+    fail_upstream.store(true, Ordering::SeqCst);
+    let stale_app = make_app(0);
+    let (st, _, body) = send(
+        &stale_app,
+        Request::get("/basemap/imagery/5/10/20.jpg")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(body, b"real-jpeg-tile");
+    assert_eq!(calls.load(Ordering::SeqCst), 3);
+}
+
 /// A fresh stack's Open-Meteo answers all-null until the first model sync; that body must not be
 /// cached, or the forecast stays empty for `FORECAST_TTL_S` after the data lands.
 #[tokio::test]

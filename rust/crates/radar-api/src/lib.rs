@@ -21,6 +21,7 @@ mod files;
 mod forecast;
 mod grid;
 mod health;
+mod imagery_cache;
 mod isobars;
 mod level2;
 mod manifest;
