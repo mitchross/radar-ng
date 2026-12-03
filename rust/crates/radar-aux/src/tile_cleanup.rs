@@ -23,7 +23,7 @@ use tracing::info;
 /// global-model layers (`temp-anomaly` too), whose run directories `global_model_cleanup` owns, plus the
 /// winter layers).
 /// `air-quality` and `ozone` are not here: `aqm_cleanup` owns them.
-pub const LAYER_RETENTION_MIN: [(&str, i64); 28] = [
+pub const LAYER_RETENTION_MIN: [(&str, i64); 29] = [
     ("radar", 240),
     ("radar-composite", 240),
     ("precip-24h", 240),
@@ -43,6 +43,7 @@ pub const LAYER_RETENTION_MIN: [(&str, i64); 28] = [
     ("nice-day", 720),
     ("stargazing", 720),
     ("radar-gfs", 720),
+    ("temperature-gfs", 720),
     ("uv", 2160),
     ("temp-anomaly", 2160),
     ("snowfall-forecast", 720),
@@ -364,7 +365,7 @@ mod tests {
 
     #[test]
     fn retention_table_has_eighteen_layers_and_no_aqm() {
-        assert_eq!(LAYER_RETENTION_MIN.len(), 28);
+        assert_eq!(LAYER_RETENTION_MIN.len(), 29);
         assert!(
             LAYER_RETENTION_MIN
                 .iter()

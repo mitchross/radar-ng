@@ -20,6 +20,8 @@ use radar_grib::decode::MessageSelector;
 pub enum Product {
     /// GFS simulated composite reflectivity (`radar-gfs`).
     GfsRadar,
+    /// GFS 2-meter temperature extending HRRR temperature out to 72 h (`temperature-gfs`).
+    GfsTemp,
     /// NOAA/CPC UV Index (`uv`).
     Uv,
     /// GFS daily high minus the normal high, degrees F (`temp-anomaly`).
@@ -28,7 +30,12 @@ pub enum Product {
 
 impl Product {
     /// Every product, in schedule order.
-    pub const ALL: [Product; 3] = [Product::GfsRadar, Product::Uv, Product::TempAnomaly];
+    pub const ALL: [Product; 4] = [
+        Product::GfsRadar,
+        Product::GfsTemp,
+        Product::Uv,
+        Product::TempAnomaly,
+    ];
 
     /// Product for a layer name.
     pub fn from_layer(layer: &str) -> anyhow::Result<Self> {
@@ -42,6 +49,7 @@ impl Product {
     pub fn layer(self) -> &'static str {
         match self {
             Product::GfsRadar => "radar-gfs",
+            Product::GfsTemp => "temperature-gfs",
             Product::Uv => "uv",
             Product::TempAnomaly => "temp-anomaly",
         }
@@ -51,6 +59,7 @@ impl Product {
     pub fn color_key(self) -> &'static str {
         match self {
             Product::GfsRadar => "reflectivity",
+            Product::GfsTemp => "temperature",
             Product::Uv => "uv_index",
             Product::TempAnomaly => "temp_anomaly",
         }
@@ -60,15 +69,15 @@ impl Product {
     pub fn unit(self) -> &'static str {
         match self {
             Product::GfsRadar => "dBZ",
+            Product::GfsTemp | Product::TempAnomaly => "F",
             Product::Uv => "UVI",
-            Product::TempAnomaly => "F",
         }
     }
 
     /// `source` written into each frame.
     pub fn source(self) -> &'static str {
         match self {
-            Product::GfsRadar => "gfs",
+            Product::GfsRadar | Product::GfsTemp => "gfs",
             Product::Uv => "cpc-uvi",
             Product::TempAnomaly => "gfs-nclimgrid-normals",
         }
@@ -78,6 +87,7 @@ impl Product {
     pub fn title(self) -> &'static str {
         match self {
             Product::GfsRadar => "GFS simulated reflectivity",
+            Product::GfsTemp => "GFS 2m temperature",
             Product::Uv => "UV Index (NOAA/CPC)",
             Product::TempAnomaly => "Temperature vs normal",
         }
@@ -87,6 +97,7 @@ impl Product {
     pub fn processed_file(self) -> &'static str {
         match self {
             Product::GfsRadar => "ingest-gfs-radar.json",
+            Product::GfsTemp => "ingest-gfs-temp.json",
             Product::Uv => "ingest-uv.json",
             Product::TempAnomaly => "ingest-temp-anomaly.json",
         }
@@ -96,6 +107,7 @@ impl Product {
     pub fn selector(self) -> MessageSelector {
         match self {
             Product::GfsRadar => radar_grib::gfs::refc_selector(),
+            Product::GfsTemp => radar_grib::gfs::t2m_selector(),
             Product::Uv => radar_grib::uvi::selector(),
             Product::TempAnomaly => anomaly::tmax_selector(),
         }
@@ -105,16 +117,17 @@ impl Product {
     /// frames are a day apart.
     pub fn retention_hours(self) -> i64 {
         match self {
-            Product::GfsRadar => 12,
+            Product::GfsRadar | Product::GfsTemp => 12,
             Product::Uv | Product::TempAnomaly => 36,
         }
     }
 
-    /// Source value to layer value (`W/m2` erythemal irradiance to UV Index; dBZ unchanged). The
-    /// anomaly converts in [`anomaly::anomaly`].
+    /// Source value to layer value (`W/m2` erythemal irradiance to UV Index; Kelvin to °F for GFS temp;
+    /// dBZ unchanged). The anomaly converts in [`anomaly::anomaly`].
     pub fn convert(self, v: f32) -> f32 {
         match self {
             Product::GfsRadar | Product::TempAnomaly => v,
+            Product::GfsTemp => (v - 273.15) * 9.0 / 5.0 + 32.0,
             Product::Uv => v * radar_grib::uvi::UVI_PER_W_M2,
         }
     }

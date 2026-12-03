@@ -202,7 +202,7 @@ export async function readPoint(
     const at = Date.parse(timestamp);
     return body.points.find((p) => Date.parse(p.timestamp) === at)?.dbz ?? null;
   }
-  const inspectLayer = layer === "radar" ? source : layer;
+  const inspectLayer = layer === "radar" || source === "temperature-gfs" ? source : layer;
   const body = await json<{ ok: boolean; value: number | null; precip_class?: string }>(
     `/api/inspect/${inspectLayer}/${encodeURIComponent(timestamp)}/${la}/${lo}`,
   );

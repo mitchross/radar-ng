@@ -16,12 +16,19 @@ use crate::s3::S3Client;
 pub const BASE_URL: &str = "https://noaa-gfs-bdp-pds.s3.amazonaws.com";
 /// `.idx` terms of the composite reflectivity record (`REFC:entire atmosphere`).
 pub const REFC_IDX: &[&str] = &["REFC", "entire atmosphere"];
+/// `.idx` terms of the 2-meter air temperature record (`TMP:2 m above ground`).
+pub const TMP2M_IDX: &[&str] = &["TMP", "2 m above ground"];
 /// Cycles searched by [`find_latest_run`]: the last five 6-hourly runs, so a late run never leaves a gap.
 pub const RUN_CANDIDATES: usize = 5;
 
 /// GRIB2 selector of composite reflectivity (NCEP local 0.16.196, entire atmosphere), as in HRRR.
 pub fn refc_selector() -> MessageSelector {
     MessageSelector::parameter(0, 16, 196).at_level(SURFACE_ENTIRE_ATMOSPHERE, 0.0)
+}
+
+/// GRIB2 selector of 2-meter temperature (WMO 0.0.0, specified height level 103 at 2 m), in Kelvin.
+pub fn t2m_selector() -> MessageSelector {
+    MessageSelector::parameter(0, 0, 0).at_level(103, 2.0)
 }
 
 /// Object key of one forecast hour: `gfs.YYYYMMDD/HH/atmos/gfs.tHHz.pgrb2.0p25.fFFF`.
@@ -68,6 +75,13 @@ pub async fn find_latest_run(
 /// The REFC message of one forecast hour, by `.idx` byte range. A missing index is `Pending`.
 pub async fn fetch_refc(s3: &S3Client, init: DateTime<Utc>, fhr: u32) -> Result<Fetched> {
     Ok(fetch_subset(s3, &file_key(init, fhr), &[REFC_IDX])
+        .await?
+        .unwrap_or(Fetched::Pending))
+}
+
+/// The 2-meter temperature message (`TMP:2 m above ground`) of one forecast hour, by `.idx` byte range.
+pub async fn fetch_t2m(s3: &S3Client, init: DateTime<Utc>, fhr: u32) -> Result<Fetched> {
+    Ok(fetch_subset(s3, &file_key(init, fhr), &[TMP2M_IDX])
         .await?
         .unwrap_or(Fetched::Pending))
 }

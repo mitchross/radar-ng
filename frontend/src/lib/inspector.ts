@@ -36,7 +36,7 @@ interface InspectOptions {
 
 /** `layer` may also be the GFS grids behind long-range radar frames. */
 export async function inspectPoint(
-  opts: Omit<InspectOptions, "layer"> & { layer: LayerType | "radar-gfs" },
+  opts: Omit<InspectOptions, "layer"> & { layer: LayerType | "radar-gfs" | "temperature-gfs" },
 ): Promise<InspectReading> {
   return trace(
     "api.inspectPoint",
@@ -82,7 +82,8 @@ const RADAR_FAMILY = new Set<LayerType>(["radar", "radar-composite", "radar-hrrr
 export function inspectSourceFor(
   layer: LayerType,
   frameSource: string | null | undefined,
-): "nowcast" | "radar-gfs" | LayerType {
+): "nowcast" | "radar-gfs" | "temperature-gfs" | LayerType {
+  if (layer === "temperature" && frameSource === "temperature-gfs") return "temperature-gfs";
   if (!RADAR_FAMILY.has(layer)) return layer;
   if (frameSource === "nowcast") return "nowcast";
   if (frameSource === "radar-hrrr") return "radar-hrrr";

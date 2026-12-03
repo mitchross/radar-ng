@@ -163,6 +163,16 @@ fn expected_table() -> Vec<Row> {
             json!(["radar-gfs"]),
         ),
         (
+            "ingest-gfs-temp",
+            "IngestGlobalModelWorkflow",
+            1800,
+            None,
+            3600,
+            2400,
+            "radar-ng-hrrr",
+            json!(["temperature-gfs"]),
+        ),
+        (
             "ingest-uv",
             "IngestGlobalModelWorkflow",
             3600,
@@ -289,7 +299,7 @@ fn expected_table() -> Vec<Row> {
 fn all_schedules_matches_spec_table_in_order() {
     let defs = all_schedules();
     let expected = expected_table();
-    assert_eq!(defs.len(), 26);
+    assert_eq!(defs.len(), 27);
     assert_eq!(defs.len(), expected.len());
     for (def, row) in defs.iter().zip(expected.iter()) {
         let (id, wf, interval, jitter, catchup, timeout, queue, args) = row;

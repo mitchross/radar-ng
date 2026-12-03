@@ -662,12 +662,14 @@ const SOURCE_SUFFIX: Record<string, string> = {
   nowcast: " · nowcast",
   "radar-hrrr": " · HRRR model",
   "radar-gfs": " · GFS model",
+  "temperature-gfs": " · GFS model",
   "radar-composite": " · composite",
 };
 const SOURCE_TITLE: Record<string, string> = {
   nowcast: "NOWCAST",
   "radar-hrrr": "HRRR FORECAST",
   "radar-gfs": "GFS FORECAST",
+  "temperature-gfs": "GFS FORECAST",
   "radar-composite": "COMPOSITE",
 };
 
@@ -977,6 +979,51 @@ const ISOBARS_LINE_LAYER = "isobars-line";
 const ISOBARS_LABEL_LAYER = "isobars-label";
 const ARCHIVE_SOURCE = "archive-overlay-src";
 const ARCHIVE_LAYER = "archive-overlay-layer";
+const WORLD_LAND_SOURCE = "world-land-src";
+const WORLD_OCEAN_LAYER = "world-ocean-bg";
+const WORLD_LAND_LAYER = "world-land-fill";
+const WORLD_COAST_LAYER = "world-land-coast";
+
+function syncWorldFallbackLayers() {
+  if (!styleReady) return;
+  for (const id of [WORLD_COAST_LAYER, WORLD_LAND_LAYER, WORLD_OCEAN_LAYER]) {
+    if (map.getLayer(id)) map.removeLayer(id);
+  }
+  if (map.getSource(WORLD_LAND_SOURCE)) map.removeSource(WORLD_LAND_SOURCE);
+  if (!state.globe3d) return;
+  const dark = state.mapStyle !== "light";
+  const firstLayerId = map.getStyle()?.layers?.[0]?.id;
+  map.addSource(WORLD_LAND_SOURCE, {
+    type: "geojson",
+    data: "/world-land.geojson",
+  });
+  map.addLayer(
+    {
+      id: WORLD_OCEAN_LAYER,
+      type: "background",
+      paint: { "background-color": dark ? "#162638" : "#b8d8eb" },
+    },
+    firstLayerId,
+  );
+  map.addLayer(
+    {
+      id: WORLD_LAND_LAYER,
+      type: "fill",
+      source: WORLD_LAND_SOURCE,
+      paint: { "fill-color": dark ? "#22303c" : "#ebe7dd" },
+    },
+    firstLayerId,
+  );
+  map.addLayer(
+    {
+      id: WORLD_COAST_LAYER,
+      type: "line",
+      source: WORLD_LAND_SOURCE,
+      paint: { "line-color": dark ? "#35485a" : "#c9c3b6", "line-width": 0.8 },
+    },
+    firstLayerId,
+  );
+}
 
 function applyGlobeProjection() {
   const btn = document.getElementById("globe-toggle");
@@ -986,10 +1033,19 @@ function applyGlobeProjection() {
   }
   if (!styleReady) return;
   try {
+    map.setMinZoom(state.globe3d ? 1.5 : 4);
     map.setProjection({ type: state.globe3d ? "globe" : "mercator" });
+    if (state.globe3d) {
+      map.setSky({
+        "sky-color": "#0b1220",
+        "horizon-color": "#1e3a5f",
+        "atmosphere-blend": 0.65,
+      });
+    }
   } catch {
-    // Older/custom styles without globe support fall back cleanly.
+    // Older/custom styles without globe/sky support fall back cleanly.
   }
+  syncWorldFallbackLayers();
 }
 
 let isobarsDataCache: FeatureCollection | null = null;
