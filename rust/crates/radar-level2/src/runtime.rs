@@ -92,6 +92,14 @@ pub async fn publish_worker() -> Result<()> {
         radar_core::env::bool_var("LEVEL2_TILE_ENABLED", false)?,
         "Level II tile gate disabled"
     );
+    // Serve /metrics before connecting, so the :9466 scrape works while Postgres or S3 is down.
+    let addr = std::env::var("LEVEL2_METRICS_BIND").unwrap_or_else(|_| "0.0.0.0:9466".into());
+    let addr = addr.parse()?;
+    tokio::spawn(async move {
+        if let Err(e) = crate::metrics::serve(addr).await {
+            eprintln!("level2_metrics_error={e}");
+        }
+    });
     let p = parts().await?;
     let tiles = TileService::new(
         Pool::connect(&p.url, &p.schema).await?,
