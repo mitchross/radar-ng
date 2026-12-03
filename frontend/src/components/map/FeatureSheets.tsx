@@ -2,7 +2,7 @@
 import { Text } from "react-native";
 import { MapInfoSheet, PlainEnglish } from "./MapInfoSheet";
 import { warningColor, type WarningDetails } from "./WarningsOverlay";
-import { compass, hailLabel, isTracked, type StormCellInfo } from "../../lib/stormTracks";
+import { compass, hailLabel, isTracked, stormStrength, type StormCellInfo } from "../../lib/stormTracks";
 import { useAlertExplanation } from "../../hooks/useAlertExplanation";
 import { cumulus } from "../../lib/cumulusTheme";
 import { PointOutlooks } from "./PointOutlooks";
@@ -17,11 +17,12 @@ export function StormCellSheet({ cell, point, onClose }: { cell: StormCellInfo |
     <MapInfoSheet
       visible
       eyebrow="STORM CELL"
-      title={`${Math.round(cell.peakDbz)} dBZ peak`}
+      title={stormStrength(cell.peakDbz)}
       subtitle={tracked ? `Moving ${compass(cell.bearing)} at ${Math.round(cell.speedMph)} mph` : "Motion not yet tracked"}
       accent={dbzColor(cell.peakDbz)}
       pill={hailLabel(cell.peakDbz)}
       metrics={[
+        { label: "PEAK", value: `${Math.round(cell.peakDbz)}`, unit: "dBZ" },
         { label: "AREA", value: Math.round(cell.areaKm2).toLocaleString(), unit: "km²" },
         { label: "SPEED", value: tracked ? `${Math.round(cell.speedMph)}` : "—", unit: "mph" },
       ]}

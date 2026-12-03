@@ -11,21 +11,21 @@ import { useWeatherStore } from "../../stores/useWeatherStore";
 import { DEFAULTS, MAP_CHROME_MAX_FONT_SCALE } from "../../lib/constants";
 import { cumulus } from "../../lib/cumulusTheme";
 import { formatReading, inspectFrame, inspectSourceFor, type InspectReading } from "../../lib/inspector";
-import { forecastTitle } from "../../lib/playbackSequence";
+import { FRAME_SOURCE_TITLE, forecastTitle } from "../../lib/playbackSequence";
 import type { LayerType } from "../../types/weather";
 import { useMapChromeInsets } from "../../hooks/useMapChromeInsets";
 import { useNow } from "../../hooks/useNow";
 import { PointOutlooks } from "../map/PointOutlooks";
 
 const LAYER_LABEL: Record<LayerType, string> = {
-  radar: "REFLECTIVITY",
+  radar: "RADAR",
   "radar-composite": "COMPOSITE",
-  "radar-hrrr": "HRRR FORECAST",
+  "radar-hrrr": "SHORT-RANGE FORECAST",
   temperature: "TEMPERATURE",
   "feels-like": "FEELS LIKE",
   dewpoint: "DEW POINT",
   wind: "WIND",
-  "precip-type": "PRECIP TYPE",
+  "precip-type": "RAIN, SNOW OR ICE",
   "precip-accum": "RAINFALL 1H",
   "precip-24h": "PAST 24 HR",
   "hail-size": "HAIL SIZE",
@@ -43,16 +43,16 @@ const LAYER_LABEL: Record<LayerType, string> = {
   "snow-chance-8": "SNOW CHANCE 8 IN",
   cloud: "CLOUD COVER",
   uv: "UV INDEX",
-  cape: "CAPE",
-  "air-quality": "PM2.5",
+  cape: "STORM ENERGY",
+  "air-quality": "AIR QUALITY",
   ozone: "OZONE",
 };
 
 // Radar-family frames that aren't observed MRMS say where their value comes from.
 const FRAME_LABEL: Partial<Record<string, string>> = {
-  nowcast: "NOWCAST",
-  "radar-hrrr": "HRRR FORECAST",
-  "radar-gfs": "GFS FORECAST",
+  nowcast: FRAME_SOURCE_TITLE.nowcast,
+  "radar-hrrr": FRAME_SOURCE_TITLE["radar-hrrr"],
+  "radar-gfs": FRAME_SOURCE_TITLE["radar-gfs"],
 };
 
 // One /api/inspect per playback tick was a fetch storm.

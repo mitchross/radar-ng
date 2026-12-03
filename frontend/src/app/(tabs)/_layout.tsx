@@ -30,7 +30,7 @@ export default function TabLayout() {
       </NativeTabs.Trigger>
       <NativeTabs.Trigger name="nowcast">
         <NativeTabs.Trigger.Icon sf={{ default: "cloud.rain", selected: "cloud.rain.fill" }} md="rainy" />
-        <NativeTabs.Trigger.Label>Nowcast</NativeTabs.Trigger.Label>
+        <NativeTabs.Trigger.Label>Next Hour</NativeTabs.Trigger.Label>
       </NativeTabs.Trigger>
       <NativeTabs.Trigger name="radar">
         <NativeTabs.Trigger.Icon sf={{ default: "map", selected: "map.fill" }} md="radar" />

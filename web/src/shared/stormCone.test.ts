@@ -7,6 +7,7 @@ import {
   stormCone,
   stormConeFeatures,
   stormLayerOpacity,
+  stormStrength,
   stormTrackTimeSec,
   takeNewApproaches,
   type StormCell,
@@ -106,6 +107,16 @@ describe("approachCopy", () => {
     expect(title).toContain("~20 min");
     expect(body).toMatch(/radar estimate, not an NWS warning/i);
     expect(body).toMatch(/follow NWS warnings/i);
+    expect(body).toContain("very heavy rain or hail (61 dBZ)");
+  });
+});
+
+describe("stormStrength", () => {
+  it("leads with plain words for each band", () => {
+    expect(stormStrength(30)).toBe("Rain shower");
+    expect(stormStrength(40)).toBe("Heavy rain");
+    expect(stormStrength(50)).toBe("Very heavy rain");
+    expect(stormStrength(55)).toBe("Intense storm");
   });
 });
 

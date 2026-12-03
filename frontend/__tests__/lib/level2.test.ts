@@ -18,7 +18,7 @@ describe("closeUpRadarFrames", () => {
   it("labels the header by scan time, never Now", () => {
     const [f] = closeUpRadarFrames(view, [mrms(1000)]);
     const h = closeUpHeader(f, "UTC");
-    expect(h.title).toBe("Radar · Level II close-up");
+    expect(h.title).toBe("Radar · single-radar close-up (Level II)");
     expect(h.dateLabel.startsWith("Scan ")).toBe(true);
     expect(closeUpAxisLabels([1000, 2000], "UTC")).toHaveLength(5);
     expect(closeUpAxisLabels([])).toEqual([]);

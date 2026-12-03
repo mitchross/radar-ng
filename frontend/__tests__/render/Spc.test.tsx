@@ -114,7 +114,7 @@ test.each([
 ] as const)("%s intercepted taps show outlooks at the tap, not the feature position", async (kind, source, properties) => {
   useWeatherStore.setState({ extrasVisible: true });
   await renderWithProviders(<InterceptedTap kind={kind} />);
-  expect(screen.queryByLabelText("SPC outlook at inspected point")).toBeNull();
+  expect(screen.queryByLabelText("Storm risk outlook at inspected point")).toBeNull();
   const stopPropagation = jest.fn();
   const press = (lngLat: number[]) => fireEvent(screen.getByTestId(source), "press", {
     nativeEvent: { features: [{ properties, geometry: { type: "Point", coordinates: [50, 50] } }], lngLat }, stopPropagation,

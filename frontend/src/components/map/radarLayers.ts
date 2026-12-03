@@ -10,6 +10,7 @@ import { WINTER_LAYERS, type WinterLayerId } from "../../../../web/src/shared/wi
 import { NICE_DAY_LAYER } from "../../../../web/src/shared/niceDayLayer";
 import { TEMP_NORMAL_LAYER } from "../../../../web/src/shared/tempNormal";
 import { STARGAZING_LAYER } from "../../../../web/src/shared/stargazingLayer";
+import { SATELLITE_HINT } from "../../lib/satellite";
 
 export type LayerIcon = "rain" | "thermo" | "dust" | "wind" | "drop" | "cloud" | "sun" | "ozone" | "hail" | "rotation" | "tower" | "snow" | "ice" | "snowDepth" | "snowPast" | "snowChance" | "niceDay" | "tempNormal" | "stars";
 
@@ -89,7 +90,7 @@ export const LAYER_SYMBOLS: Record<LayerIcon, SymbolViewProps["name"]> = {
 /** GOES satellite imagery: a switch drawn under any weather layer, not one of the layers above. */
 export const SATELLITE_OVERLAY = {
   name: "Satellite clouds",
-  detail: "GOES imagery under the radar, every 10 minutes",
+  detail: SATELLITE_HINT,
   symbol: { ios: "globe.americas.fill", android: "satellite_alt" } as SymbolViewProps["name"],
 };
 

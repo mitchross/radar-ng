@@ -17,6 +17,11 @@ interface ManifestLike {
   layers: Record<string, { frames?: { timestamp: string; path: string; max_zoom?: number }[] } | undefined>;
 }
 
+/** Small print under the "Satellite clouds" switch; the source name stays in brackets. */
+export const SATELLITE_HINT = "Cloud pictures from space under the radar, every 10 minutes (GOES)";
+/** Archive hint, web and app. */
+export const ARCHIVE_HINT = "Look back up to a year of US radar or satellite cloud pictures (NEXRAD, GOES).";
+
 /** GIBS GoogleMapsCompatible_Level7 stops at z7; MapLibre overzooms past it. */
 export const SATELLITE_MAX_ZOOM = 7;
 /** GeoColor is opaque imagery; a little basemap shows through for borders and roads. */
