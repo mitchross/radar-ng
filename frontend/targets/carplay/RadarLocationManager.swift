@@ -12,7 +12,8 @@ final class RadarLocationManager: NSObject, @preconcurrency CLLocationManagerDel
         manager.delegate = self
         manager.activityType = .automotiveNavigation
         manager.desiredAccuracy = kCLLocationAccuracyBestForNavigation
-        manager.distanceFilter = 10
+        // Keep fixes flowing while stopped at a light so navigation/search never trip the 10 s freshness check.
+        manager.distanceFilter = kCLDistanceFilterNone
     }
 
     func start() {

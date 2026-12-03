@@ -97,8 +97,13 @@ final class RadarDrivingSession: NSObject, AVSpeechSynthesizerDelegate {
             radarMessage = "Radar expired · \(date.formatted(date: .omitted, time: .shortened))"
         }
         if !hasUsableLocation {
-            locationMessage = "Waiting for GPS"
-            if phase == .navigating { guidanceMessage = "Waiting for GPS"; stopSpeech() }
+            if phase == .navigating {
+                locationMessage = "Waiting for GPS"
+                guidanceMessage = "Waiting for GPS"
+                stopSpeech()
+            } else if displayLocation == nil && locationMessage == nil {
+                locationMessage = "Waiting for GPS"
+            }
         }
         if Date().timeIntervalSince(lastRadarRefresh) > 120 { refreshRadar() }
         publish()
@@ -214,6 +219,9 @@ final class RadarDrivingSession: NSObject, AVSpeechSynthesizerDelegate {
         if RadarRouteProgress.isValidFix(fix),
            displayLocation == nil || fix.timestamp >= displayLocation!.timestamp {
             displayLocation = fix
+            if phase == .browsing && (locationMessage == "Waiting for location" || locationMessage == "Waiting for GPS") {
+                locationMessage = nil
+            }
             if !RadarRouteProgress.accepts(fix) { publish() }
         }
         guard RadarRouteProgress.accepts(fix) else { return }

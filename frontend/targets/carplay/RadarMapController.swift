@@ -68,7 +68,9 @@ final class RadarMapController: UIViewController {
             mapButton("location.fill") { [weak self] in self?.recenter() },
             mapButton("plus") { [weak self] in self?.zoom(levels: RadarMapViewport.zoomStep) },
             mapButton("minus") { [weak self] in self?.zoom(levels: -RadarMapViewport.zoomStep) },
-            mapButton("hand.draw") { [weak self] in self?.template?.showPanningInterface(animated: true) },
+            mapButton("arrow.up.and.down.and.arrow.left.and.right") { [weak self] in
+                self?.template?.showPanningInterface(animated: true)
+            },
         ]
         buttonState = nil  // a new template has no buttons yet
         updateButtons()
@@ -142,10 +144,14 @@ final class RadarMapController: UIViewController {
     /// The locate button: follow again and return to the default zoom (street span while navigating).
     func recenter() {
         followsLocation = true
+        panOrigin = nil
+        zoomOrigin = nil
         if template?.isPanningInterfaceVisible == true { template?.dismissPanningInterface(animated: true) }
-        guard let location = driving.location ?? driving.displayLocation else { return }
+        guard let location = driving.location ?? driving.displayLocation ?? mapView.userLocation.location,
+              RadarRouteProgress.isValidFix(location) else { return }
         let span = RadarMapViewport.resetSpanMeters(navigating: driving.phase == .navigating, dashboard: dashboard)
         setSpan(span, around: location.coordinate, animated: true)
+        hasCentered = true
     }
 
     private func setSpan(_ meters: Double, around center: CLLocationCoordinate2D, animated: Bool) {
@@ -171,6 +177,8 @@ final class RadarMapController: UIViewController {
     }
 
     private func zoom(levels: Double) {
+        panOrigin = nil
+        zoomOrigin = nil
         let rect = mapView.visibleMapRect
         setWidth(widthMeters(of: rect) / pow(2, levels), anchor: MKMapPoint(x: rect.midX, y: rect.midY),
                  in: rect, animated: true)
@@ -206,9 +214,17 @@ final class RadarMapController: UIViewController {
         buttonState = state
         template.automaticallyHidesNavigationBar = driving.phase == .navigating
         if template.isPanningInterfaceVisible {
-            template.leadingNavigationBarButtons = [CPBarButton(title: "Done") { [weak self] _ in
-                self?.template?.dismissPanningInterface(animated: true)
-            }]
+            template.leadingNavigationBarButtons = [
+                CPBarButton(title: "Done") { [weak self] _ in
+                    self?.template?.dismissPanningInterface(animated: true)
+                },
+                CPBarButton(title: "Center") { [weak self] _ in
+                    self?.recenter()
+                },
+            ]
+            template.trailingNavigationBarButtons = [
+                CPBarButton(title: state.status) { [weak self] _ in self?.showRadarStatus() },
+            ]
             return
         }
         let search = CPBarButton(title: "Search") { [weak self] _ in self?.showSearch() }
@@ -352,6 +368,14 @@ extension RadarMapController: MKMapViewDelegate {
         return MKOverlayRenderer(overlay: overlay)
     }
     func mapView(_ mapView: MKMapView, regionDidChangeAnimated animated: Bool) { updateButtons() }
+    func mapView(_ mapView: MKMapView, didUpdate userLocation: MKUserLocation) {
+        guard !hasCentered, followsLocation,
+              driving.location == nil, driving.displayLocation == nil,
+              let location = userLocation.location, RadarRouteProgress.isValidFix(location) else { return }
+        let span = RadarMapViewport.resetSpanMeters(navigating: driving.phase == .navigating, dashboard: dashboard)
+        setSpan(span, around: location.coordinate, animated: false)
+        hasCentered = true
+    }
 }
 
 extension RadarMapController: CPSearchTemplateDelegate {
@@ -418,9 +442,13 @@ extension RadarMapController: CPMapTemplateDelegate {
     func mapTemplate(_ mapTemplate: CPMapTemplate, shouldUpdateNotificationFor maneuver: CPManeuver,
                      with travelEstimates: CPTravelEstimates) -> Bool { true }
     func mapTemplateDidShowPanningInterface(_ mapTemplate: CPMapTemplate) { followsLocation = false; updateButtons() }
-    func mapTemplateDidDismissPanningInterface(_ mapTemplate: CPMapTemplate) { updateButtons() }
+    func mapTemplateDidDismissPanningInterface(_ mapTemplate: CPMapTemplate) {
+        panOrigin = nil; zoomOrigin = nil; updateButtons()
+    }
     private func step(_ direction: CPMapTemplate.PanDirection) {
         followsLocation = false
+        panOrigin = nil
+        zoomOrigin = nil
         let rect = mapView.visibleMapRect, step = RadarMapViewport.panStep
         var center = MKMapPoint(x: rect.midX, y: rect.midY)
         if direction.contains(.left) { center.x -= rect.width * step }
@@ -441,7 +469,13 @@ extension RadarMapController: CPMapTemplateDelegate {
         followsLocation = false; panOrigin = mapView.visibleMapRect
     }
     func mapTemplate(_ mapTemplate: CPMapTemplate, didUpdatePanGestureWithTranslation translation: CGPoint, velocity: CGPoint) {
-        guard let rect = panOrigin, mapView.bounds.width > 0, mapView.bounds.height > 0 else { return }
+        guard mapView.bounds.width > 0, mapView.bounds.height > 0 else { return }
+        // Some CarPlay head units omit mapTemplateDidBeginPanGesture; seed origin lazily so drags still work.
+        if panOrigin == nil {
+            followsLocation = false
+            panOrigin = mapView.visibleMapRect
+        }
+        guard let rect = panOrigin else { return }
         // setCenter never changes the zoom, unlike refitting a rect each update.
         let center = MKMapPoint(x: rect.midX - translation.x / mapView.bounds.width * rect.width,
                                 y: rect.midY - translation.y / mapView.bounds.height * rect.height)
@@ -468,7 +502,12 @@ extension RadarMapController: CPMapTemplateDelegate {
     }
     func mapTemplate(_ mapTemplate: CPMapTemplate, didUpdateZoomGestureWithCenter center: CGPoint,
                      scale: CGFloat, velocity: CGFloat) {
-        guard let rect = zoomOrigin, scale > 0, mapView.bounds.width > 0, mapView.bounds.height > 0 else { return }
+        guard scale > 0, mapView.bounds.width > 0, mapView.bounds.height > 0 else { return }
+        if zoomOrigin == nil {
+            followsLocation = false
+            zoomOrigin = mapView.visibleMapRect
+        }
+        guard let rect = zoomOrigin else { return }
         // Scale is relative to the gesture's start, so zoom from the starting rect about the fingers.
         let anchor = MKMapPoint(x: rect.minX + center.x / mapView.bounds.width * rect.width,
                                 y: rect.minY + center.y / mapView.bounds.height * rect.height)
