@@ -863,6 +863,52 @@ async fn marine_and_tides_endpoints_serve_coastal_data_and_handle_inland_gracefu
     assert_eq!(stations["features"].as_array().unwrap().len(), 1);
 }
 
+#[tokio::test]
+async fn archive_radar_and_satellite_endpoints_serve_365_day_history() {
+    let png_bytes = vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
+    let png_clone = png_bytes.clone();
+    let upstream_mock = Router::new().route(
+        "/iem/{layer}/{z}/{x}/{ypng}",
+        get(move || {
+            let bytes = png_clone.clone();
+            async move { (StatusCode::OK, [("content-type", "image/png")], bytes) }
+        }),
+    );
+    let base = mock(upstream_mock).await;
+    let env = Env::new();
+    let app = env.app(|c| {
+        c.radar_archive_tile_base = format!("{base}/iem");
+        c.gibs_wmts_base = format!("{base}/gibs");
+    });
+
+    let yesterday = (chrono::Utc::now() - chrono::TimeDelta::days(1))
+        .format("%Y-%m-%d")
+        .to_string();
+    let (status, _, body) =
+        get_json(&app, &format!("/api/archive/radar/times?date={yesterday}")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["max_days"], 365);
+    let frames = body["frames"].as_array().unwrap();
+    assert_eq!(frames.len(), 144);
+
+    // Fetch a tile for the first archived frame.
+    let ts = frames[0]["path"].as_str().unwrap();
+    let (tile_status, tile_headers, tile_bytes) = send(
+        &app,
+        Request::get(format!("/tiles/archive/radar/{ts}/4/4/6.png"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(tile_status, StatusCode::OK);
+    assert_eq!(header_str(&tile_headers, "content-type"), "image/png");
+    assert_eq!(tile_bytes, png_bytes);
+
+    // Date older than 365 days is rejected with 422.
+    let (old_status, _, _) = get_json(&app, "/api/archive/radar/times?date=2020-01-01").await;
+    assert_eq!(old_status, StatusCode::UNPROCESSABLE_ENTITY);
+}
+
 /// A fresh stack's Open-Meteo answers all-null until the first model sync; that body must not be
 /// cached, or the forecast stays empty for `FORECAST_TTL_S` after the data lands.
 #[tokio::test]

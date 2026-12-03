@@ -282,6 +282,14 @@ pub fn static_router(tile_dir: PathBuf, basemap_root: PathBuf) -> Router<AppStat
             "/tiles/satellite/{time}/{z}/{x}/{ypng}",
             get(crate::satellite::get_tile),
         )
+        .route(
+            "/tiles/archive/radar/{time}/{z}/{x}/{ypng}",
+            get(crate::archive::get_radar_archive_tile),
+        )
+        .route(
+            "/tiles/archive/satellite/{time}/{z}/{x}/{ypng}",
+            get(crate::archive::get_satellite_archive_tile),
+        )
         .route("/basemap/imagery/{z}/{x}/{yjpg}", get(get_imagery))
         .route(
             "/replays/{id}/{revision}/tiles/{layer}/{palette}/{path}/{z}/{x}/{ypng}",

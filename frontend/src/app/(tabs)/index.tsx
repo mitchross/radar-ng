@@ -11,6 +11,8 @@ import { useRouter } from "expo-router";
 import { useQueryClient } from "@tanstack/react-query";
 import { useForecast, useForecastComparison } from "../../hooks/useForecast";
 import { useMarine, useTides } from "../../hooks/useMarine";
+import { useAltitude } from "../../hooks/useWindyExtras";
+import { formatAltitudeFt } from "../../../../web/src/shared/windyExtras";
 import {
   FORECAST_MODELS,
   forecastModelCaption,
@@ -98,6 +100,8 @@ export default function HomeScreen() {
   } = useForecastComparison(compareModelsOpen);
   const { data: marine } = useMarine();
   const { data: tides } = useTides();
+  const { data: altitude } = useAltitude();
+  const [altitudeIndex, setAltitudeIndex] = useState(0);
   const { data: alertData, alertStatus } = useAlerts();
   const briefing = useBriefing(location.name);
   const { data: radarNowcast } = useRadarNowcast();
@@ -741,6 +745,57 @@ export default function HomeScreen() {
               </View>
             </>
           ) : null}
+
+          {/* Altitude / pressure levels */}
+          {altitude?.levels?.length ? (() => {
+            const safeIdx = Math.min(altitudeIndex, altitude.levels.length - 1);
+            const curAlt = altitude.levels[safeIdx];
+            return (
+              <>
+                <View style={styles.sectionWrap}>
+                  <SectionLabel>{`ALTITUDE · ${curAlt.label.toUpperCase()} (${formatAltitudeFt(curAlt.altitude_ft).toUpperCase()})`}</SectionLabel>
+                </View>
+                <View style={styles.card}>
+                  <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.modelPillRow}>
+                    {altitude.levels.map((lv, idx) => {
+                      const selected = idx === safeIdx;
+                      return (
+                        <Pressable
+                          key={lv.id}
+                          onPress={() => setAltitudeIndex(idx)}
+                          style={[styles.modelPill, selected ? styles.modelPillActive : null]}
+                          accessibilityRole="radio"
+                          accessibilityState={{ selected }}
+                        >
+                          <Text style={[styles.modelPillText, selected ? styles.modelPillTextActive : null]}>
+                            {lv.label}
+                          </Text>
+                        </Pressable>
+                      );
+                    })}
+                  </ScrollView>
+                  <View style={[styles.marineGrid, { marginTop: 10 }]}>
+                    <View style={styles.marineTile}>
+                      <Text style={styles.marineLabel}>TEMP</Text>
+                      <Text style={styles.marineValue}>
+                        {formatDegrees(displayTemperature(curAlt.temp_f, temperatureUnit))}
+                      </Text>
+                      <Text style={styles.marineSub}>{`${curAlt.pressure_hpa} hPa`}</Text>
+                    </View>
+                    <View style={styles.marineTile}>
+                      <Text style={styles.marineLabel}>WIND</Text>
+                      <Text style={styles.marineValue}>
+                        {curAlt.wind_mph == null ? "—" : `${Math.round(curAlt.wind_mph)} mph`}
+                      </Text>
+                      <Text style={styles.marineSub}>
+                        {`${compassDirection(curAlt.wind_dir)} · ${formatAltitudeFt(curAlt.altitude_ft)}`}
+                      </Text>
+                    </View>
+                  </View>
+                </View>
+              </>
+            );
+          })() : null}
 
           {/* Mini radar map */}
           <RadarMiniMap />

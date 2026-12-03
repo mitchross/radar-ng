@@ -145,6 +145,13 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .tide-row { display: grid; grid-template-columns: 40px 1fr auto; gap: 8px; font-size: 12px; align-items: center; padding: 3px 0; border-top: 1px solid var(--border); }
 .tide-row:first-child { border-top: none; }
 .tide-ft { font-weight: 600; color: var(--ink); }
+.icon-btn.active { background: var(--accent, #2563eb); color: #fff; border-color: transparent; }
+.archive-row { display: flex; gap: 6px; margin-top: 8px; align-items: center; }
+.archive-row input[type="date"] { flex: 1; padding: 5px 8px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface); color: var(--ink); font-size: 12px; }
+.archive-btn { padding: 6px 10px; border-radius: 8px; border: 1px solid var(--border); background: var(--accent, #2563eb); color: #fff; font-size: 12px; font-weight: 600; cursor: pointer; }
+.archive-btn.archive-live { background: transparent; color: var(--ink); }
+.archive-scrub { margin-top: 8px; }
+.archive-time { font-size: 11px; font-weight: 600; color: var(--ink-2); margin-bottom: 4px; }
 .bar { position: relative; height: 5px; border-radius: 3px; background: rgba(120, 110, 95, 0.18); }
 .bar span { position: absolute; top: 0; bottom: 0; border-radius: 3px; background: linear-gradient(90deg, #6aa9d8, #f2c23a, #e06a3c); }
 

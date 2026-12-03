@@ -21,7 +21,7 @@ use axum::body::Bytes;
 use axum::extract::{Path, State};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use chrono::{DateTime, NaiveDateTime, TimeDelta, Timelike, Utc};
+use chrono::{DateTime, NaiveDate, NaiveDateTime, TimeDelta, Timelike, Utc};
 use serde_json::{Value, json};
 
 use crate::respond;
@@ -318,21 +318,43 @@ async fn fetch_domain(
     Some(parse_domain(&String::from_utf8_lossy(&fetched.body)))
 }
 
-/// `GET /tiles/satellite/{time}/{z}/{x}/{y}.png`.
-pub async fn get_tile(
-    State(state): State<AppState>,
-    Path((time, z, x, ypng)): Path<(String, String, String, String)>,
+/// Query GIBS DescribeDomains for a full UTC calendar day (for 1-year satellite archive).
+pub async fn archive_domain_times(
+    state: &AppState,
+    date: NaiveDate,
+    now: DateTime<Utc>,
+) -> Option<Vec<DateTime<Utc>>> {
+    let start_naive = date.and_hms_opt(0, 0, 0)?;
+    let end_naive = date.and_hms_opt(23, 50, 0)?;
+    let start = DateTime::<Utc>::from_naive_utc_and_offset(start_naive, Utc);
+    let end = DateTime::<Utc>::from_naive_utc_and_offset(end_naive, Utc).min(now);
+    let range = format!("{}--{}", format_time(start), format_time(end));
+    let (east, west) = tokio::join!(
+        fetch_domain(state, EAST_LAYER, &range),
+        fetch_domain(state, WEST_LAYER, &range),
+    );
+    let (east, west) = (east?, west?);
+    Some(
+        east.intersection(&west)
+            .filter(|t| **t >= start && **t <= end)
+            .copied()
+            .collect(),
+    )
+}
+
+/// Serve a validated GOES satellite tile through the shared cache and seam-splicer.
+pub async fn serve_tile_for(
+    state: &AppState,
+    at: DateTime<Utc>,
+    time: &str,
+    z: u8,
+    x: u32,
+    y: u32,
 ) -> Response {
-    let (Some(at), Some((z, x, y))) = (parse_time(&time), tile_parts(&z, &x, &ypng)) else {
-        return respond::caddy_error(StatusCode::NOT_FOUND);
-    };
-    if state.config.gibs_wmts_base.is_empty() || !time_accepted(at, Utc::now()) {
-        return respond::caddy_error(StatusCode::NOT_FOUND);
-    }
     let key: TileKey = (at.timestamp() / 60, z, x, y);
     let loaded = state
         .satellite_tiles
-        .try_get_with(key, load_tile(&state, &time, z, x, y))
+        .try_get_with(key, load_tile(state, time, z, x, y))
         .await;
     match loaded {
         Ok(bytes) => (
@@ -355,6 +377,20 @@ pub async fn get_tile(
             _ => respond::caddy_error(StatusCode::BAD_GATEWAY),
         },
     }
+}
+
+/// `GET /tiles/satellite/{time}/{z}/{x}/{y}.png`.
+pub async fn get_tile(
+    State(state): State<AppState>,
+    Path((time, z, x, ypng)): Path<(String, String, String, String)>,
+) -> Response {
+    let (Some(at), Some((z, x, y))) = (parse_time(&time), tile_parts(&z, &x, &ypng)) else {
+        return respond::caddy_error(StatusCode::NOT_FOUND);
+    };
+    if state.config.gibs_wmts_base.is_empty() || !time_accepted(at, Utc::now()) {
+        return respond::caddy_error(StatusCode::NOT_FOUND);
+    }
+    serve_tile_for(&state, at, &time, z, x, y).await
 }
 
 async fn load_tile(

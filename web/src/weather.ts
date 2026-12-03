@@ -6,6 +6,7 @@
 import { getCumulusCondition, type CumulusCondition } from "./shared/conditions";
 import { DEFAULT_FORECAST_MODEL, type ForecastModelId } from "./shared/forecastModels";
 import type { MarineResponse, TideResponse } from "./shared/marine";
+import type { AltitudeResponse, ArchiveKind, ArchiveTimesResponse } from "./shared/windyExtras";
 import { forecastTimeMs } from "./shared/forecastTime";
 import { precipClassNote } from "./shared/precipType";
 import { STARGAZING_LAYER, skyQualityNote } from "./shared/stargazingLayer";
@@ -117,6 +118,30 @@ export async function fetchTides(lat: number, lon: number, signal?: AbortSignal)
   } catch {
     return null;
   }
+}
+
+export async function fetchAltitude(lat: number, lon: number, signal?: AbortSignal): Promise<AltitudeResponse | null> {
+  try {
+    return await json<AltitudeResponse>(`/api/altitude/${round(lat, 2)}/${round(lon, 2)}`, signal);
+  } catch {
+    return null;
+  }
+}
+
+export async function fetchIsobars(signal?: AbortSignal): Promise<import("geojson").FeatureCollection | null> {
+  try {
+    return await json<import("geojson").FeatureCollection>("/api/isobars", signal);
+  } catch {
+    return null;
+  }
+}
+
+export async function fetchArchiveTimes(
+  kind: ArchiveKind,
+  date: string,
+  signal?: AbortSignal,
+): Promise<ArchiveTimesResponse> {
+  return json<ArchiveTimesResponse>(`/api/archive/${kind}/times?date=${encodeURIComponent(date)}`, signal);
 }
 
 export async function searchPlaces(q: string, signal?: AbortSignal): Promise<Place[]> {

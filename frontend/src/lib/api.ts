@@ -5,6 +5,11 @@ import { parseSelfHostedManifest } from "./manifest";
 import { DEFAULT_FORECAST_MODEL, type ForecastModelId } from "../../../web/src/shared/forecastModels";
 import type { MarineResponse, TideResponse } from "../../../web/src/shared/marine";
 import type {
+  AltitudeResponse,
+  ArchiveKind,
+  ArchiveTimesResponse,
+} from "../../../web/src/shared/windyExtras";
+import type {
   OpenMeteoResponse,
   RadarNowcastResponse,
   NWSAlertCollection,
@@ -128,6 +133,54 @@ export async function fetchTides(
     const res = await fetchWithTimeout(`${serverUrl}${SELF_HOSTED.TIDES_PATH}/${rLat}/${rLon}`, {}, signal);
     span.setAttribute("http.status_code", res.status);
     if (!res.ok) throw new Error(`Tides error: ${res.status}`);
+    return res.json();
+  });
+}
+
+/** Multi-altitude wind and temperature profile from `/api/altitude/{lat}/{lon}`. */
+export async function fetchAltitude(
+  serverUrl: string,
+  lat: number,
+  lon: number,
+  signal?: AbortSignal,
+): Promise<AltitudeResponse> {
+  const { lat: rLat, lon: rLon } = roundCoords(lat, lon, PRECISION.WEATHER);
+  return trace("api.fetchAltitude", async (span) => {
+    const res = await fetchWithTimeout(`${serverUrl}${SELF_HOSTED.ALTITUDE_PATH}/${rLat}/${rLon}`, {}, signal);
+    span.setAttribute("http.status_code", res.status);
+    if (!res.ok) throw new Error(`Altitude error: ${res.status}`);
+    return res.json();
+  });
+}
+
+/** GeoJSON 4 hPa MSLP isobar contours from `/api/isobars`. */
+export async function fetchIsobars(
+  serverUrl: string,
+  signal?: AbortSignal,
+): Promise<GeoJSON.FeatureCollection> {
+  return trace("api.fetchIsobars", async (span) => {
+    const res = await fetchWithTimeout(`${serverUrl}${SELF_HOSTED.ISOBARS_PATH}`, {}, signal);
+    span.setAttribute("http.status_code", res.status);
+    if (!res.ok) throw new Error(`Isobars error: ${res.status}`);
+    return res.json();
+  });
+}
+
+/** 1-year historical radar or satellite archive frame timestamps from `/api/archive/{kind}/times`. */
+export async function fetchArchiveTimes(
+  serverUrl: string,
+  kind: ArchiveKind,
+  date: string,
+  signal?: AbortSignal,
+): Promise<ArchiveTimesResponse> {
+  return trace("api.fetchArchiveTimes", async (span) => {
+    const res = await fetchWithTimeout(
+      `${serverUrl}${SELF_HOSTED.ARCHIVE_PATH}/${kind}/times?date=${encodeURIComponent(date)}`,
+      {},
+      signal,
+    );
+    span.setAttribute("http.status_code", res.status);
+    if (!res.ok) throw new Error(`Archive times error: ${res.status}`);
     return res.json();
   });
 }

@@ -25,6 +25,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 
 use crate::alerts;
+use crate::archive;
 use crate::briefing;
 use crate::client_ip;
 use crate::climate;
@@ -32,6 +33,7 @@ use crate::files;
 use crate::forecast;
 use crate::grid;
 use crate::health;
+use crate::isobars;
 use crate::manifest;
 use crate::marine;
 use crate::normals;
@@ -64,6 +66,10 @@ pub const ROUTE_TEMPLATES: &[&str] = &[
     "/api/marine/{lat}/{lon}",
     "/api/tides/stations",
     "/api/tides/{lat}/{lon}",
+    "/api/archive/radar/times",
+    "/api/archive/satellite/times",
+    "/api/isobars",
+    "/api/altitude/{lat}/{lon}",
     "/api/inspect/{layer}/{timestamp}/{lat}/{lon}",
     "/api/nowcast/skill",
     "/api/nowcast/{lat}/{lon}",
@@ -119,6 +125,16 @@ pub fn api_router() -> Router<AppState> {
         .route("/api/marine/{lat}/{lon}", get(marine::get_marine))
         .route("/api/tides/stations", get(tides::get_tide_stations))
         .route("/api/tides/{lat}/{lon}", get(tides::get_tides))
+        .route(
+            "/api/archive/radar/times",
+            get(archive::get_radar_archive_times),
+        )
+        .route(
+            "/api/archive/satellite/times",
+            get(archive::get_satellite_archive_times),
+        )
+        .route("/api/isobars", get(isobars::get_isobars))
+        .route("/api/altitude/{lat}/{lon}", get(isobars::get_altitude))
         .route(
             "/api/inspect/{layer}/{timestamp}/{lat}/{lon}",
             get(grid::inspect_point),
