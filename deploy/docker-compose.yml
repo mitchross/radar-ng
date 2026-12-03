@@ -83,7 +83,7 @@ x-worker-healthcheck: &worker-healthcheck
 services:
   # --- Temporal (workflow engine) -----------------------------------------
   temporal-postgres:
-    image: postgres:16-alpine@sha256:0cefaabd882e42bcb2a2f3dc56d3ce4770560ba62fd7f197f1a2e008fd5731ab
+    image: postgres:16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d
     environment:
       POSTGRES_USER: temporal
       POSTGRES_PASSWORD: temporal
@@ -100,7 +100,7 @@ services:
   temporal:
     # Compose is a local stand-in. Production runs the cluster's Temporal server, which already
     # serves the Worker Deployments the production TWDs use. This image is for the local stack only.
-    image: temporalio/auto-setup:1.25.2@sha256:b1edc1e20002d958c8182f2ae08dee877a125083683a627a44917683419ba6a8
+    image: temporalio/auto-setup:1.29.7@sha256:f14912b699cf73015ad5c4fc18d522d4b014db90e794039214dfb7c022c2644f
     depends_on:
       temporal-postgres:
         condition: service_healthy
@@ -128,7 +128,7 @@ services:
 
   # Optional Web UI, enabled with `--profile ui`. Host port 8233 because the api owns 8080.
   temporal-ui:
-    image: temporalio/ui:2.31.2@sha256:28bb3ea5a6ea3e09f16b521f32ab727c96470f7f1e420c66a6cbfb02001a8aa2
+    image: temporalio/ui:2.58.1@sha256:ac3c13eddb4547d830991bb5eee93a5d97140134522b7297fdb2be1fe25ef925
     profiles: ["ui"]
     depends_on:
       - temporal
@@ -144,7 +144,7 @@ services:
   # Named volumes are created root-owned; the images run as uid 1000 (open-meteo: 999). This
   # one-shot chowns the volumes before anything else starts.
   volume-init:
-    image: busybox:1.36-musl@sha256:3c6ae8008e2c2eedd141725c30b20d9c36b026eb796688f88205845ef17aa213
+    image: busybox:1.38-musl@sha256:80e38f9a1b39188b8bdb28879178edb322a4402b081a9aedda1924609decd6f6
     user: "0:0"
     command:
       - sh
@@ -161,7 +161,7 @@ services:
   # --- Workers ---------------------------------------------------------------
   # Legacy role: all workflows on radar-ng. This worker also seeds the Schedules at boot. One seeder only, so leave SEED_SCHEDULES=1 on this service alone.
   worker:
-    image: ${RADAR_WORKER_IMAGE:-ghcr.io/mitchross/radar-ng-temporal-worker:v2.0.23@sha256:f8f11010e7575003c7e6660693a49b4a8cc34a1550c1aa9915b1ac062621135c}
+    image: ${RADAR_WORKER_IMAGE:-ghcr.io/mitchross/radar-ng-temporal-worker:v2.0.75@sha256:f3b2de5391fa08a0f56720c913fc9211950beb930dfc04aa5178813b8360d324}
     command: ["worker", "--role", "legacy"]
     environment:
       <<: *worker-env
@@ -183,7 +183,7 @@ services:
   # open-meteo role: the radar binary on the Open-Meteo image. Syncs GFS/HRRR model data into
   # openmeteo-data, which the open-meteo service serves. The `open-meteo` target of the same Dockerfile.
   open-meteo-worker:
-    image: ${RADAR_OPEN_METEO_WORKER_IMAGE:-ghcr.io/mitchross/radar-ng-open-meteo-worker:v2.0.23@sha256:761c4ef01dfafd3bd7bfe772b46bc7dd812bc0d053ee932bfba46630657fe01d}
+    image: ${RADAR_OPEN_METEO_WORKER_IMAGE:-ghcr.io/mitchross/radar-ng-open-meteo-worker:v2.0.75@sha256:1880dbbb66bc8f780bba5afb9b00affa0a441ba99cb99fd9a5a10b1c0005bd34}
     command: ["worker", "--role", "open-meteo"]
     environment:
       <<: *temporal-env
@@ -209,7 +209,7 @@ services:
   open-meteo:
     # Pinned to the same digest as deploy/Dockerfile (open-meteo target). Upstream :latest has shipped
     # broken builds (1.5.3 missing libparquet-glib crashed serve with exit 127). Bump both together.
-    image: ghcr.io/open-meteo/open-meteo:1.6.0@sha256:e1517a01a061fd96e2a9017d022c5809bb51725bcd733bcbed435e7ea32dd9da
+    image: ghcr.io/open-meteo/open-meteo:1.8.0@sha256:bf94e8b39761b59a91bd04bb926b3834cad00eaf71f1aa64b2fd17fbe987846a
     command: ["serve", "--bind", "0.0.0.0:8080"]
     depends_on:
       volume-init:
@@ -237,7 +237,7 @@ services:
   # file and renames it over basemap.pmtiles. It skips the work when the marker says it's done, so it is
   # safe to run every time. Set BASEMAP_PMTILES_URL only to pin a specific build.
   basemap-bootstrap:
-    image: docker.io/library/alpine:3.24.2@sha256:294b683cb724975bec92580e1e685676bd4b50bda910ddb8c51d4cabeaec77e6
+    image: docker.io/library/alpine:3.24.4@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
     profiles: ["bootstrap"]
     command: ["sh", "/opt/scripts/fetch-basemap.sh"]
     environment:
@@ -254,7 +254,7 @@ services:
   # The Rust api serves tiles, the manifest, the basemap (PMTiles and styles), and /api/*. The
   # Caddy and FastAPI sidecars are gone. The public endpoint is this service.
   api:
-    image: ${RADAR_API_IMAGE:-ghcr.io/mitchross/radar-ng-tile-server:v2.0.23@sha256:4558ea63bb0a6d63407b44c6400b89d389d1e3024b242ddab352ad69980d38e2}
+    image: ${RADAR_API_IMAGE:-ghcr.io/mitchross/radar-ng-tile-server:v2.0.75@sha256:1cb222f011def48d98506f18e1a93a9e5aaf40a57913b9ebab7cd6ad929e15f4}
     command: ["api"]
     ports:
       - "${TILE_SERVER_PORT:-8080}:8080"
