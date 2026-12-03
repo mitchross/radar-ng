@@ -28,7 +28,7 @@ nexrad-data = { version = "=1.0.0", default-features = false }
 nexrad-decode = { version = "=1.0.0", default-features = false }
 bzip2 = "0.6.1"
 tokio-postgres.workspace = true
-object_store = { version = "0.12", features = ["aws"] }
+object_store = { version = "0.14", features = ["aws"] }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }

@@ -41,8 +41,8 @@ rustix.workspace = true
 hex.workspace = true
 temporalio-client.workspace = true
 temporalio-common.workspace = true
-pmtiles = { version = "0.24", default-features = false, features = ["iter-async", "write"] }
-lru = "0.18"
+pmtiles = { version = "0.28", default-features = false, features = ["iter-async", "write"] }
+lru = "0.19"
 percent-encoding = "2"
 
 [dev-dependencies]
@@ -52,7 +52,7 @@ tempfile.workspace = true
 futures.workspace = true
 flate2.workspace = true
 http-body-util = "0.1"
-object_store = { version = "0.12" }
+object_store = { version = "0.14" }
 chrono.workspace = true
 radar-tiler.workspace = true
 radar-grib.workspace = true

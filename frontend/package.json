@@ -22,11 +22,11 @@
     "@expo/ui": "~58.0.29",
     "@maplibre/maplibre-react-native": "^11.4.0",
     "@opentelemetry/api": "^1.9.1",
-    "@opentelemetry/api-logs": "^0.222.0",
-    "@opentelemetry/exporter-logs-otlp-http": "^0.222.0",
-    "@opentelemetry/exporter-trace-otlp-http": "^0.222.0",
+    "@opentelemetry/api-logs": "^0.223.0",
+    "@opentelemetry/exporter-logs-otlp-http": "^0.301.0",
+    "@opentelemetry/exporter-trace-otlp-http": "^0.301.0",
     "@opentelemetry/resources": "^2.11.0",
-    "@opentelemetry/sdk-logs": "^0.222.0",
+    "@opentelemetry/sdk-logs": "^0.223.0",
     "@opentelemetry/sdk-trace-web": "^2.11.0",
     "@react-native-community/netinfo": "12.0.1",
     "@react-native-community/slider": "5.2.1",
@@ -83,5 +83,5 @@
     "@shopify/react-native-skia",
     "protobufjs"
   ],
-  "packageManager": "bun@1.4.2"
+  "packageManager": "bun@1.4.5"
 }
