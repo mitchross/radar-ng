@@ -16,6 +16,7 @@ import {
   isTracked,
   stormConeFeatures,
   stormLayerOpacity,
+  stormStrength,
   stormTrackTimeSec,
   TRACK_MINUTES,
   type IncomingStorm,
@@ -35,7 +36,7 @@ const KMH_TO_MPH = 0.621371;
 
 export const OVERLAYS: { id: OverlayId; name: string; hint: string; refreshMs: number }[] = [
   ...SPC_OVERLAYS,
-  { id: "outlook", name: "Severe outlook", hint: "SPC day-1 thunderstorm risk areas", refreshMs: 10 * 60_000 },
+  { id: "outlook", name: "Severe outlook", hint: "Today's thunderstorm risk areas (SPC)", refreshMs: 10 * 60_000 },
   { id: "warnings", name: "Warnings", hint: "NWS storm-based warning polygons", refreshMs: 60_000 },
   { id: "storms", name: "Storm tracks", hint: "Tracked cells with 60-minute paths", refreshMs: 60_000 },
   { id: "lightning", name: "Lightning", hint: "Strikes in the last 15 minutes", refreshMs: 30_000 },
@@ -423,7 +424,7 @@ export function describeFeature(f: MapGeoJSONFeature, cells: StormCell[]): strin
     if (!c) return "";
     const motion = isTracked(c) ? `Moving ${compass(c.bearing)} at ${Math.round(c.speedMph)} mph` : "Motion not yet tracked";
     const hail = c.peakDbz >= 60 ? '<div class="pill danger">Hail likely</div>' : c.peakDbz >= 55 ? '<div class="pill warn">Hail possible</div>' : "";
-    return `<div class="readout"><b>STORM CELL</b><div class="v">${Math.round(c.peakDbz)} dBZ peak</div>${hail}<small>${motion} · ${Math.round(c.areaKm2).toLocaleString()} km²</small></div>`;
+    return `<div class="readout"><b>STORM CELL</b><div class="v">${stormStrength(c.peakDbz)}</div>${hail}<small>${Math.round(c.peakDbz)} dBZ peak · ${motion} · ${Math.round(c.areaKm2).toLocaleString()} km²</small></div>`;
   }
   if (f.layer.id.startsWith("ov-warnings")) {
     const color = WARNING_COLORS.find(([e]) => e === p.event)?.[1] ?? "#9aa4be";

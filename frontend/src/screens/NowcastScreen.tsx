@@ -111,7 +111,7 @@ export default function NowcastScreen() {
       <View style={styles.stateContainer}>
         <ScreenState
           kind="error"
-          title="Nowcast unavailable"
+          title="Next-hour forecast unavailable"
           message="The next-hour precipitation forecast could not be loaded."
           actionLabel="Try again"
           onAction={() => refetch()}
@@ -125,7 +125,7 @@ export default function NowcastScreen() {
       <View style={styles.stateContainer}>
         <ScreenState
           kind="loading"
-          title="Loading nowcast"
+          title="Loading the next hour"
           message="Fetching the next-hour precipitation forecast."
         />
       </View>
@@ -284,7 +284,7 @@ export default function NowcastScreen() {
               <Text style={styles.motionKicker}>PLAY MOTION RADAR</Text>
               <Text style={styles.motionTitle}>
                 {usingRadarNowcast
-                  ? `${radarFrameCount} MRMS frames · next ${pointNowcast?.horizon_minutes ?? 60} min`
+                  ? `${radarFrameCount} radar frames · next ${pointNowcast?.horizon_minutes ?? 60} min`
                   : "Open the live forecast timeline"}
               </Text>
               <Text style={styles.motionSub}>
@@ -375,7 +375,7 @@ export default function NowcastScreen() {
           {isAdv ? (
             <>
               <View style={styles.sectionWrap}>
-                <SectionLabel>FORECAST MODEL</SectionLabel>
+                <SectionLabel>HOW THIS FORECAST IS MADE</SectionLabel>
               </View>
               <View style={styles.card}>
                 <Row

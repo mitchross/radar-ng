@@ -13,7 +13,7 @@ describe("forecastWords", () => {
   it("calls every frame past 18 h, and all of GFS, model guidance", () => {
     expect(forecastWords("radar-hrrr", NOW + 18 * H + 60, NOW)).toBe(MODEL_GUIDANCE);
     expect(forecastWords("radar-gfs", NOW + 17 * H, NOW)).toBe(MODEL_GUIDANCE);
-    expect(MODEL_GUIDANCE).toBe("Precipitation forecast · model guidance");
+    expect(MODEL_GUIDANCE).toBe("Forecast · less certain");
     expect(MODEL_GUIDANCE.toLowerCase()).not.toContain("future radar");
   });
 
@@ -24,9 +24,9 @@ describe("forecastWords", () => {
 
   it("names the model on the timeline line and shortens for the inspector", () => {
     expect(forecastLine("radar-hrrr", NOW + 2 * H, NOW)).toBe("Future radar · HRRR");
-    expect(forecastLine("radar-gfs", NOW + 40 * H, NOW)).toBe("Precipitation forecast · model guidance · GFS");
+    expect(forecastLine("radar-gfs", NOW + 40 * H, NOW)).toBe("Forecast · less certain · GFS");
     expect(forecastTitle("radar-hrrr", NOW + 2 * H, NOW)).toBe("FUTURE RADAR");
-    expect(forecastTitle("radar-gfs", NOW + 40 * H, NOW)).toBe("MODEL GUIDANCE");
+    expect(forecastTitle("radar-gfs", NOW + 40 * H, NOW)).toBe("FORECAST · LESS CERTAIN");
     expect(forecastTitle("radar", NOW, NOW)).toBeNull();
   });
 });

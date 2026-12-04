@@ -4,6 +4,7 @@
  * layer popover and the separate style sheet, so the map keeps two buttons.
  */
 import { SPC_OVERLAYS } from "../../lib/spc";
+import { ARCHIVE_HINT } from "../../lib/satellite";
 import { BottomSheet, RNHostView } from "@expo/ui";
 import { useMemo, useState } from "react";
 import { View, Text, StyleSheet, Pressable, Switch, ScrollView, useWindowDimensions } from "react-native";
@@ -324,7 +325,7 @@ export function MapOptionsSheet({ visible, onClose }: { visible: boolean; onClos
                   {`Showing ${archiveOverlay.kind} archive: ${archiveOverlay.timestamp}`}
                 </Text>
               ) : (
-                <Text style={styles.tip}>Browse up to 365 days of US NEXRAD radar or GOES satellite history.</Text>
+                <Text style={styles.tip}>{ARCHIVE_HINT}</Text>
               )}
             </>
           )}

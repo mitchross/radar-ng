@@ -40,6 +40,7 @@ import { useStormNoticeOptIn } from "../../hooks/useStormNoticeOptIn";
 import { useIssAlertOptIn } from "../../hooks/useSkyTonight";
 import { useRainAlertOptIn } from "../../hooks/useRainAlertOptIn";
 import { ALERT_PREFERENCES, parseAlertPreference } from "../../lib/alertLevels";
+import { STORM_NOTICE_HINT } from "../../../../web/src/shared/stormCone";
 import { requestAlertNotificationPermission, sendTestAlert } from "../../lib/alertNotificationScheduler";
 import { isCleartextToPublicHost } from "../../lib/networkSafety";
 import { runOnlineRefresh } from "../../lib/queryLifecycle";
@@ -479,7 +480,7 @@ export default function SettingsScreen() {
           <View style={styles.card}>
             <ToggleRow
               label="Strong storm heading my way"
-              sub="A notification when a tracked 55+ dBZ cell is on course to pass within 10 km in the next 30 minutes. A radar estimate, not an NWS warning; follow NWS warnings. Worked out on this phone."
+              sub={STORM_NOTICE_HINT}
               value={stormNoticeEnabled}
               onChange={(v) => void setStormNotice(v)}
             />

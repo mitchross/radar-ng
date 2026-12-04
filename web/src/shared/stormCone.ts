@@ -208,10 +208,22 @@ export function parseSeenApproaches(raw: string | null | undefined): SeenApproac
 
 export const NWS_DISCLAIMER = "Radar estimate, not an NWS warning. Follow NWS warnings for official alerts.";
 
+/** Small print under the "Strong storm heading my way" switch, web and app. */
+export const STORM_NOTICE_HINT =
+  "A radar estimate for storms that look strong on radar (55+ dBZ) passing within 10 km in the next 30 minutes. Not an NWS warning; follow NWS warnings. Worked out on this device.";
+
+/** Plain headline for how strong a storm cell looks on radar; the dBZ number stays as small print. */
+export function stormStrength(peakDbz: number): string {
+  if (peakDbz >= 55) return "Very strong on radar";
+  if (peakDbz >= 45) return "Strong on radar";
+  if (peakDbz >= 35) return "Moderate on radar";
+  return "Light on radar";
+}
+
 export function approachCopy(a: StormApproach): { title: string; body: string } {
   const when = a.minutes <= 1 ? "now" : `in ~${a.minutes} min`;
   return {
     title: a.minutes <= 1 ? "Strong storm at your location" : `Strong storm may reach you ${when}`,
-    body: `A ${Math.round(a.peakDbz)} dBZ cell is on course to pass within ${APPROACH_RADIUS_KM} km. ${NWS_DISCLAIMER}`,
+    body: `A storm that looks strong on radar (${Math.round(a.peakDbz)} dBZ) is on course to pass within ${APPROACH_RADIUS_KM} km. ${NWS_DISCLAIMER}`,
   };
 }

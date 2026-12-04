@@ -41,7 +41,7 @@ test("five tabs, in order, each with an SF Symbol pair and a Material icon", asy
   await renderWithProviders(<TabLayout />);
   expect(screen.getAllByTestId("label").map((l) => l.props.children)).toEqual([
     "Home",
-    "Nowcast",
+    "Next Hour",
     "Radar",
     "Alerts",
     "Settings",

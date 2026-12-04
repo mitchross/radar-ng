@@ -47,11 +47,11 @@ describe("map options sheet", () => {
 
   test("SPC watches and discussions have separate overlay switches", async () => {
     await renderWithProviders(<MapOptionsSheet visible onClose={jest.fn()} />);
-    await fireEvent(screen.getByLabelText("Toggle SPC watches"), "valueChange", true);
+    await fireEvent(screen.getByLabelText("Toggle Storm watches"), "valueChange", true);
     expect(useWeatherStore.getState().spcWatchesVisible).toBe(true);
     expect(useWeatherStore.getState().spcDiscussionsVisible).toBe(false);
     expect(useWeatherStore.getState().extrasVisible).toBe(false);
-    await fireEvent(screen.getByLabelText("Toggle Mesoscale discussions"), "valueChange", true);
+    await fireEvent(screen.getByLabelText("Toggle Forecaster storm notes"), "valueChange", true);
     expect(useWeatherStore.getState().spcDiscussionsVisible).toBe(true);
   });
 

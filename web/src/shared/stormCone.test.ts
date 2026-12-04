@@ -7,6 +7,7 @@ import {
   stormCone,
   stormConeFeatures,
   stormLayerOpacity,
+  stormStrength,
   stormTrackTimeSec,
   takeNewApproaches,
   type StormCell,
@@ -106,6 +107,16 @@ describe("approachCopy", () => {
     expect(title).toContain("~20 min");
     expect(body).toMatch(/radar estimate, not an NWS warning/i);
     expect(body).toMatch(/follow NWS warnings/i);
+    expect(body).toContain("looks strong on radar (61 dBZ)");
+  });
+});
+
+describe("stormStrength", () => {
+  it("leads with plain words for each band", () => {
+    expect(stormStrength(30)).toBe("Light on radar");
+    expect(stormStrength(40)).toBe("Moderate on radar");
+    expect(stormStrength(50)).toBe("Strong on radar");
+    expect(stormStrength(55)).toBe("Very strong on radar");
   });
 });
 

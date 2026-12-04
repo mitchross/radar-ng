@@ -210,7 +210,7 @@ describe("provenance", () => {
     expect(p.headline).not.toMatch(/rain|Now/);
   });
   it("short-names every fallback", () => {
-    expect(fallbackCopy("late")).toEqual({ title: "MRMS · Level II unavailable", reason: "newest sweep older than 10 min" });
+    expect(fallbackCopy("late")).toEqual({ title: "Close-up unavailable · showing national radar", reason: "newest sweep older than 10 min" });
     expect(fallbackCopy("nonsense").reason).toBe("close-up not available here");
   });
 });
