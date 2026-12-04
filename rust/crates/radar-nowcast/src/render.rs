@@ -147,6 +147,7 @@ pub fn render_lead(
         types: ctx.types.cloned(),
         tile_allowlist: None,
         source_window: None,
+        local_only: false,
     };
     let kind = FrameKind::Continuous {
         nodata_value: Some(f64::from(NODATA)),

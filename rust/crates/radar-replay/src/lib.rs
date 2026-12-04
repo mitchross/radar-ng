@@ -8,6 +8,7 @@ pub mod objects;
 pub mod plan;
 pub mod publish;
 pub mod quota;
+pub mod remote;
 pub mod revision;
 #[cfg(any(test, feature = "testkit"))]
 pub mod testkit;
@@ -124,16 +125,14 @@ pub async fn run(args: ReplayArgs) -> anyhow::Result<()> {
             Ok(())
         }
         ReplayCmd::Publish(args) => {
-            let report = tokio::task::spawn_blocking(move || {
-                publish::run(publish::Options {
-                    case_id: args.case,
-                    revision: args.revision,
-                    warnings: args.warnings,
-                    tile_root: args.tile_root,
-                    published_revision: args.published_revision,
-                })
+            let report = publish::run_any(publish::Options {
+                case_id: args.case,
+                revision: args.revision,
+                warnings: args.warnings,
+                tile_root: args.tile_root,
+                published_revision: args.published_revision,
             })
-            .await??;
+            .await?;
             println!("{}", serde_json::to_string_pretty(&report)?);
             Ok(())
         }

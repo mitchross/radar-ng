@@ -5,7 +5,7 @@
 
 use crate::case::{self, CASE_ZOOMS, CaseDefinition};
 use crate::import::{PlannedFrame, bind_progress, frame_dir, verify_frame};
-use crate::{objects, plan, quota, revision};
+use crate::{objects, plan, quota, remote, revision};
 use chrono::{DateTime, Utc};
 use radar_core::fsutil::{FlockGuard, atomic_write, durable_mkdir, fsync_dir};
 use radar_grib::mrms as gmrms;
@@ -31,6 +31,7 @@ const COPIED_FILES: [&str; 5] = [
 ];
 
 /// `radar replay publish` options.
+#[derive(Debug, Clone)]
 pub struct Options {
     pub case_id: String,
     /// The finished private revision.
@@ -41,9 +42,88 @@ pub struct Options {
     pub published_revision: Option<String>,
 }
 
-/// Publish with the real quota check.
+/// Publish with the real quota check (local disk only).
 pub fn run(options: Options) -> anyhow::Result<Value> {
     run_with_check(options, quota::check)
+}
+
+/// Publish locally, then upload to the object store when replays live there (`remote::store`).
+pub async fn run_any(options: Options) -> anyhow::Result<Value> {
+    run_any_with_check(options, quota::check).await
+}
+
+/// [`run_any`] without the quota check; for tests.
+#[cfg(any(test, feature = "testkit"))]
+pub async fn run_any_for_tests(options: Options) -> anyhow::Result<Value> {
+    run_any_with_check(options, |_, _| Ok(())).await
+}
+
+async fn run_any_with_check(
+    options: Options,
+    check: fn(&Path, u64) -> anyhow::Result<()>,
+) -> anyhow::Result<Value> {
+    let Some(store) = remote::store() else {
+        return tokio::task::spawn_blocking(move || run_with_check(options, check)).await?;
+    };
+    let case = *case::find(&options.case_id)?;
+    let target_name = options
+        .published_revision
+        .clone()
+        .unwrap_or_else(|| format!("{}-public", options.revision));
+    revision::layout(&options.tile_root, &case, &target_name)?;
+    let warnings_bytes = read_regular(
+        &options.warnings,
+        radar_alerts::replay::MAX_PUBLIC_BYTES as u64,
+    )?;
+    let sha = warnings_sha(&warnings_bytes);
+    if let Some(meta) = remote::marker(store, case.id, &target_name).await? {
+        return confirm_remote(store, &meta, &case, &options.revision, &target_name, &sha).await;
+    }
+    let mut report = tokio::task::spawn_blocking(move || run_with_check(options, check)).await??;
+    let dir = PathBuf::from(
+        report["published"]
+            .as_str()
+            .ok_or_else(|| anyhow::anyhow!("publish report has no local path"))?,
+    );
+    report["s3"] = remote::upload(store, &dir, case.id, &target_name).await?;
+    report["created"] = json!(true);
+    Ok(report)
+}
+
+/// Re-run against an already uploaded revision: succeed only when it is exactly this publication.
+async fn confirm_remote(
+    store: &radar_core::object_store::S3Store,
+    meta: &Value,
+    case: &CaseDefinition,
+    source_name: &str,
+    target_name: &str,
+    sha: &str,
+) -> anyhow::Result<Value> {
+    let same = meta.get("public_ready") == Some(&json!(true))
+        && meta.get("coverage_reviewed") == Some(&json!(true))
+        && text(meta, "case") == Some(case.id)
+        && text(meta, "revision") == Some(target_name)
+        && meta.get("published_from").and_then(|p| text(p, "revision")) == Some(source_name)
+        && meta.get("warnings").and_then(|w| text(w, "sha256")) == Some(sha);
+    anyhow::ensure!(
+        same,
+        "object-store revision {}/{target_name} already exists with different content; it is immutable, so choose another --published-revision",
+        case.id
+    );
+    let key = remote::object_key(case.id, target_name, WARNINGS_FILE);
+    let stored = store
+        .get(&key)
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("published {key} is missing"))?;
+    anyhow::ensure!(
+        warnings_sha(&stored) == sha,
+        "published warnings.geojson was altered"
+    );
+    Ok(json!({
+        "case": case.id, "source_revision": source_name, "published_revision": target_name,
+        "created": false, "published": remote::object_key(case.id, target_name, ""),
+        "warnings_sha256": sha,
+    }))
 }
 
 fn read_regular(path: &Path, cap: u64) -> anyhow::Result<Vec<u8>> {

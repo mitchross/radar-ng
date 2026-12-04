@@ -98,6 +98,7 @@ pub fn synthetic_revision(
                 keep_empty: true,
                 publication_lock_root: Some(layout.staging.clone()),
                 tile_allowlist: Some(tiles.clone()),
+                local_only: true,
                 ..FrameOptions::default()
             };
             let kind = FrameKind::Continuous {
@@ -237,4 +238,130 @@ pub fn warnings_json_with(case: &CaseDefinition, wording: &str) -> Vec<u8> {
         }],
     });
     serde_json::to_vec(&doc).expect("serialize warnings")
+}
+
+/// While this key is in a [`mock_s3`] map, every request fails with a 500.
+pub const MOCK_FAIL_KEY: &str = "\u{0}fail";
+
+/// Minimal path-style S3 for tests: PUT, GET, HEAD, DELETE and prefix-filtered ListObjectsV2.
+/// Returns the endpoint URL and the shared object map (keys include any `RADAR_S3_PREFIX`).
+pub fn mock_s3(bucket: &'static str) -> (String, MockObjects) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind mock S3");
+    let addr = listener.local_addr().expect("mock S3 addr");
+    let objects: MockObjects = std::sync::Arc::default();
+    let shared = std::sync::Arc::clone(&objects);
+    std::thread::spawn(move || {
+        for sock in listener.incoming().flatten() {
+            let objects = std::sync::Arc::clone(&shared);
+            std::thread::spawn(move || {
+                let _ = serve_mock(bucket, &objects, sock);
+            });
+        }
+    });
+    (format!("http://{addr}"), objects)
+}
+
+/// Objects held by [`mock_s3`].
+pub type MockObjects = std::sync::Arc<std::sync::Mutex<BTreeMap<String, Vec<u8>>>>;
+
+fn decode(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let Ok(b) = u8::from_str_radix(&s[i + 1..i + 3], 16)
+        {
+            out.push(b);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn serve_mock(
+    bucket: &str,
+    objects: &MockObjects,
+    mut sock: std::net::TcpStream,
+) -> std::io::Result<()> {
+    use std::io::{BufRead, BufReader, Read, Write};
+    let mut reader = BufReader::new(sock.try_clone()?);
+    let mut first = String::new();
+    reader.read_line(&mut first)?;
+    let mut len = 0usize;
+    loop {
+        let mut line = String::new();
+        reader.read_line(&mut line)?;
+        let line = line.trim_end();
+        if line.is_empty() {
+            break;
+        }
+        if let Some((k, v)) = line.split_once(':')
+            && k.eq_ignore_ascii_case("content-length")
+        {
+            len = v.trim().parse().unwrap_or(0);
+        }
+    }
+    let mut body = vec![0u8; len];
+    reader.read_exact(&mut body)?;
+    let mut parts = first.split_whitespace();
+    let method = parts.next().unwrap_or_default();
+    let target = parts.next().unwrap_or_default();
+    let (path, query) = target.split_once('?').unwrap_or((target, ""));
+    let key = decode(
+        path.trim_start_matches('/')
+            .strip_prefix(bucket)
+            .unwrap_or_default()
+            .trim_start_matches('/'),
+    );
+    let mut map = objects.lock().unwrap_or_else(|e| e.into_inner());
+    let (status, out): (&str, Vec<u8>) = match method {
+        _ if map.contains_key(MOCK_FAIL_KEY) => ("500 Internal Server Error", Vec::new()),
+        "PUT" => {
+            map.insert(key, body);
+            ("200 OK", Vec::new())
+        }
+        "DELETE" => {
+            map.remove(&key);
+            ("204 No Content", Vec::new())
+        }
+        "GET" if query.contains("list-type=2") => {
+            let prefix = query
+                .split('&')
+                .find_map(|kv| kv.strip_prefix("prefix="))
+                .map(decode)
+                .unwrap_or_default();
+            let mut xml = String::from("<ListBucketResult><IsTruncated>false</IsTruncated>");
+            for (k, v) in map.range(prefix.clone()..) {
+                if !k.starts_with(&prefix) {
+                    break;
+                }
+                xml.push_str(&format!(
+                    "<Contents><Key>{k}</Key><Size>{}</Size><LastModified>2026-12-01T00:00:00Z</LastModified></Contents>",
+                    v.len()
+                ));
+            }
+            xml.push_str("</ListBucketResult>");
+            ("200 OK", xml.into_bytes())
+        }
+        "GET" | "HEAD" => match map.get(&key) {
+            Some(v) => ("200 OK", v.clone()),
+            None => ("404 Not Found", Vec::new()),
+        },
+        _ => ("405 Method Not Allowed", Vec::new()),
+    };
+    drop(map);
+    let head = format!(
+        "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        out.len()
+    );
+    sock.write_all(head.as_bytes())?;
+    if method != "HEAD" {
+        sock.write_all(&out)?;
+    }
+    Ok(())
 }

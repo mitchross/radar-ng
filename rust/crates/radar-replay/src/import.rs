@@ -361,6 +361,8 @@ fn render(
             row: window.0.0,
             col: window.1.0,
         }),
+        // Replay frames stay on scratch disk; `publish` uploads the finished public revision.
+        local_only: true,
         ..FrameOptions::default()
     };
     let tables = radar_ingest::mrms_qpe::load_tables(&[case::CASE_PALETTE.into()], spec.color_key);
