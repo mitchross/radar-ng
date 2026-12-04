@@ -1,7 +1,7 @@
 # Replay case API
 
 Issue [#283](https://github.com/mitchross/radar-ng/issues/283) adds read-only routes for finished replay cases.
-They serve files under `<TILE_DIR>/replays/<case>/<revision>/`. They write nothing, start no import and never fall back to live data.
+They serve files under `<TILE_DIR>/replays/<case>/<revision>/`, or, with `RADAR_TILES_READ_S3=1`, the same files from the object store at `<RADAR_S3_PREFIX>/replays/<case>/<revision>/` for revisions that have a `replays/published/<case>/<revision>.json` marker. An object-store failure is a 503, never an empty catalogue. They write nothing, start no import and never fall back to live data.
 
 | Route | Answer |
 |---|---|

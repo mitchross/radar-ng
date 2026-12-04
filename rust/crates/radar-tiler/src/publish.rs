@@ -380,16 +380,18 @@ pub fn publish_palette_set<F>(
 where
     F: FnOnce(&[(String, PathBuf)]) -> Result<Vec<u64>>,
 {
-    publish_palette_set_with(outputs, identities, lock_root, false, render)
+    publish_palette_set_with(outputs, identities, lock_root, false, false, render)
 }
 
 /// [`publish_palette_set`], optionally publishing a render with no tiles as a complete empty pyramid
 /// (`keep_empty`), so tile requests for it get the cacheable empty 204 instead of 404.
+/// `local_only` skips the object store entirely (no S3 publication and no shadow bundle).
 pub fn publish_palette_set_with<F>(
     outputs: &[(String, PathBuf)],
     identities: &[(String, PyramidIdentity)],
     lock_root: Option<&Path>,
     keep_empty: bool,
+    local_only: bool,
     render: F,
 ) -> Result<MultiPaletteRenderResult>
 where
@@ -407,7 +409,8 @@ where
         ));
     }
     let finals = canonical_finals(outputs)?;
-    if let Some(s3) = radar_core::object_store::global().filter(|s| s.read_tiles_s3()) {
+    let store = radar_core::object_store::global().filter(|_| !local_only);
+    if let Some(s3) = store.filter(|s| s.read_tiles_s3()) {
         return publish_palette_set_s3(s3, outputs, &finals, keep_empty, render);
     }
     let locks = acquire_locks(&finals, lock_root)?;
@@ -579,7 +582,7 @@ where
                         &locks.roots[i],
                     )?;
                     let created = inspect_complete_pyramid(final_path, Some(identity))?;
-                    if let Some(s3) = radar_core::object_store::global()
+                    if let Some(s3) = store
                         && let Some(key) = s3.tile_bundle_key_for_dir(final_path)
                     {
                         match radar_core::tile_bundle::TileBundle::from_dir(final_path) {
@@ -831,7 +834,8 @@ mod tests {
         let out = tmp.path().join("uv/classic/ts");
         let outputs = vec![("classic".to_string(), out.clone())];
         let ids = vec![("classic".to_string(), sample_identity())];
-        let result = publish_palette_set_with(&outputs, &ids, None, true, |_| Ok(vec![0])).unwrap();
+        let result =
+            publish_palette_set_with(&outputs, &ids, None, true, false, |_| Ok(vec![0])).unwrap();
         let outcome = result.outcome("classic").unwrap();
         assert_eq!(outcome.status, PublishStatus::Created);
         assert_eq!(outcome.tile_count, 0);
@@ -841,7 +845,8 @@ mod tests {
         );
         // A second publish finds the empty pyramid and does not render.
         let again =
-            publish_palette_set_with(&outputs, &ids, None, true, |_| panic!("no render")).unwrap();
+            publish_palette_set_with(&outputs, &ids, None, true, false, |_| panic!("no render"))
+                .unwrap();
         assert_eq!(
             again.outcome("classic").unwrap().status,
             PublishStatus::ExistingValid

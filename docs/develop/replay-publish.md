@@ -70,15 +70,33 @@ warnings file returns 200 and a sampled tile returns `image/png`.
 
 ## Operator runbook (in cluster)
 
+Since RFC #389 there is no tile PVC. With `RADAR_TILES_READ_S3=1` the import and the private revision
+live on local scratch disk, and `publish` uploads the public revision to the object store under
+`<RADAR_S3_PREFIX>/replays/<case>/<revision>/`. It then writes the marker
+`<RADAR_S3_PREFIX>/replays/published/<case>/<revision>.json` last. The API lists markers and reads
+everything from the bucket. Without S3 (compose, forks) everything stays under `$TILE_DIR/replays`
+as before.
+
 Run in order, as one Job with:
 
 - the `ghcr.io/mitchross/radar-ng-tile-server` image (it contains the `radar` binary), pinned by digest;
-- the tile volume (`tiles-v2`) mounted read-write at `/data/tiles`, on the tile-server's node (the volume is RWO);
-- an `emptyDir` at `/work` for the warnings files (publish copies them into the revision, so they need not survive);
+- an `emptyDir` (about 4 GiB) at `/data/tiles` for staging, the private revisions and the warnings files;
+- the tile-server's S3 env: `RADAR_S3_ENDPOINT`, `RADAR_S3_BUCKET`, `RADAR_S3_PREFIX`,
+  `RADAR_S3_ACCESS_KEY_ID`, `RADAR_S3_SECRET_ACCESS_KEY` (from the same secret), and `RADAR_TILES_READ_S3=1`;
 - uid and gid 1000, outbound HTTPS to `noaa-mrms-pds.s3.amazonaws.com` and `mesonet.agron.iastate.edu`;
-- about 3 GiB memory and a CPU limit, so live MRMS ingest on the same node is not starved.
+- about 3 GiB memory and a CPU limit.
 
-No writing to the volume while another replay job runs (the importer takes a lock and will refuse).
+The scratch disk is lost when the pod goes. A failed step re-runs inside the same pod through
+`retry`, which resumes. If the pod itself restarts, the import starts over; nothing is published until
+`publish` finishes. Run it as a plain Job, not an Argo hook, because a hook times out after 30 minutes.
+A publish whose upload stopped part-way re-uploads on the next run, because the marker is written only
+after every object is listed at its local size.
+
+The quota (10 GiB) counts the bytes under `replays/` in the bucket. On scratch disk the importer
+needs only enough free space for the next frame; there is no live headroom to protect.
+
+Run one replay Job at a time. The local lock does not reach across pods, and two publishers of the
+same revision could overwrite each other's objects before either writes its marker.
 
 The image is distroless plus a few busybox links: `sh`, `wget`, `ls`, `cat`, `find`, `test`, `touch`,
 `sleep`. There is no `curl`, and `mkdir`, `df` and `rm` are not on the `PATH`; call them as
@@ -86,28 +104,23 @@ The image is distroless plus a few busybox links: `sh`, `wget`, `ls`, `cat`, `fi
 
 ```
 set -e
-export TILE_DIR=/data/tiles
-W=/work                              # the emptyDir
+export TILE_DIR=/data/tiles          # the emptyDir
+W=/data/tiles/work; busybox mkdir -p $W
 # An archive download that drops mid-import stops the import; the same command resumes it.
 retry() { for n in 1 2 3; do "$@" && return 0; echo "attempt $n failed: $*"; sleep 30; done; return 1; }
-
-# 0. Free space: each case is well under 1 GiB of output, but the importer
-#    needs 20 GiB live free headroom (see replay-importer.md).
-busybox df -h /data/tiles
 
 # 1. Greenfield
 retry radar replay import --case greenfield-2024 --revision full-1 --verify-crop
 retry radar import-replay-warnings greenfield-2024 $W/greenfield-2024.geojson
-radar replay publish --case greenfield-2024 --revision full-1 --warnings $W/greenfield-2024.geojson
+retry radar replay publish --case greenfield-2024 --revision full-1 --warnings $W/greenfield-2024.geojson
 
 # 2. Rolling Fork (skip the one truncated object)
 retry radar replay import --case rolling-fork-2023 --revision full-1 --verify-crop \
   --exclude-object CONUS/MergedBaseReflectivityQC_00.50/20230324/MRMS_MergedBaseReflectivityQC_00.50_20230324-231159.grib2.gz
 retry radar import-replay-warnings rolling-fork-2023 $W/rolling-fork-2023.geojson
-radar replay publish --case rolling-fork-2023 --revision full-1 --warnings $W/rolling-fork-2023.geojson
+retry radar replay publish --case rolling-fork-2023 --revision full-1 --warnings $W/rolling-fork-2023.geojson
 
-# 3. Check (the API caches readiness for 10 s)
-sleep 15
+# 3. Check
 wget -qO- http://tile-server.radar-ng.svc:8080/api/replays
 ```
 
@@ -118,8 +131,8 @@ archive checksums stay in each revision's `progress.json` and `coverage.json`.
 On the 30-core host the imports took about 20 and 31 minutes. On a 6-core pod (2026-11-16) each took
 about 40 minutes, and an archive download dropped mid-import three times in five import runs.
 Running the same command again resumed each time, which is what `retry` does. Publish takes about a
-minute per case. Needs ~2.5 GiB RAM. If an import fails midway, see replay-importer.md for resume
-and cleanup of `.staging-full-1`.
+minute per case, plus the upload. Needs ~2.5 GiB RAM. If an import fails midway, see replay-importer.md
+for resume and cleanup of `.staging-full-1`.
 If the archive has since changed, `radar replay check --case <id> --decode` shows which objects
 fail to decode before you start.
 
@@ -128,9 +141,13 @@ different warnings; pick a new `--published-revision` (for example `full-1-publi
 
 ### Rollback
 
-Delete the public revision directory. The case leaves the catalogue within about 10 s; nothing else changes.
-The tile-server mounts the volume read-only, so run this from a one-off Job built like the import Job
-(same image, volume, node and uid), with the command:
+With S3: delete the marker `<RADAR_S3_PREFIX>/replays/published/<case>/full-1-public.json`. The case
+leaves the catalogue on the next request; delete `<RADAR_S3_PREFIX>/replays/<case>/full-1-public/` to
+reclaim space. Tile URLs already handed out stay servable for up to 10 s (readiness cache).
+
+On disk: delete the public revision directory. The case leaves the catalogue within about 10 s;
+nothing else changes. The tile-server mounts the volume read-only, so run this from a one-off Job
+built like the import Job (same image, volume, node and uid), with the command:
 
 ```
 busybox rm -rf /data/tiles/replays/<case>/full-1-public

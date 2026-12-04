@@ -60,7 +60,27 @@ pub fn check_limits(used: u64, free: u64, reserve: u64) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// With S3 the quota counts bucket bytes; local disk is scratch, so it only needs room for `reserve`.
+pub fn check_s3_limits(stored: u64, free: u64, reserve: u64) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        stored.saturating_add(reserve) <= REPLAY_QUOTA_BYTES,
+        "replay quota exceeded: {stored} in object store + {reserve} reserved > {REPLAY_QUOTA_BYTES}"
+    );
+    anyhow::ensure!(
+        free >= reserve,
+        "scratch disk too small: {free} free < {reserve} reserved"
+    );
+    Ok(())
+}
+
 pub fn check(tile_root: &Path, reserve: u64) -> anyhow::Result<()> {
+    if let Some(store) = crate::remote::store() {
+        return check_s3_limits(
+            crate::remote::usage_bytes(store)?,
+            free_bytes(tile_root)?,
+            reserve,
+        );
+    }
     check_limits(
         dir_usage(&replay_root(tile_root))?.allocated_bytes,
         free_bytes(tile_root)?,
@@ -84,6 +104,12 @@ mod tests {
         assert!(check_limits(REPLAY_QUOTA_BYTES - 1, LIVE_HEADROOM_BYTES + 2, 2).is_err());
         assert!(check_limits(0, LIVE_HEADROOM_BYTES + 1, 2).is_err());
         assert!(check_limits(REPLAY_QUOTA_BYTES - 2, LIVE_HEADROOM_BYTES + 2, 2).is_ok());
+    }
+    #[test]
+    fn s3_quota_counts_bucket_bytes_and_skips_live_headroom() {
+        assert!(check_s3_limits(REPLAY_QUOTA_BYTES - 2, 2, 2).is_ok());
+        assert!(check_s3_limits(REPLAY_QUOTA_BYTES - 1, 2, 2).is_err());
+        assert!(check_s3_limits(0, 1, 2).is_err());
     }
     #[test]
     fn reject_symlinks_in_replays() {

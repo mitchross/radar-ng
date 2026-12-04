@@ -79,6 +79,8 @@ pub struct FrameOptions {
     pub tile_allowlist: Option<Vec<(u32, u32, u32)>>,
     /// Preserve uncropped sampling arithmetic and overview routing for a cropped grid.
     pub source_window: Option<SourceWindow>,
+    /// Publish to the local directories even when `RADAR_TILES_READ_S3=1` (replay scratch imports).
+    pub local_only: bool,
 }
 
 impl Default for FrameOptions {
@@ -93,6 +95,7 @@ impl Default for FrameOptions {
             types: None,
             tile_allowlist: None,
             source_window: None,
+            local_only: false,
         }
     }
 }
@@ -222,6 +225,7 @@ pub fn render_frame_palettes(
         &identities,
         options.publication_lock_root.as_deref(),
         options.keep_empty,
+        options.local_only,
         |staged| job.render(staged),
     )
 }

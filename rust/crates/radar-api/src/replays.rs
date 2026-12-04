@@ -8,6 +8,7 @@
 //! [`load`]. Anything else is a 404: never a live fallback, never a partial or pilot import.
 //! Case ids come from the importer's fixed case list; revisions and path parts are validated
 //! before any file is touched, and every file read is size-capped and must be a regular file.
+//! With `RADAR_TILES_READ_S3=1` revisions come from the object store (`radar_replay::remote`).
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -17,7 +18,9 @@ use axum::extract::{Path as UrlPath, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use bytes::Bytes;
+use radar_core::object_store::S3Store;
 use radar_replay::case::{self, CASE_PALETTE, CASE_ZOOMS, CaseDefinition};
+use radar_replay::remote;
 use serde_json::{Value, json};
 
 use crate::manifest::{etag_of, if_none_match_matches};
@@ -65,6 +68,61 @@ pub(crate) fn is_private_tile_path(rel: &str) -> bool {
 
 fn case_root_name() -> &'static str {
     radar_replay::quota::REPLAYS_DIR
+}
+
+/// The object store could not be read.
+#[derive(Debug)]
+struct Unavailable;
+
+/// Where published revisions live.
+#[derive(Clone)]
+enum Source {
+    Disk(PathBuf),
+    S3(&'static S3Store),
+}
+
+impl Source {
+    fn of(state: &AppState) -> Self {
+        match remote::store() {
+            Some(store) => Self::S3(store),
+            None => Self::Disk(state.config.tile_dir.clone()),
+        }
+    }
+
+    /// One capped file of a revision; ids and `rel` are validated by the caller.
+    /// `Err` means the object store failed, so callers answer 503 rather than "not published".
+    fn read(
+        &self,
+        id: &str,
+        revision: &str,
+        rel: &str,
+        cap: u64,
+    ) -> Result<Option<Vec<u8>>, Unavailable> {
+        match self {
+            Self::Disk(root) => Ok(read_capped(
+                &radar_replay::quota::replay_root(root)
+                    .join(id)
+                    .join(revision)
+                    .join(rel),
+                cap,
+            )),
+            // The marker stands in for `revision.json`, so an unmarked revision is never served.
+            Self::S3(store) => {
+                let key = if rel == "revision.json" {
+                    remote::marker_key(id, revision)
+                } else {
+                    remote::object_key(id, revision, rel)
+                };
+                match store.get_capped_blocking(&key, cap) {
+                    Ok(found) => Ok(found),
+                    Err(err) => {
+                        tracing::warn!(id, revision, rel, err = %format!("{err:#}"), "replay_s3_read_failed");
+                        Err(Unavailable)
+                    }
+                }
+            }
+        }
+    }
 }
 
 fn read_capped(path: &Path, cap: u64) -> Option<Vec<u8>> {
@@ -155,31 +213,65 @@ fn warnings_ok(warnings: &Value, case: &CaseDefinition) -> bool {
         && warnings.get("features").is_some_and(Value::is_array)
 }
 
-/// Validate and read one revision under `tile_root`; `None` for anything not publicly ready.
-fn load(tile_root: &Path, id: &str, revision: &str) -> Option<Ready> {
-    let case = case::find(id).ok()?;
+/// Validate and read one revision; `None` for anything not publicly ready.
+fn load(source: &Source, id: &str, revision: &str) -> Result<Option<Ready>, Unavailable> {
+    let Ok(case) = case::find(id) else {
+        return Ok(None);
+    };
     if !valid_revision(revision) {
-        return None;
+        return Ok(None);
     }
-    let dir: PathBuf = radar_replay::quota::replay_root(tile_root)
-        .join(case.id)
-        .join(revision);
-    if !fs::symlink_metadata(&dir).ok()?.is_dir() {
-        return None;
+    load_case(source, case, revision)
+}
+
+/// Validate and read one revision of a known case.
+fn load_case(
+    source: &Source,
+    case: &'static CaseDefinition,
+    revision: &str,
+) -> Result<Option<Ready>, Unavailable> {
+    // `?` is for store failures; a missing or invalid part is a plain `Ok(None)`.
+    macro_rules! some {
+        ($e:expr) => {
+            match $e {
+                Some(v) => v,
+                None => return Ok(None),
+            }
+        };
     }
-    let meta_path = dir.join("revision.json");
-    let stamp = fs::metadata(&meta_path).ok()?.modified().ok()?;
-    let metadata = parse(&read_capped(&meta_path, MAX_REVISION_BYTES)?)?;
+    // S3 revisions are ordered by their marker time in `newest_ready`.
+    let stamp = match source {
+        Source::Disk(root) => {
+            let dir = radar_replay::quota::replay_root(root)
+                .join(case.id)
+                .join(revision);
+            if !some!(fs::symlink_metadata(&dir).ok()).is_dir() {
+                return Ok(None);
+            }
+            some!(
+                fs::metadata(dir.join("revision.json"))
+                    .ok()
+                    .and_then(|m| m.modified().ok())
+            )
+        }
+        Source::S3(_) => SystemTime::UNIX_EPOCH,
+    };
+    let metadata = some!(parse(&some!(source.read(
+        case.id,
+        revision,
+        "revision.json",
+        MAX_REVISION_BYTES
+    )?)));
     if !revision_ok(&metadata, case, revision) {
-        return None;
+        return Ok(None);
     }
-    let manifest = read_capped(&dir.join("manifest.json"), MAX_MANIFEST_BYTES)?;
-    let layers = manifest_layers(&parse(&manifest)?, case, revision)?;
-    let warnings = read_capped(&dir.join("warnings.geojson"), MAX_WARNINGS_BYTES)?;
-    if !warnings_ok(&parse(&warnings)?, case) {
-        return None;
+    let manifest = some!(source.read(case.id, revision, "manifest.json", MAX_MANIFEST_BYTES)?);
+    let layers = some!(manifest_layers(&some!(parse(&manifest)), case, revision));
+    let warnings = some!(source.read(case.id, revision, "warnings.geojson", MAX_WARNINGS_BYTES)?);
+    if !warnings_ok(&some!(parse(&warnings)), case) {
+        return Ok(None);
     }
-    Some(Ready {
+    Ok(Some(Ready {
         case,
         revision: revision.to_string(),
         metadata,
@@ -187,7 +279,7 @@ fn load(tile_root: &Path, id: &str, revision: &str) -> Option<Ready> {
         warnings,
         layers,
         stamp,
-    })
+    }))
 }
 
 fn catalogue_entry(ready: &Ready) -> Value {
@@ -209,29 +301,57 @@ fn catalogue_entry(ready: &Ready) -> Value {
     })
 }
 
-fn newest_ready(tile_root: &Path, case: &CaseDefinition) -> Option<Ready> {
-    let dir = radar_replay::quota::replay_root(tile_root).join(case.id);
-    let mut names: Vec<String> = fs::read_dir(dir)
-        .ok()?
-        .filter_map(|e| e.ok()?.file_name().into_string().ok())
-        .filter(|n| valid_revision(n))
-        .collect();
+fn newest_ready(
+    source: &Source,
+    case: &'static CaseDefinition,
+) -> Result<Option<Ready>, Unavailable> {
+    let mut names: Vec<(String, Option<SystemTime>)> = match source {
+        Source::Disk(root) => {
+            match fs::read_dir(radar_replay::quota::replay_root(root).join(case.id)) {
+                Ok(dir) => dir
+                    .filter_map(|e| Some((e.ok()?.file_name().into_string().ok()?, None)))
+                    .collect(),
+                Err(_) => return Ok(None),
+            }
+        }
+        Source::S3(store) => match remote::published(store, case.id) {
+            Ok(found) => found.into_iter().map(|(n, t)| (n, Some(t))).collect(),
+            Err(err) => {
+                tracing::warn!(case = case.id, err = %format!("{err:#}"), "replay_s3_list_failed");
+                return Err(Unavailable);
+            }
+        },
+    };
+    names.retain(|(n, _)| valid_revision(n));
     names.sort();
     names.truncate(MAX_REVISIONS_PER_CASE);
-    names
-        .iter()
-        .filter_map(|n| load(tile_root, case.id, n))
-        .max_by(|a, b| (a.stamp, &a.revision).cmp(&(b.stamp, &b.revision)))
+    let mut best: Option<Ready> = None;
+    for (name, marker_time) in &names {
+        let Some(mut ready) = load_case(source, case, name)? else {
+            continue;
+        };
+        if let Some(t) = marker_time {
+            ready.stamp = *t;
+        }
+        if best
+            .as_ref()
+            .is_none_or(|b| (ready.stamp, &ready.revision) > (b.stamp, &b.revision))
+        {
+            best = Some(ready);
+        }
+    }
+    Ok(best)
 }
 
-fn build_catalogue(tile_root: &Path) -> Value {
-    let mut entries: Vec<Value> = case::CASES
-        .iter()
-        .filter_map(|c| newest_ready(tile_root, c))
-        .map(|r| catalogue_entry(&r))
-        .collect();
+fn build_catalogue(source: &Source) -> Result<Value, Unavailable> {
+    let mut entries = Vec::new();
+    for case in &case::CASES {
+        if let Some(ready) = newest_ready(source, case)? {
+            entries.push(catalogue_entry(&ready));
+        }
+    }
     entries.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
-    json!({ "schema_version": CATALOGUE_SCHEMA_VERSION, "cases": entries })
+    Ok(json!({ "schema_version": CATALOGUE_SCHEMA_VERSION, "cases": entries }))
 }
 
 fn not_found() -> Response {
@@ -262,15 +382,15 @@ fn conditional(headers: &HeaderMap, body: Bytes, content_type: &'static str, cc:
 
 /// `GET /api/replays`.
 pub async fn get_catalogue(State(state): State<AppState>, headers: HeaderMap) -> Response {
-    let root = state.config.tile_dir.clone();
-    match tokio::task::spawn_blocking(move || build_catalogue(&root)).await {
-        Ok(value) => conditional(
+    let source = Source::of(&state);
+    match tokio::task::spawn_blocking(move || build_catalogue(&source)).await {
+        Ok(Ok(value)) => conditional(
             &headers,
             respond::encode(&value),
             "application/json",
             CATALOGUE_CC,
         ),
-        Err(_) => unavailable(),
+        _ => unavailable(),
     }
 }
 
@@ -279,10 +399,11 @@ pub async fn get_catalogue(State(state): State<AppState>, headers: HeaderMap) ->
     reason = "the Err is the ready-made HTTP response; boxing it would add a deref at about 50 call sites for no gain on this cold path"
 )]
 async fn ready(state: &AppState, id: String, revision: String) -> Result<Option<Ready>, Response> {
-    let root = state.config.tile_dir.clone();
-    tokio::task::spawn_blocking(move || load(&root, &id, &revision))
-        .await
-        .map_err(|_| unavailable())
+    let source = Source::of(state);
+    match tokio::task::spawn_blocking(move || load(&source, &id, &revision)).await {
+        Ok(Ok(found)) => Ok(found),
+        _ => Err(unavailable()),
+    }
 }
 
 /// `GET /api/replays/{id}/{revision}/manifest.json`.
@@ -377,17 +498,28 @@ pub async fn get_tile(
     if !is_ready {
         return StatusCode::NOT_FOUND.into_response();
     }
-    let path = radar_replay::quota::replay_root(&state.config.tile_dir)
-        .join(&id)
-        .join(&revision)
-        .join("tiles")
-        .join(&layer)
-        .join(&palette)
-        .join(&frame)
-        .join(&z)
-        .join(&x)
-        .join(format!("{y}.png"));
-    let read = tokio::task::spawn_blocking(move || read_capped(&path, MAX_TILE_BYTES)).await;
+    let rel = format!("tiles/{layer}/{palette}/{frame}/{z}/{x}/{y}.png");
+    let read = match Source::of(&state) {
+        Source::S3(store) => match store
+            .get_capped(&remote::object_key(&id, &revision, &rel), MAX_TILE_BYTES)
+            .await
+        {
+            Ok(found) => Ok(found),
+            Err(err) => {
+                tracing::warn!(key = rel, err = %format!("{err:#}"), "replay_s3_tile_failed");
+                return StatusCode::SERVICE_UNAVAILABLE.into_response();
+            }
+        },
+        source => {
+            tokio::task::spawn_blocking(move || {
+                source
+                    .read(&id, &revision, &rel, MAX_TILE_BYTES)
+                    .ok()
+                    .flatten()
+            })
+            .await
+        }
+    };
     match read {
         Ok(Some(bytes)) => (
             StatusCode::OK,
