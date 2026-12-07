@@ -187,7 +187,7 @@ EXPO_PUBLIC_BASEMAP_DARK_STYLE_URL=https://maps.vanillax.me/styles/dark.json
 | `WORKFLOW_AUTH_SIGNING_KEY` | unset | HMAC key for scoped workflow-route bearer tokens (`WORKFLOW_API_SIGNING_KEY` also accepted). |
 | `TEMPORAL_ALERTS_TASK_QUEUE` | `radar-ng-alerts` | Queue the api starts `WatchStormWorkflow` on; compose sets `radar-ng` for the legacy worker. |
 | `GEOCODER_URL` / `PHOTON_URL` | unset | Geocoder behind `/api/geocode` and `/api/reverse-geocode`; neither set means 503. |
-| `LLM_BASE_URL` / `LLM_MODEL` / `LLM_API_KEY` | unset | Optional OpenAI-compatible endpoint for `/api/briefing`; unset hides the briefing. |
+| `LLM_BASE_URL` / `LLM_MODEL` / `LLM_API_KEY` | unset; model `qwen4-35b-a3b`; key optional | Optional OpenAI-compatible endpoint for `/api/briefing`; unset hides the briefing. |
 | `GIBS_WMTS_BASE` | `https://gibs.earthdata.nasa.gov/wmts/epsg3857/nrt` | NASA GIBS WMTS root for the GOES satellite layer (`/tiles/satellite/*` and the manifest `satellite` layer). Empty turns the layer off. |
 | `OPEN_METEO_MARINE_BASE` | `https://marine-api.open-meteo.com/v1/marine` | Open-Meteo Marine API base for `/api/marine/{lat}/{lon}` (waves, swell, period, sea surface temperature). |
 | `NOAA_COOPS_MDAPI_BASE` | `https://api.tidesandcurrents.noaa.gov/mdapi/prod/webapi` | NOAA CO-OPS station metadata root for `/api/tides/stations` and nearest-station lookup. |
