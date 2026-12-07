@@ -12,8 +12,8 @@ Releases are forward-only. A bad release is fixed by a new release: merge the fi
 | GHCR image | `deploy/Dockerfile` target | Runs in (talos-argocd-proxmox `my-apps/personal-projects/radar-ng/`) |
 |---|---|---|
 | `radar-ng-temporal-worker` | `worker` | the five WorkerDeployments `radar-ng-worker-{mrms,nowcast,hrrr,aux,alerts}` (`temporal-workers/worker-pools.yaml`) |
-| `radar-ng-tile-server` | `api` | `deployment-tile-server.yaml` |
-| `radar-ng-open-meteo-worker` | `open-meteo` | `deployment-open-meteo.yaml` (serve container and `sync-worker` sidecar) |
+| `radar-ng-tile-server` | `api` | `tile-server/deployment.yaml` |
+| `radar-ng-open-meteo-worker` | `open-meteo` | `open-meteo/deployment.yaml` (serve container and `sync-worker` sidecar) |
 
 All three run the same `radar` binary. Ports: 8080 (api), 9464 (worker metrics). Users: 1000, and 999
 for open-meteo. Worker probes read `/tmp/worker-alive` and `/tmp/temporal-healthy`; the image carries
@@ -60,7 +60,7 @@ explains each check.
   pinned to a retired build either finish during the controller's `scaledownDelay` (10 min) or may be
   terminated; the next Schedule fire starts fresh on the current build.
 - With `OverlapPolicy.SKIP`, one orphaned pinned run blocks every later fire of its Schedule. The
-  GitOps repo's `my-apps/personal-projects/radar-ng/RUNBOOK.md` covers finding and clearing orphaned
+  GitOps repo's `my-apps/personal-projects/radar-ng/docs/RUNBOOK.md` covers finding and clearing orphaned
   pinned executions and controller-ownership errors.
 - Long-lived `WatchStormWorkflow` runs are off in production (`DISABLE_WORKFLOW_ROUTES=1`).
 - Exactly one pool seeds Schedules (`aux`, `SEED_SCHEDULES=1`). The seeder writes canonical JSON with
