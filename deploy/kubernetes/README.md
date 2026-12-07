@@ -157,11 +157,9 @@ Every variable is described in [docs/self-host/configuration.md](../../docs/self
 Changing a value restarts the pods that read it.
 
 **AI briefing card (optional).** The api shows it only when `LLM_BASE_URL` is set. Add
-`LLM_BASE_URL` (and `LLM_MODEL`) to the tile-server's env, and put the key in a Secret:
-
-```bash
-kubectl -n radar-ng create secret generic radar-ng-llm --from-literal=LLM_API_KEY=sk-...
-```
+`LLM_BASE_URL` (for example `http://vllm-service.vllm.svc.cluster.local:8080/v1`) and `LLM_MODEL`
+(default `qwen4-35b-a3b`) to the tile-server's env. A keyless vLLM endpoint needs no Secret; set
+`LLM_API_KEY` only if your endpoint requires one.
 
 **City search** (`/api/geocode`) returns 503 until you set `GEOCODER_URL` or `PHOTON_URL` on the
 tile-server.

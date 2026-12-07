@@ -67,14 +67,7 @@ spec:
             # Push/watch routes need a per-user token issuer; keep them off unless you set one up.
             - name: DISABLE_WORKFLOW_ROUTES
               value: "1"
-            # Optional AI briefing card. Without LLM_BASE_URL the card is hidden. To turn it on, add
-            # LLM_BASE_URL (and LLM_MODEL) here and create the Secret described in ../README.md.
-            - name: LLM_API_KEY
-              valueFrom:
-                secretKeyRef:
-                  name: radar-ng-llm
-                  key: LLM_API_KEY
-                  optional: true
+            # Optional AI briefing card, hidden unless LLM_BASE_URL is set (see ../README.md); no key needed.
             # City search (/api/geocode) answers 503 until you set GEOCODER_URL or PHOTON_URL.
           # /api/livez, never /api/health: health returns 503 when NOAA data is stale, which would
           # restart (liveness) or drain (readiness) every replica at once.
