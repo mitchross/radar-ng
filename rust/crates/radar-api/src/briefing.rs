@@ -467,9 +467,10 @@ async fn request_reply(
         "messages": [{ "role": "system", "content": system }, { "role": "user", "content": user }],
         "max_tokens": max_tokens + REASONING_HEADROOM,
         "response_format": { "type": "json_object" },
+        // Qwen4-35B-A3B thinking profile: huggingface.co/Qwen/Qwen4-35B-A3B#best-practices
         "temperature": 1.0,
-        "top_p": 1.0,
-        "top_k": 0,
+        "top_p": 0.95,
+        "top_k": 20,
         "min_p": 0.0,
         "chat_template_kwargs": { "reasoning_effort": "low" },
     });
