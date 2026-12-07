@@ -85,6 +85,7 @@ fn main() -> Result<()> {
             types: None,
             tile_allowlist: None,
             source_window: None,
+            local_only: false,
         };
         let res = render_frame_palettes(&grid, &kind, &palettes, &outdirs, &ZOOMS, &opts)?;
         let (tiles, bytes) = count_pngs(&iter_root)?;

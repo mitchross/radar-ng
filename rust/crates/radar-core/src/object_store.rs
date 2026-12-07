@@ -425,6 +425,38 @@ impl S3Store {
         Ok(Some(resp.bytes().await?.to_vec()))
     }
 
+    /// Like [`Self::get`], but `Ok(None)` also when the object is over `cap` bytes; never buffers more.
+    pub async fn get_capped(&self, key: &str, cap: u64) -> Result<Option<Vec<u8>>> {
+        let uri = self.object_canonical_uri(key);
+        let (url, headers) = self.signed_headers("GET", &uri, &[], &[], &[])?;
+        let mut resp = self
+            .http
+            .get(&url)
+            .headers(headers)
+            .send()
+            .await
+            .with_context(|| format!("S3 GET {key}"))?;
+        let status = resp.status();
+        if status == StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        if !status.is_success() {
+            let text = resp.text().await.unwrap_or_default();
+            bail!("S3 GET {key} failed with HTTP {status}: {text}");
+        }
+        if resp.content_length().is_some_and(|n| n > cap) {
+            return Ok(None);
+        }
+        let mut out = Vec::new();
+        while let Some(chunk) = resp.chunk().await? {
+            if (out.len() + chunk.len()) as u64 > cap {
+                return Ok(None);
+            }
+            out.extend_from_slice(&chunk);
+        }
+        Ok(Some(out))
+    }
+
     /// Download a byte range `[offset, offset + len)` of `key`, returning `Ok(None)` on 404.
     pub async fn get_range(&self, key: &str, offset: u64, len: usize) -> Result<Option<Vec<u8>>> {
         if len == 0 {
@@ -570,6 +602,15 @@ impl S3Store {
     }
 
     /// Blocking wrapper around [`Self::get_range`].
+    pub fn get_capped_blocking(&self, key: &str, cap: u64) -> Result<Option<Vec<u8>>> {
+        let rt = self.blocking_rt()?;
+        std::thread::scope(|s| {
+            s.spawn(|| rt.block_on(self.get_capped(key, cap)))
+                .join()
+                .map_err(|_| anyhow::anyhow!("s3 get thread panicked"))?
+        })
+    }
+
     pub fn get_range_blocking(
         &self,
         key: &str,
