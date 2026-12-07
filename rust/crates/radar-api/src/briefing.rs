@@ -451,7 +451,7 @@ fn llm_timeout(state: &AppState) -> Duration {
     Duration::try_from_secs_f64(state.config.llm_timeout_s).unwrap_or(Duration::from_secs(20))
 }
 
-/// Inkling always reasons and the reasoning counts against `max_tokens`, so this headroom sits on top of the answer budget.
+/// Qwen4 still reasons at low effort and the reasoning counts against `max_tokens`, so this headroom sits on top of the answer budget.
 const REASONING_HEADROOM: u32 = 1024;
 
 /// One POST and reply parse. `None` on any failure. The caller records the breaker outcome.
