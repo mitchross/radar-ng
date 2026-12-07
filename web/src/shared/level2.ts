@@ -414,7 +414,7 @@ const utcClock = (ms: number): string => `${new Date(ms).toISOString().slice(0, 
 export function closeUpHeader(frame: { level2?: Level2Frame; gap?: boolean }, timeZone?: string): { title: string; dateLabel: string; note: string | null } {
   const l2 = frame.level2;
   if (!l2) return { title: "Radar", dateLabel: "", note: null };
-  return { title: "Radar · Level II close-up", dateLabel: `Scan ${scanFull(l2.scanEndMs, timeZone)}`, note: frame.gap ? "No MRMS underlay within 10 min" : null };
+  return { title: "Radar · single-radar close-up (Level II)", dateLabel: `Scan ${scanFull(l2.scanEndMs, timeZone)}`, note: frame.gap ? "No national radar image within 10 min (MRMS)" : null };
 }
 
 /** Five clock labels along the loop, at the real scan times. */
@@ -479,7 +479,7 @@ const REASONS: Record<string, string> = {
 
 /** "MRMS · Level II unavailable" with the short reason; the base layer stays on screen. */
 export function fallbackCopy(reason: string | null): { title: string; reason: string } {
-  return { title: "MRMS · Level II unavailable", reason: (reason && REASONS[reason]) || "close-up not available here" };
+  return { title: "Close-up unavailable · showing national radar", reason: (reason && REASONS[reason]) || "close-up not available here" };
 }
 
 // ---------- the view lifecycle ----------

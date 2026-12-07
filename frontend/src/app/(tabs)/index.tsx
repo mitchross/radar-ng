@@ -14,7 +14,14 @@ import { useMarine, useTides } from "../../hooks/useMarine";
 import { useAltitude } from "../../hooks/useWindyExtras";
 import { formatAltitudeFt } from "../../../../web/src/shared/windyExtras";
 import {
+  COMPARE_LOADING,
+  COMPARE_UNAVAILABLE,
   FORECAST_MODELS,
+  FORECAST_SOURCE_TITLE,
+  MODEL_GUIDE,
+  MODEL_GUIDE_LINK,
+  compareHeader,
+  forecastAgreement,
   forecastModelCaption,
   forecastModelSpec,
 } from "../../../../web/src/shared/forecastModels";
@@ -84,6 +91,7 @@ export default function HomeScreen() {
   const forecastModel = useWeatherStore((s) => s.forecastModel);
   const setForecastModel = useWeatherStore((s) => s.setForecastModel);
   const [compareModelsOpen, setCompareModelsOpen] = useState(false);
+  const [modelGuideOpen, setModelGuideOpen] = useState(false);
 
   const {
     data: forecast,
@@ -227,6 +235,7 @@ export default function HomeScreen() {
   const activeModelSpec = forecastModelSpec(forecastModel);
   const comparisonModels = (forecastComparison?.models ?? []).filter((m) => m.available && m.forecast);
   const comparisonDays = comparisonModels[0]?.forecast?.daily.time.slice(0, 7) ?? [];
+  const agreement = forecastAgreement(comparisonModels);
   const week = weekRange(daily);
 
   const precipHours = hourlyPrecipitation(forecast, now.getTime(), 24);
@@ -508,7 +517,17 @@ export default function HomeScreen() {
 
           {/* Forecast model switcher & comparison */}
           <View style={[styles.sectionWrap, styles.modelHeaderRow]}>
-            <SectionLabel>FORECAST MODEL</SectionLabel>
+            <SectionLabel>{FORECAST_SOURCE_TITLE}</SectionLabel>
+            <View style={styles.modelActions}>
+            <Pressable
+              onPress={() => setModelGuideOpen((open) => !open)}
+              style={styles.guideLink}
+              accessibilityRole="button"
+              accessibilityState={{ expanded: modelGuideOpen }}
+              accessibilityLabel="Which forecast should I pick?"
+            >
+              <Text style={styles.guideLinkText}>{MODEL_GUIDE_LINK}</Text>
+            </Pressable>
             <Pressable
               onPress={() => setCompareModelsOpen((open) => !open)}
               style={[styles.compareToggle, compareModelsOpen ? styles.compareToggleActive : null]}
@@ -519,8 +538,16 @@ export default function HomeScreen() {
                 {compareModelsOpen ? "Hide compare" : "Compare"}
               </Text>
             </Pressable>
+            </View>
           </View>
           <View style={styles.card}>
+            {modelGuideOpen ? (
+              <View style={styles.guideBox}>
+                {MODEL_GUIDE.map((line) => (
+                  <Text key={line} style={styles.guideLine}>{`\u2022 ${line}`}</Text>
+                ))}
+              </View>
+            ) : null}
             <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.modelPillRow}>
               {FORECAST_MODELS.map((m) => {
                 const selected = m.id === forecastModel;
@@ -531,6 +558,7 @@ export default function HomeScreen() {
                     style={[styles.modelPill, selected ? styles.modelPillActive : null]}
                     accessibilityRole="radio"
                     accessibilityState={{ selected }}
+                    accessibilityHint={`${m.technical} model`}
                   >
                     <Text style={[styles.modelPillText, selected ? styles.modelPillTextActive : null]}>
                       {m.label}
@@ -539,24 +567,32 @@ export default function HomeScreen() {
                 );
               })}
             </ScrollView>
+            <Text style={styles.modelBest}>{activeModelSpec.bestFor}</Text>
             <Text style={styles.modelCaption}>{forecastModelCaption(activeModelSpec)}</Text>
             {compareModelsOpen ? (
               <View style={styles.compareBox}>
                 {isComparisonLoading ? (
-                  <Text style={styles.compareEmpty}>Loading model comparison…</Text>
+                  <Text style={styles.compareEmpty}>{COMPARE_LOADING}</Text>
                 ) : isComparisonError || comparisonModels.length === 0 ? (
-                  <Text style={styles.compareEmpty}>Model comparison unavailable right now.</Text>
+                  <Text style={styles.compareEmpty}>{COMPARE_UNAVAILABLE}</Text>
                 ) : (
+                  <>
+                  {agreement ? (
+                    <Text style={[styles.compareAgree, agreement.agree ? null : styles.compareDisagree]}>{agreement.text}</Text>
+                  ) : null}
                   <ScrollView horizontal showsHorizontalScrollIndicator={false}>
                     <View>
                       <View style={[styles.compareRow, styles.compareHeaderRow]}>
                         <Text style={[styles.compareDayCell, styles.compareHeaderText]}>Day</Text>
-                        {comparisonModels.map((m) => (
-                          <View key={m.id} style={styles.compareCell}>
-                            <Text style={styles.compareHeaderText}>{m.label}</Text>
-                            <Text style={styles.compareSubText}>{m.resolution_km} km</Text>
-                          </View>
-                        ))}
+                        {comparisonModels.map((m) => {
+                          const header = compareHeader(m.id, m.label, m.resolution_km);
+                          return (
+                            <View key={m.id} style={styles.compareCell}>
+                              <Text style={styles.compareHeaderText}>{header.name}</Text>
+                              <Text style={styles.compareSubText}>{header.detail}</Text>
+                            </View>
+                          );
+                        })}
                       </View>
                       {comparisonDays.map((dateStr, idx) => {
                         const label =
@@ -597,6 +633,7 @@ export default function HomeScreen() {
                       })}
                     </View>
                   </ScrollView>
+                  </>
                 )}
               </View>
             ) : null}
@@ -1235,8 +1272,50 @@ function createStyles(theme: WeatherClearTheme) {
   modelPillTextActive: {
     color: "#ffffff",
   },
-  modelCaption: {
+  modelActions: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+  },
+  guideLink: {
+    paddingHorizontal: 4,
+    paddingVertical: 4,
+  },
+  guideLinkText: {
+    color: cumulus.accent,
+    fontSize: 11,
+    fontWeight: "600",
+    fontFamily: cumulusFonts.ui,
+    textDecorationLine: "underline",
+  },
+  guideBox: {
+    marginBottom: 10,
+    gap: 4,
+  },
+  guideLine: {
+    color: cumulus.ink,
+    fontSize: 12,
+    lineHeight: 17,
+    fontFamily: cumulusFonts.ui,
+  },
+  modelBest: {
     marginTop: 8,
+    color: cumulus.ink,
+    fontSize: 13,
+    fontFamily: cumulusFonts.ui,
+  },
+  compareAgree: {
+    marginBottom: 8,
+    color: cumulus.ink,
+    fontSize: 12,
+    fontWeight: "600",
+    fontFamily: cumulusFonts.ui,
+  },
+  compareDisagree: {
+    color: cumulus.accent,
+  },
+  modelCaption: {
+    marginTop: 4,
     color: cumulus.inkMuted,
     fontSize: 12,
     fontFamily: cumulusFonts.ui,

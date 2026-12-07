@@ -18,8 +18,8 @@ export const SPC_TYPES = [
   { type: "md", tag: "MD", name: "Mesoscale discussion", color: "#e6a5ff" },
 ] as const;
 export const SPC_OVERLAYS = [
-  { id: "watches", name: "SPC watches", hint: "Tornado and severe thunderstorm watch outlines", refreshMs: 60_000 },
-  { id: "discussions", name: "Mesoscale discussions", hint: "SPC short-term weather discussions", refreshMs: 60_000 },
+  { id: "watches", name: "Storm watches", hint: "Tornado and severe thunderstorm watch areas (SPC)", refreshMs: 60_000 },
+  { id: "discussions", name: "Forecaster storm notes", hint: "Short notes on storms brewing now (SPC mesoscale discussions)", refreshMs: 60_000 },
 ] as const;
 export const spcStyle = (type: string) => SPC_TYPES.find((s) => s.type === type) ?? SPC_TYPES[2];
 export const spcColorExpression = () => ["match", ["get", "type"], ...SPC_TYPES.flatMap((s) => [s.type, s.color]), "#e6a5ff"];

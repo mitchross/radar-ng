@@ -18,7 +18,7 @@ export function PointOutlooks({ lat, lon }: { lat: number; lon: number }) {
     refetchInterval: 60_000,
   })) });
   const lines = outlookDays(queries.map((q) => q.data), [lon, lat], now);
-  return <View accessibilityLabel="SPC outlook at inspected point" style={{ marginTop: 8, gap: 3 }}>
+  return <View accessibilityLabel="Storm risk outlook at inspected point" style={{ marginTop: 8, gap: 3 }}>
     {lines.map((line, i) => <Text key={i} style={{ color: "#4c5770", fontSize: 12 }}>
       {queries[i].isPending ? `Day ${i + 1}: Loading outlook…` : line}
     </Text>)}

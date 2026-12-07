@@ -8,6 +8,7 @@ import {
   incomingStorm,
   isTracked,
   stormConeFeatures,
+  stormStrength,
   TRACK_MINUTES,
   type IncomingStorm,
   type StormCell,
@@ -15,7 +16,7 @@ import {
 
 // Track rule, cone, incoming-storm search and the approach notice live in one
 // module shared with the web radar. Only the app's parsing and wording stay here.
-export { advance, distanceKm, incomingStorm, isTracked, TRACK_MINUTES };
+export { advance, distanceKm, incomingStorm, isTracked, stormStrength, TRACK_MINUTES };
 export type { IncomingStorm };
 
 const KMH_TO_MPH = 0.621371;

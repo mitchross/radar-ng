@@ -17,5 +17,5 @@ export async function pointOutlookHtml(lon: number, lat: number): Promise<string
       return data;
     } catch { return null; }
   }));
-  return `<div class="outlook-readout"><b>SPC outlook</b>${outlookDays(collections, [lon, lat], Date.now()).map((line) => `<div>${escapeHtml(line)}</div>`).join("")}</div>`;
+  return `<div class="outlook-readout"><b>Storm risk outlook (SPC)</b>${outlookDays(collections, [lon, lat], Date.now()).map((line) => `<div>${escapeHtml(line)}</div>`).join("")}</div>`;
 }

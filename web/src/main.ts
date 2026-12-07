@@ -48,13 +48,22 @@ import {
 } from "./weather";
 import {
   DEFAULT_FORECAST_MODEL,
+  COMPARE_LOADING,
+  COMPARE_TITLE,
+  COMPARE_UNAVAILABLE,
   FORECAST_MODELS,
+  FORECAST_SOURCE_TITLE,
   MAX_DAILY_FORECAST_DAYS,
+  MODEL_GUIDE,
+  MODEL_GUIDE_LINK,
+  compareHeader,
+  forecastAgreement,
   forecastModelCaption,
   forecastModelSpec,
   parseForecastModel,
   type ForecastModelId,
 } from "./shared/forecastModels";
+import { FRAME_SOURCE_SUFFIX, FRAME_SOURCE_TITLE } from "./shared/frameWords";
 import {
   compassDirection,
   formatTideTime,
@@ -80,7 +89,7 @@ import { ByteCappedCache, parseSnowSpot, snowCardShows, snowLikely, snowSpotPath
 import { whiteChristmasCardHtml } from "./whiteChristmasCard";
 import type { FeatureCollection } from "geojson";
 import { inWhiteChristmasSeason, parseNearestStation, WHITE_CHRISTMAS_STATIONS_PATH, whiteChristmasPath, type WhiteChristmasStation } from "./shared/whiteChristmas";
-import { satelliteFrames } from "./shared/satellite";
+import { ARCHIVE_HINT, SATELLITE_HINT, satelliteFrames } from "./shared/satellite";
 import { PackedRadarLayer, type PackedFrameRef } from "./packed/layer";
 import { interpolateNowcast, nextHourHeadline, nowcastVerdict } from "./nowcast";
 import { CONDITION_HEADLINES, conditionGradient, getCumulusCondition } from "./shared/conditions";
@@ -96,7 +105,7 @@ import { BrowserRainAlerts } from "./rainAlerts";
 import { BrowserStormNotice } from "./stormNotice";
 import { BrowserAlertNotifications } from "./alertNotifications";
 import { ALERT_PREFERENCES, parseAlertPreference, parseAlertBounds, type AlertBounds } from "./shared/alertLevels";
-import { approachCopy } from "./shared/stormCone";
+import { approachCopy, STORM_NOTICE_HINT } from "./shared/stormCone";
 import { startPeriodic } from "./refresh";
 import { observedFrameTime, radarNoticeCopy, radarStatus } from "./radarStatus";
 import { Level2Layer } from "./level2";
@@ -214,6 +223,7 @@ const state = {
   showWeatherExtras: stored<boolean>("rng.showWeatherExtras", false),
   forecastModel: parseForecastModel(stored<string>("rng.forecastModel", DEFAULT_FORECAST_MODEL)),
   compareModelsOpen: false,
+  modelGuideOpen: false,
   forecastComparison: null as ForecastComparison | null,
   globe3d: stored<boolean>("rng.globe3d", false),
   isobars: stored<boolean>("rng.isobars", false),
@@ -651,27 +661,15 @@ async function syncWind() {
     wind.setEnabled(false);
     state.wind = false;
     renderSheet();
-    toast("Wind particles need HRRR wind — it isn't being ingested yet");
+    toast("Wind flow needs the wind forecast, and the server isn't loading it yet");
   }
 }
 
 // ---------- rendering: timeline, legend, chips, sheet ----------
 
 const TIME_FMT = new Intl.DateTimeFormat(undefined, { weekday: "long", hour: "numeric", minute: "2-digit" });
-const SOURCE_SUFFIX: Record<string, string> = {
-  nowcast: " · nowcast",
-  "radar-hrrr": " · HRRR model",
-  "radar-gfs": " · GFS model",
-  "temperature-gfs": " · GFS model",
-  "radar-composite": " · composite",
-};
-const SOURCE_TITLE: Record<string, string> = {
-  nowcast: "NOWCAST",
-  "radar-hrrr": "HRRR FORECAST",
-  "radar-gfs": "GFS FORECAST",
-  "temperature-gfs": "GFS FORECAST",
-  "radar-composite": "COMPOSITE",
-};
+const SOURCE_SUFFIX = FRAME_SOURCE_SUFFIX;
+const SOURCE_TITLE = FRAME_SOURCE_TITLE;
 
 function latestObserved(): Frame | undefined {
   for (let i = state.frames.length - 1; i >= 0; i--) {
@@ -777,7 +775,7 @@ function renderLegend() {
       `<div class="legend-title"><span>Precipitation</span><span class="legend-tag">${PALETTES[state.palette].name}</span></div>` +
       `<div class="legend-bar" style="background:${radarLegendGradient(bands, smooth)}"></div>` +
       `<div class="legend-ticks">${LEGEND_TICKS.map(([dbz, name]) => `<span style="left:${pos(dbz)}">${name}</span>`).join("")}</div>`;
-    if (closeUpOn) el.innerHTML += `<div class="legend-note">Level II close-up: one radar's reflectivity aloft, not surface rain. Same colours as MRMS.</div>`;
+    if (closeUpOn) el.innerHTML += `<div class="legend-note">Close-up from one radar (Level II): what the beam sees high above the ground, not rain at the surface. Same colours as the national radar.</div>`;
     // Observed radar is colored by precipitation type when the server says so.
     if (!replaying() && state.manifest?.layers.radar?.precip_type === true) {
       el.innerHTML +=
@@ -870,8 +868,8 @@ function renderSheet() {
   const winterChips = winterRowChips(winterAll, state.layer);
   const toggles = [
     ...OVERLAYS.map((o) => ({ id: o.id, name: o.name, hint: o.hint, on: state.overlays.has(o.id) })),
-    ...(layerAvailable("satellite") ? [{ id: "satellite", name: "Satellite clouds", hint: "GOES imagery under the radar, every 10 minutes", on: state.satellite }] : []),
-    { id: "wind", name: "Wind flow", hint: "Animated HRRR surface wind", on: state.wind },
+    ...(layerAvailable("satellite") ? [{ id: "satellite", name: "Satellite clouds", hint: SATELLITE_HINT, on: state.satellite }] : []),
+    { id: "wind", name: "Wind flow", hint: "Moving wind near the ground, from the forecast (HRRR)", on: state.wind },
     { id: "ai", name: "AI narration", hint: "Local-LLM summaries; hides itself if the model is down", on: state.ai },
   ];
   // While the snow card shows, the Winter group opens first.
@@ -905,7 +903,7 @@ function renderSheet() {
       ${state.archiveActive && state.archiveFrames.length > 0 ? `<div class="archive-scrub">
         <div class="archive-time">${escapeHtml(state.archiveFrames[state.archiveIndex]?.timestamp ?? "")}</div>
         <input id="archive-slider" type="range" min="0" max="${state.archiveFrames.length - 1}" value="${state.archiveIndex}" step="1" aria-label="Archive frame" />
-      </div>` : `<p class="hint">Browse up to 365 days of US NEXRAD radar or GOES GeoColor satellite history.</p>`}
+      </div>` : `<p class="hint">${ARCHIVE_HINT}</p>`}
     </div>
     <div class="sheet-section"><div class="section-label">OVERLAYS</div>
       ${toggles.map((t) => `<label class="toggle"><span><b>${t.name}</b><small>${t.hint}</small></span><input type="checkbox" data-overlay="${t.id}" ${t.on ? "checked" : ""} /><i></i></label>`).join("")}
@@ -924,7 +922,7 @@ function renderSheet() {
       <p class="hint" role="status">${escapeHtml(rainAlerts.supported ? rainAlerts.message : IOS_BROWSER ? "On iPhone, add this page to your Home Screen (Share → Add to Home Screen) to get rain alerts." : "Notifications are unavailable in this browser. Use the app for rain alerts.")}</p>
     </div>
     <div class="sheet-section"><div class="section-label">STORM NOTICE</div>
-      <label class="toggle"><span><b>Strong storm heading my way</b><small>Radar estimate for 55+ dBZ cells within 10 km in 30 min. Not an NWS warning. On this device only</small></span><input id="storm-notice" type="checkbox" ${stormNotice.enabled ? "checked" : ""} /><i></i></label>
+      <label class="toggle"><span><b>Strong storm heading my way</b><small>${STORM_NOTICE_HINT}</small></span><input id="storm-notice" type="checkbox" ${stormNotice.enabled ? "checked" : ""} /><i></i></label>
     </div>
     ${ANALYTICS_AVAILABLE ? `<div class="sheet-section"><div class="section-label">PRIVACY</div>
       <label class="toggle"><span><b>Usage analytics</b><small>Self-hosted analytics: anonymous events and optional session replay. Off sends nothing.</small></span><input type="checkbox" id="analytics" ${analyticsEnabled() ? "checked" : ""} /><i></i></label>
@@ -1191,23 +1189,24 @@ async function renderMarineTides(lat: number, lon: number) {
 }
 
 function comparisonCardHtml(comp: ForecastComparison | null): string {
-  if (!comp) return `<div class="compare-card muted">Loading model comparison…</div>`;
+  if (!comp) return `<div class="compare-card muted">${COMPARE_LOADING}</div>`;
   const models = comp.models.filter((m) => m.available && m.forecast);
-  if (models.length === 0) return `<div class="compare-card muted">Model comparison unavailable right now.</div>`;
+  if (models.length === 0) return `<div class="compare-card muted">${COMPARE_UNAVAILABLE}</div>`;
+  const agreement = forecastAgreement(models);
   const days = models[0].forecast!.daily.time.slice(0, 7);
   const fmtDay = (d: string, i: number) =>
     i === 0 ? "Today" : new Date(`${d}T00:00:00`).toLocaleDateString([], { weekday: "short", day: "numeric" });
   return `<div class="compare-card">
     <div class="compare-head">
-      <span>MODEL COMPARISON · HIGH / LOW</span>
-      <span class="muted">ECMWF · GFS · ICON · HRRR</span>
+      <span>${COMPARE_TITLE}</span>
     </div>
+    ${agreement ? `<div class="compare-agree${agreement.agree ? "" : " disagree"}">${escapeHtml(agreement.text)}</div>` : ""}
     <div class="compare-scroll">
       <table class="compare-table">
         <thead>
           <tr>
             <th>Day</th>
-            ${models.map((m) => `<th>${escapeHtml(m.label)}<small>${m.resolution_km}km</small></th>`).join("")}
+            ${models.map((m) => { const h = compareHeader(m.id, m.label, m.resolution_km); return `<th>${escapeHtml(h.name)}<small>${escapeHtml(h.detail)}</small></th>`; }).join("")}
           </tr>
         </thead>
         <tbody>
@@ -1295,12 +1294,15 @@ async function renderForecast(refresh = false) {
     <div id="nexthour" class="section" hidden></div>
     <div class="section">
       <div class="section-label" style="display:flex;justify-content:space-between;align-items:center">
-        <span>FORECAST MODEL</span>
-        <button id="compare-models-btn" class="model-compare-btn${state.compareModelsOpen ? " active" : ""}" type="button">${state.compareModelsOpen ? "Hide compare" : "Compare"}</button>
+        <span>${FORECAST_SOURCE_TITLE}</span>
+        <span class="model-actions"><button id="model-guide-btn" class="model-guide-btn" type="button" aria-expanded="${state.modelGuideOpen}">${MODEL_GUIDE_LINK}</button>
+        <button id="compare-models-btn" class="model-compare-btn${state.compareModelsOpen ? " active" : ""}" type="button">${state.compareModelsOpen ? "Hide compare" : "Compare"}</button></span>
       </div>
-      <div class="model-bar" role="radiogroup" aria-label="Forecast model">
-        ${FORECAST_MODELS.map((m) => `<button type="button" class="model-pill${m.id === activeModel ? " active" : ""}" data-forecast-model="${m.id}" aria-pressed="${m.id === activeModel}">${escapeHtml(m.label)}</button>`).join("")}
+      <ul id="model-guide" class="model-guide"${state.modelGuideOpen ? "" : " hidden"}>${MODEL_GUIDE.map((line) => `<li>${escapeHtml(line)}</li>`).join("")}</ul>
+      <div class="model-bar" role="radiogroup" aria-label="Which forecast">
+        ${FORECAST_MODELS.map((m) => `<button type="button" class="model-pill${m.id === activeModel ? " active" : ""}" data-forecast-model="${m.id}" aria-pressed="${m.id === activeModel}" title="${escapeHtml(m.technical)}">${escapeHtml(m.label)}</button>`).join("")}
       </div>
+      <div class="model-best">${escapeHtml(activeSpec.bestFor)}</div>
       <div class="model-meta">${escapeHtml(forecastModelCaption(activeSpec))}</div>
       <div id="model-comparison"${state.compareModelsOpen ? "" : " hidden"}>${state.compareModelsOpen ? comparisonCardHtml(state.forecastComparison) : ""}</div>
     </div>
@@ -1758,6 +1760,13 @@ $("panel-body").addEventListener("click", (e) => {
     }
     return;
   }
+  if (t.closest("#model-guide-btn")) {
+    state.modelGuideOpen = !state.modelGuideOpen;
+    const guide = document.getElementById("model-guide");
+    if (guide) guide.hidden = !state.modelGuideOpen;
+    document.getElementById("model-guide-btn")?.setAttribute("aria-expanded", String(state.modelGuideOpen));
+    return;
+  }
   if (t.closest("#compare-models-btn")) {
     state.compareModelsOpen = !state.compareModelsOpen;
     const el = document.getElementById("model-comparison");
@@ -1780,7 +1789,7 @@ $("panel-body").addEventListener("click", (e) => {
           })
           .catch(() => {
             const target = document.getElementById("model-comparison");
-            if (target && state.compareModelsOpen) target.innerHTML = `<div class="compare-card muted">Couldn't load model comparison.</div>`;
+            if (target && state.compareModelsOpen) target.innerHTML = `<div class="compare-card muted">${COMPARE_UNAVAILABLE}</div>`;
           });
       }
     }
@@ -2106,7 +2115,7 @@ map.on("click", async (e) => {
     const html = describeFeature(hit, overlays.cells);
     if (html) {
       const alertId = hit.layer.id.startsWith("ov-warnings") && state.ai ? String(hit.properties?.id ?? "") : "";
-      popup.setLngLat(e.lngLat).setHTML(`${html}${alertId ? '<div class="explain muted">✦ Explaining…</div>' : ""}<div class="outlook-slot">Loading SPC outlook…</div>`).addTo(map);
+      popup.setLngLat(e.lngLat).setHTML(`${html}${alertId ? '<div class="explain muted">✦ Explaining…</div>' : ""}<div class="outlook-slot">Loading storm risk outlook…</div>`).addTo(map);
       void outlook.then((result) => {
         if (click !== clickSeq) return;
         const slot = popup.getElement()?.querySelector(".outlook-slot");
@@ -2119,7 +2128,7 @@ map.on("click", async (e) => {
   }
   const frame = currentFrame();
   if (!frame) {
-    popup.setLngLat(e.lngLat).setHTML('<div class="outlook-slot">Loading SPC outlook…</div>').addTo(map);
+    popup.setLngLat(e.lngLat).setHTML('<div class="outlook-slot">Loading storm risk outlook…</div>').addTo(map);
     const html = await outlook;
     if (click === clickSeq) popup.setHTML(html);
     return;
@@ -2148,7 +2157,7 @@ map.on("click", async (e) => {
     else if (winterLayer(state.layer)) text = formatWinterReading(state.layer, value) ?? `${value.toFixed(2)}`;
     else text = `${value.toFixed(1)}`;
   }
-  popup.setHTML(`<div class="readout"><b>${title}</b><div class="v">${text}</div><small>${lat.toFixed(3)}, ${lng.toFixed(3)}</small></div><div class="outlook-slot">Loading SPC outlook…</div>`);
+  popup.setHTML(`<div class="readout"><b>${title}</b><div class="v">${text}</div><small>${lat.toFixed(3)}, ${lng.toFixed(3)}</small></div><div class="outlook-slot">Loading storm risk outlook…</div>`);
   const outlookHtml = await outlook;
   if (click !== clickSeq) return;
   const slot = popup.getElement()?.querySelector(".outlook-slot");
