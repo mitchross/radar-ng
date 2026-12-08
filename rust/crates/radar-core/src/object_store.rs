@@ -34,6 +34,8 @@ type HmacSha256 = Hmac<Sha256>;
 pub const DEFAULT_REGION: &str = "us-east-1";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+/// Waits before each PUT retry; a transient RustFS 503 or stall otherwise fails a whole nowcast run.
+const PUT_RETRY_BACKOFF: [Duration; 2] = [Duration::from_millis(250), Duration::from_secs(1)];
 
 /// Configuration parsed from `RADAR_S3_*` / `RADAR_GRIDS_READ_S3` environment variables.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -382,11 +384,29 @@ impl S3Store {
         Ok((url, headers))
     }
 
-    /// Upload `body` to `key`.
+    /// Upload `body` to `key`, retrying transport errors, 429 and 5xx (PUT is idempotent).
     pub async fn put(&self, key: &str, body: &[u8], content_type: &str) -> Result<()> {
+        let mut attempt = 0;
+        loop {
+            let err = match self.put_once(key, body, content_type).await {
+                Ok(()) => return Ok(()),
+                Err(PutError::Fatal(err)) => return Err(err),
+                Err(PutError::Retryable(err)) => err,
+            };
+            let Some(wait) = PUT_RETRY_BACKOFF.get(attempt) else {
+                return Err(err);
+            };
+            tracing::warn!(key, attempt = attempt + 1, error = %format!("{err:#}"), "s3_put_retry");
+            tokio::time::sleep(*wait).await;
+            attempt += 1;
+        }
+    }
+
+    async fn put_once(&self, key: &str, body: &[u8], content_type: &str) -> Result<(), PutError> {
         let uri = self.object_canonical_uri(key);
-        let (url, headers) =
-            self.signed_headers("PUT", &uri, &[], body, &[("content-type", content_type)])?;
+        let (url, headers) = self
+            .signed_headers("PUT", &uri, &[], body, &[("content-type", content_type)])
+            .map_err(PutError::Fatal)?;
         let resp = self
             .http
             .put(&url)
@@ -394,13 +414,19 @@ impl S3Store {
             .body(body.to_vec())
             .send()
             .await
-            .with_context(|| format!("S3 PUT {key}"))?;
+            .with_context(|| format!("S3 PUT {key}"))
+            .map_err(PutError::Retryable)?;
         let status = resp.status();
-        if !status.is_success() {
-            let text = resp.text().await.unwrap_or_default();
-            bail!("S3 PUT {key} failed with HTTP {status}: {text}");
+        if status.is_success() {
+            return Ok(());
         }
-        Ok(())
+        let text = resp.text().await.unwrap_or_default();
+        let err = anyhow::anyhow!("S3 PUT {key} failed with HTTP {status}: {text}");
+        if status.is_server_error() || status == StatusCode::TOO_MANY_REQUESTS {
+            Err(PutError::Retryable(err))
+        } else {
+            Err(PutError::Fatal(err))
+        }
     }
 
     /// Download `key`, returning `Ok(None)` on 404.
@@ -832,6 +858,14 @@ pub fn mirror_put(key: &str, body: &[u8], content_type: &str) {
     }
 }
 
+/// Outcome of one PUT attempt.
+enum PutError {
+    /// Worth another attempt: transport error, 429 or 5xx.
+    Retryable(anyhow::Error),
+    /// Retrying cannot help: signing failure or another 4xx.
+    Fatal(anyhow::Error),
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1096,5 +1130,78 @@ mod tests {
         client.delete("grids/radar/sample.bin").await.unwrap();
         assert_eq!(client.head("grids/radar/sample.bin").await.unwrap(), None);
         assert_eq!(client.get("grids/radar/sample.bin").await.unwrap(), None);
+    }
+
+    /// Mock S3 that answers each PUT with the next status from `statuses` and counts the PUTs.
+    async fn scripted_put_server(statuses: Vec<&'static str>) -> (String, Arc<Mutex<usize>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let count = Arc::new(Mutex::new(0usize));
+        let seen = Arc::clone(&count);
+        tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let mut buf = vec![0u8; 65536];
+                let _ = sock.read(&mut buf).await;
+                let status = {
+                    let mut n = seen.lock().unwrap();
+                    let s = statuses.get(*n).copied().unwrap_or("200 OK");
+                    *n += 1;
+                    s
+                };
+                let head =
+                    format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                let _ = sock.write_all(head.as_bytes()).await;
+            }
+        });
+        (format!("http://{addr}"), count)
+    }
+
+    fn mock_store(endpoint: String) -> S3Store {
+        S3Store::new(S3Config {
+            endpoint,
+            bucket: "radar".into(),
+            access_key_id: "test-ak".into(),
+            secret_access_key: "test-sk".into(),
+            region: "us-east-1".into(),
+            prefix: String::new(),
+            read_grids_s3: true,
+            read_tiles_s3: true,
+            grid_dir: PathBuf::from("/data/grids"),
+            tile_dir: PathBuf::from("/data/tiles"),
+        })
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn put_retries_503_then_succeeds() {
+        let (endpoint, count) =
+            scripted_put_server(vec!["503 Service Unavailable", "503 Service Unavailable"]).await;
+        mock_store(endpoint)
+            .put("tiles/a.rtb", b"x", "application/octet-stream")
+            .await
+            .unwrap();
+        assert_eq!(*count.lock().unwrap(), 3);
+    }
+
+    #[tokio::test]
+    async fn put_gives_up_after_last_retry() {
+        let (endpoint, count) = scripted_put_server(vec!["503 Service Unavailable"; 5]).await;
+        let err = mock_store(endpoint)
+            .put("tiles/a.rtb", b"x", "application/octet-stream")
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("HTTP 503"), "{err}");
+        assert_eq!(*count.lock().unwrap(), 1 + PUT_RETRY_BACKOFF.len());
+    }
+
+    #[tokio::test]
+    async fn put_does_not_retry_client_errors() {
+        let (endpoint, count) = scripted_put_server(vec!["403 Forbidden"]).await;
+        let err = mock_store(endpoint)
+            .put("tiles/a.rtb", b"x", "application/octet-stream")
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("HTTP 403"), "{err}");
+        assert_eq!(*count.lock().unwrap(), 1);
     }
 }
