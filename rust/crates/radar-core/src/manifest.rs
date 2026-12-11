@@ -569,11 +569,32 @@ fn remove_frame_at(
     timestamp: &str,
     now: DateTime<Utc>,
 ) -> Result<Manifest, ManifestError> {
-    let ts = canonical_utc_timestamp(timestamp).unwrap_or_else(|_| timestamp.to_string());
+    remove_frames_at(state_dir, layer, &[timestamp], now)
+}
+
+/// [`remove_frame`] for many timestamps of one layer, in a single locked manifest write.
+pub fn remove_frames(
+    state_dir: &Path,
+    layer: &str,
+    timestamps: &[&str],
+) -> Result<Manifest, ManifestError> {
+    remove_frames_at(state_dir, layer, timestamps, Utc::now())
+}
+
+fn remove_frames_at(
+    state_dir: &Path,
+    layer: &str,
+    timestamps: &[&str],
+    now: DateTime<Utc>,
+) -> Result<Manifest, ManifestError> {
+    let gone: std::collections::HashSet<String> = timestamps
+        .iter()
+        .map(|t| canonical_utc_timestamp(t).unwrap_or_else(|_| (*t).to_string()))
+        .collect();
     with_locked_manifest(state_dir, now, |manifest| {
         let now_empty = match manifest.layers.get_mut(layer) {
             Some(entry) => {
-                entry.frames.retain(|f| f.timestamp != ts);
+                entry.frames.retain(|f| !gone.contains(&f.timestamp));
                 sync_layer(entry);
                 entry.frames.is_empty()
             }

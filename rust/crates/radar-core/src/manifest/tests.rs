@@ -55,6 +55,19 @@ fn man_03_remove_frame_updates_timestamps_and_latest() {
 }
 
 #[test]
+fn remove_frames_drops_every_listed_timestamp_in_one_write() {
+    let dir = tempfile::tempdir().unwrap();
+    for t in [T0, T1, T2] {
+        add_frame_at(dir.path(), "radar", t, &AddOptions::default(), now()).unwrap();
+    }
+    let m = remove_frames_at(dir.path(), "radar", &["2026-05-20T12:00:00Z", T2], now()).unwrap();
+    assert_eq!(timestamps_of(&m, "radar"), vec![T1]);
+    assert_eq!(m.layers["radar"].latest.as_deref(), Some(T1));
+    let m = remove_frames_at(dir.path(), "radar", &[T1], now()).unwrap();
+    assert!(!m.layers.contains_key("radar"));
+}
+
+#[test]
 fn man_04_replace_swaps_list_sorts_and_keeps_other_layers() {
     let dir = tempfile::tempdir().unwrap();
     add_frame_at(

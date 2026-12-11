@@ -15,7 +15,7 @@ use std::time::{Duration, Instant, SystemTime};
 use chrono::{DateTime, NaiveDate, Utc};
 use radar_core::grid_dump::{GridConfig, GridError, cleanup_old_grids};
 use radar_core::manifest::packed::{observation_bucket_start, packed_buckets, run_of_bucket};
-use radar_core::manifest::{ManifestError, read_manifest, remove_frame};
+use radar_core::manifest::{ManifestError, read_manifest, remove_frame, remove_frames};
 use radar_core::time::parse_iso_as_utc;
 use radar_types::payloads::cleanup::TileCleanupResult;
 use tracing::info;
@@ -291,6 +291,7 @@ fn sweep_layer_s3(
         .list_prefix_blocking(&prefix)
         .map_err(|e| CleanupError::Io(std::io::Error::other(e)))?;
     let mut expired = Vec::new();
+    let mut expired_frames = std::collections::BTreeSet::new();
     for obj in objs {
         let Some(rel) = obj
             .key
@@ -318,11 +319,14 @@ fn sweep_layer_s3(
         if let Some(valid) = parse_stamp(ts)
             && unix_secs_of(&valid) < cutoff
         {
-            if update_manifest {
-                remove_frame(&cfg.state_dir, layer, ts)?;
-            }
+            expired_frames.insert(ts.to_string());
             expired.push(obj.key);
         }
+    }
+    // Manifest first, in one locked write: de-list the frames before their tiles disappear.
+    if update_manifest && !expired_frames.is_empty() {
+        let frames: Vec<&str> = expired_frames.iter().map(String::as_str).collect();
+        remove_frames(&cfg.state_dir, layer, &frames)?;
     }
     let mut removed = delete_keys(s3, &expired, deadline)?;
     removed += sweep_packed_s3(
