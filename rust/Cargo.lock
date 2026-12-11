@@ -3041,6 +3041,7 @@ dependencies = [
  "anyhow",
  "bytes",
  "chrono",
+ "futures-util",
  "hex",
  "hmac 0.12.1",
  "quick-xml 0.41.0",

@@ -10,7 +10,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime};
 
 use chrono::{DateTime, NaiveDate, Utc};
 use radar_core::grid_dump::{GridConfig, GridError, cleanup_old_grids};
@@ -56,6 +56,13 @@ pub const LAYER_RETENTION_MIN: [(&str, i64); 30] = [
     ("snow-chance-4", 720),
     ("snow-chance-8", 720),
 ];
+
+/// Time after which the sweep starts no new layer or delete batch; it must end inside the activity's
+/// 300 s start-to-close, because every retry starts again at the first layer.
+pub const SWEEP_BUDGET: Duration = Duration::from_secs(240);
+
+/// Keys deleted per batch; the budget is checked between batches.
+const DELETE_BATCH: usize = 500;
 
 /// Age after which an orphaned `.tmp-` staging directory is removed (by its mtime).
 pub const STAGING_GRACE_S: f64 = 3600.0;
@@ -131,9 +138,20 @@ pub fn tile_cleanup_sweep_at(
     cfg: &TileCleanupConfig,
     now: SystemTime,
 ) -> Result<TileCleanupResult, CleanupError> {
+    let deadline = Instant::now() + SWEEP_BUDGET;
     let mut total = 0i64;
+    let mut layers_swept = 0i64;
     for (layer, retention_min) in LAYER_RETENTION_MIN {
-        let removed = sweep_layer(cfg, layer, retention_min, now)?;
+        if Instant::now() >= deadline {
+            tracing::warn!(
+                next_layer = layer,
+                layers_swept,
+                "tile_cleanup_budget_exhausted"
+            );
+            break;
+        }
+        layers_swept += 1;
+        let removed = sweep_layer(cfg, layer, retention_min, now, deadline)?;
         if removed > 0 {
             info!(layer, removed, retention_min, "layer_swept");
         }
@@ -141,7 +159,7 @@ pub fn tile_cleanup_sweep_at(
     }
     let grid_files_removed = cleanup_old_grids(&cfg.grid)?;
     Ok(TileCleanupResult {
-        layers_swept: LAYER_RETENTION_MIN.len() as i64,
+        layers_swept,
         tile_dirs_removed: total,
         grid_files_removed: grid_files_removed as i64,
     })
@@ -160,9 +178,10 @@ pub fn sweep_layer(
     layer: &str,
     retention_min: i64,
     now: SystemTime,
+    deadline: Instant,
 ) -> Result<i64, CleanupError> {
     if let Some(s3) = radar_core::object_store::global().filter(|s| s.read_tiles_s3()) {
-        return sweep_layer_s3(s3, cfg, layer, retention_min, now, true);
+        return sweep_layer_s3(s3, cfg, layer, retention_min, now, true, deadline);
     }
     let base = cfg.tile_dir.join(layer);
     if !base.exists() {
@@ -241,7 +260,7 @@ pub fn sweep_layer(
         }
     }
     if let Some(s3) = radar_core::object_store::global()
-        && let Err(err) = sweep_layer_s3(s3, cfg, layer, retention_min, now, false)
+        && let Err(err) = sweep_layer_s3(s3, cfg, layer, retention_min, now, false, deadline)
     {
         tracing::warn!(layer, err = %err, "s3_shadow_tile_cleanup_failed");
     }
@@ -255,6 +274,7 @@ fn sweep_layer_s3(
     retention_min: i64,
     now: SystemTime,
     update_manifest: bool,
+    deadline: Instant,
 ) -> Result<i64, CleanupError> {
     let now_secs = unix_secs(now);
     let cutoff = now_secs - (retention_min as f64) * 60.0;
@@ -270,7 +290,7 @@ fn sweep_layer_s3(
     let objs = s3
         .list_prefix_blocking(&prefix)
         .map_err(|e| CleanupError::Io(std::io::Error::other(e)))?;
-    let mut removed = 0i64;
+    let mut expired = Vec::new();
     for obj in objs {
         let Some(rel) = obj
             .key
@@ -289,8 +309,7 @@ fn sweep_layer_s3(
             if let Some(issued) = parse_stamp(run_name)
                 && unix_secs_of(&issued) < cutoff
             {
-                let _ = s3.delete_blocking(&obj.key);
-                removed += 1;
+                expired.push(obj.key);
             }
             continue;
         }
@@ -302,11 +321,18 @@ fn sweep_layer_s3(
             if update_manifest {
                 remove_frame(&cfg.state_dir, layer, ts)?;
             }
-            let _ = s3.delete_blocking(&obj.key);
-            removed += 1;
+            expired.push(obj.key);
         }
     }
-    removed += sweep_packed_s3(s3, &manifest, layer, current_run.as_deref(), cutoff)?;
+    let mut removed = delete_keys(s3, &expired, deadline)?;
+    removed += sweep_packed_s3(
+        s3,
+        &manifest,
+        layer,
+        current_run.as_deref(),
+        cutoff,
+        deadline,
+    )?;
     Ok(removed)
 }
 
@@ -319,6 +345,7 @@ fn sweep_packed_s3(
     layer: &str,
     current_run: Option<&str>,
     cutoff: f64,
+    deadline: Instant,
 ) -> Result<i64, CleanupError> {
     let listed: std::collections::BTreeSet<String> = packed_buckets(manifest, layer)
         .into_iter()
@@ -328,7 +355,7 @@ fn sweep_packed_s3(
     let objs = s3
         .list_prefix_blocking(&prefix)
         .map_err(|e| CleanupError::Io(std::io::Error::other(e)))?;
-    let mut removed = 0i64;
+    let mut expired = Vec::new();
     for obj in objs {
         let Some(id) = obj.key.strip_prefix(&prefix).and_then(|s| {
             s.strip_suffix(".rtb")
@@ -340,9 +367,26 @@ fn sweep_packed_s3(
             continue;
         }
         if packed_bucket_time(id).is_some_and(|t| unix_secs_of(&t) < cutoff) {
-            let _ = s3.delete_blocking(&obj.key);
-            removed += 1;
+            expired.push(obj.key);
         }
+    }
+    delete_keys(s3, &expired, deadline)
+}
+
+/// Delete `keys` in batches of [`DELETE_BATCH`] until `deadline`; keys left over go in the next sweep.
+fn delete_keys(
+    s3: &radar_core::object_store::S3Store,
+    keys: &[String],
+    deadline: Instant,
+) -> Result<i64, CleanupError> {
+    let mut removed = 0i64;
+    for batch in keys.chunks(DELETE_BATCH) {
+        if Instant::now() >= deadline {
+            break;
+        }
+        removed += s3
+            .delete_many_blocking(batch)
+            .map_err(|e| CleanupError::Io(std::io::Error::other(e)))? as i64;
     }
     Ok(removed)
 }
@@ -512,6 +556,40 @@ mod tests {
         (format!("http://{addr}"), objects)
     }
 
+    fn mock_store(endpoint: String, dir: &Path) -> radar_core::object_store::S3Store {
+        radar_core::object_store::S3Store::new(radar_core::object_store::S3Config {
+            endpoint,
+            bucket: "radar".into(),
+            access_key_id: "ak".into(),
+            secret_access_key: "sk".into(),
+            region: "us-east-1".into(),
+            prefix: String::new(),
+            read_grids_s3: true,
+            read_tiles_s3: true,
+            grid_dir: dir.join("grids"),
+            tile_dir: dir.join("tiles"),
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn delete_keys_stops_at_the_deadline() {
+        let keys: Vec<String> = (0..DELETE_BATCH + 3)
+            .map(|i| format!("tiles/radar/{i}.rtb"))
+            .collect();
+        let refs: Vec<&str> = keys.iter().map(String::as_str).collect();
+        let (endpoint, objects) = mock_s3(&refs);
+        let dir = tempfile::tempdir().unwrap();
+        let s3 = mock_store(endpoint, dir.path());
+
+        assert_eq!(delete_keys(&s3, &keys, Instant::now()).unwrap(), 0);
+        assert_eq!(objects.lock().unwrap().len(), keys.len());
+
+        let removed = delete_keys(&s3, &keys, Instant::now() + SWEEP_BUDGET).unwrap();
+        assert_eq!(removed, keys.len() as i64);
+        assert!(objects.lock().unwrap().is_empty());
+    }
+
     #[test]
     fn packed_s3_sweep_deletes_only_expired_unprotected_buckets() {
         let keys = [
@@ -524,24 +602,19 @@ mod tests {
         ];
         let (endpoint, objects) = mock_s3(&keys);
         let dir = tempfile::tempdir().unwrap();
-        let s3 = radar_core::object_store::S3Store::new(radar_core::object_store::S3Config {
-            endpoint,
-            bucket: "radar".into(),
-            access_key_id: "ak".into(),
-            secret_access_key: "sk".into(),
-            region: "us-east-1".into(),
-            prefix: String::new(),
-            read_grids_s3: true,
-            read_tiles_s3: true,
-            grid_dir: dir.path().join("grids"),
-            tile_dir: dir.path().join("tiles"),
-        })
-        .unwrap();
+        let s3 = mock_store(endpoint, dir.path());
         let manifest = read_manifest(dir.path()).unwrap();
         let cutoff = unix_secs_of(&parse_stamp("2026-12-10T04:00:00+00:00").unwrap());
 
-        let removed =
-            sweep_packed_s3(&s3, &manifest, "radar", Some("20261128_21"), cutoff).unwrap();
+        let removed = sweep_packed_s3(
+            &s3,
+            &manifest,
+            "radar",
+            Some("20261128_21"),
+            cutoff,
+            Instant::now() + SWEEP_BUDGET,
+        )
+        .unwrap();
 
         assert_eq!(removed, 3);
         assert_eq!(
