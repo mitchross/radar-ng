@@ -14,6 +14,7 @@ use std::time::SystemTime;
 
 use chrono::{DateTime, NaiveDate, Utc};
 use radar_core::grid_dump::{GridConfig, GridError, cleanup_old_grids};
+use radar_core::manifest::packed::{observation_bucket_start, packed_buckets, run_of_bucket};
 use radar_core::manifest::{ManifestError, read_manifest, remove_frame};
 use radar_core::time::parse_iso_as_utc;
 use radar_types::payloads::cleanup::TileCleanupResult;
@@ -23,7 +24,7 @@ use tracing::info;
 /// global-model layers (`temp-anomaly` too), whose run directories `global_model_cleanup` owns, plus the
 /// winter layers).
 /// `air-quality` and `ozone` are not here: `aqm_cleanup` owns them.
-pub const LAYER_RETENTION_MIN: [(&str, i64); 29] = [
+pub const LAYER_RETENTION_MIN: [(&str, i64); 30] = [
     ("radar", 240),
     ("radar-composite", 240),
     ("precip-24h", 240),
@@ -33,6 +34,7 @@ pub const LAYER_RETENTION_MIN: [(&str, i64); 29] = [
     ("nowcast", 60),
     ("radar-hrrr", 720),
     ("temperature", 720),
+    ("feels-like", 720),
     ("dewpoint", 720),
     ("humidity", 720),
     ("wind", 720),
@@ -304,14 +306,68 @@ fn sweep_layer_s3(
             removed += 1;
         }
     }
+    removed += sweep_packed_s3(s3, &manifest, layer, current_run.as_deref(), cutoff)?;
     Ok(removed)
 }
 
-/// Parses a frame or run directory name as a timestamp. ISO 8601 with an offset is exact. A naive value or a
-/// bare date is taken as UTC (the container is UTC; a naive `.timestamp()` would use local time).
+/// Delete `tiles/packed/<layer>/<bucket>.{rtb,bucket.json}` objects older than `cutoff`. The ingest
+/// cleanups only remove local bucket directories, so without this the S3 copies are never deleted.
+/// A bucket the manifest still lists, or one of the layer's current run, is kept.
+fn sweep_packed_s3(
+    s3: &radar_core::object_store::S3Store,
+    manifest: &radar_core::manifest::Manifest,
+    layer: &str,
+    current_run: Option<&str>,
+    cutoff: f64,
+) -> Result<i64, CleanupError> {
+    let listed: std::collections::BTreeSet<String> = packed_buckets(manifest, layer)
+        .into_iter()
+        .map(|b| b.id)
+        .collect();
+    let prefix = format!("tiles/packed/{layer}/");
+    let objs = s3
+        .list_prefix_blocking(&prefix)
+        .map_err(|e| CleanupError::Io(std::io::Error::other(e)))?;
+    let mut removed = 0i64;
+    for obj in objs {
+        let Some(id) = obj.key.strip_prefix(&prefix).and_then(|s| {
+            s.strip_suffix(".rtb")
+                .or_else(|| s.strip_suffix(".bucket.json"))
+        }) else {
+            continue;
+        };
+        if id.contains('/') || listed.contains(id) || current_run == Some(run_of_bucket(id)) {
+            continue;
+        }
+        if packed_bucket_time(id).is_some_and(|t| unix_secs_of(&t) < cutoff) {
+            let _ = s3.delete_blocking(&obj.key);
+            removed += 1;
+        }
+    }
+    Ok(removed)
+}
+
+/// Newest time a packed bucket covers: an observation window's end, a nowcast anchor, or a run's init.
+fn packed_bucket_time(id: &str) -> Option<DateTime<Utc>> {
+    if let Some(start) = observation_bucket_start(id) {
+        return Some(
+            start
+                + chrono::Duration::minutes(
+                    radar_core::manifest::packed::OBSERVATION_BUCKET_MINUTES,
+                ),
+        );
+    }
+    parse_stamp(run_of_bucket(id))
+}
+
+/// Parses a frame or run directory name as a timestamp. ISO 8601 with an offset is exact. A naive value, a
+/// `YYYYMMDD_HH` run id or a bare date is taken as UTC (the container is UTC; a naive `.timestamp()` would use local time).
 pub fn parse_stamp(name: &str) -> Option<DateTime<Utc>> {
     if let Some(dt) = parse_iso_as_utc(name) {
         return Some(dt);
+    }
+    if let Some(init) = radar_grib::hrrr::parse_run_id(name) {
+        return Some(init);
     }
     NaiveDate::parse_from_str(name, "%Y-%m-%d")
         .ok()
@@ -365,7 +421,7 @@ mod tests {
 
     #[test]
     fn retention_table_has_eighteen_layers_and_no_aqm() {
-        assert_eq!(LAYER_RETENTION_MIN.len(), 29);
+        assert_eq!(LAYER_RETENTION_MIN.len(), 30);
         assert!(
             LAYER_RETENTION_MIN
                 .iter()
@@ -380,5 +436,121 @@ mod tests {
         assert!(parse_stamp("2026-07-16").is_some());
         assert!(parse_stamp(".2026-07-16T12:00:00+00:00.tmp-abc").is_none());
         assert!(parse_stamp("not-a-time").is_none());
+        assert_eq!(
+            parse_stamp("20261128_20"),
+            parse_stamp("2026-11-28T20:00:00+00:00")
+        );
+    }
+
+    #[test]
+    fn packed_bucket_times_cover_observation_nowcast_and_run_ids() {
+        let at = |s: &str| parse_stamp(s).unwrap();
+        assert_eq!(
+            packed_bucket_time("2026-11-28T20:30:00Z"),
+            Some(at("2026-11-28T21:00:00+00:00"))
+        );
+        assert_eq!(
+            packed_bucket_time("2026-11-28T20:47:50+00:00"),
+            Some(at("2026-11-28T20:47:50+00:00"))
+        );
+        assert_eq!(
+            packed_bucket_time("20261128_20.p2"),
+            Some(at("2026-11-28T20:00:00+00:00"))
+        );
+        assert_eq!(packed_bucket_time("not-a-bucket"), None);
+    }
+
+    /// Path-style mock S3 holding `keys`: ListObjectsV2 and DELETE only.
+    fn mock_s3(keys: &[&str]) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+        use std::io::{BufRead, BufReader, Write};
+        let objects = std::sync::Arc::new(std::sync::Mutex::new(
+            keys.iter().map(|k| (*k).to_string()).collect::<Vec<_>>(),
+        ));
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let store = std::sync::Arc::clone(&objects);
+        std::thread::spawn(move || {
+            for mut sock in listener.incoming().flatten() {
+                let mut reader = BufReader::new(sock.try_clone().unwrap());
+                let mut first = String::new();
+                reader.read_line(&mut first).unwrap();
+                loop {
+                    let mut line = String::new();
+                    reader.read_line(&mut line).unwrap();
+                    if line.trim_end().is_empty() {
+                        break;
+                    }
+                }
+                let target = first.split_whitespace().nth(1).unwrap_or_default();
+                let body = if first.starts_with("DELETE") {
+                    let key = target.trim_start_matches("/radar/").replace("%3A", ":");
+                    store.lock().unwrap().retain(|k| *k != key);
+                    String::new()
+                } else {
+                    let mut xml =
+                        String::from("<ListBucketResult><IsTruncated>false</IsTruncated>");
+                    for k in store.lock().unwrap().iter() {
+                        xml.push_str(&format!(
+                            "<Contents><Key>{k}</Key><Size>1</Size></Contents>"
+                        ));
+                    }
+                    xml + "</ListBucketResult>"
+                };
+                let status = if first.starts_with("DELETE") {
+                    "204 No Content"
+                } else {
+                    "200 OK"
+                };
+                let head = format!(
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = sock.write_all(head.as_bytes());
+                let _ = sock.write_all(body.as_bytes());
+            }
+        });
+        (format!("http://{addr}"), objects)
+    }
+
+    #[test]
+    fn packed_s3_sweep_deletes_only_expired_unprotected_buckets() {
+        let keys = [
+            "tiles/packed/radar/2026-11-28T20:30:00Z.rtb",
+            "tiles/packed/radar/2026-11-28T20:30:00Z.bucket.json",
+            "tiles/packed/radar/2026-12-10T05:30:00Z.rtb",
+            "tiles/packed/radar/20261128_20.p1.rtb",
+            "tiles/packed/radar/20261128_21.rtb",
+            "tiles/packed/radar/sub/2026-11-28T20:30:00Z.rtb",
+        ];
+        let (endpoint, objects) = mock_s3(&keys);
+        let dir = tempfile::tempdir().unwrap();
+        let s3 = radar_core::object_store::S3Store::new(radar_core::object_store::S3Config {
+            endpoint,
+            bucket: "radar".into(),
+            access_key_id: "ak".into(),
+            secret_access_key: "sk".into(),
+            region: "us-east-1".into(),
+            prefix: String::new(),
+            read_grids_s3: true,
+            read_tiles_s3: true,
+            grid_dir: dir.path().join("grids"),
+            tile_dir: dir.path().join("tiles"),
+        })
+        .unwrap();
+        let manifest = read_manifest(dir.path()).unwrap();
+        let cutoff = unix_secs_of(&parse_stamp("2026-12-10T04:00:00+00:00").unwrap());
+
+        let removed =
+            sweep_packed_s3(&s3, &manifest, "radar", Some("20261128_21"), cutoff).unwrap();
+
+        assert_eq!(removed, 3);
+        assert_eq!(
+            *objects.lock().unwrap(),
+            [
+                "tiles/packed/radar/2026-12-10T05:30:00Z.rtb",
+                "tiles/packed/radar/20261128_21.rtb",
+                "tiles/packed/radar/sub/2026-11-28T20:30:00Z.rtb",
+            ]
+        );
     }
 }
