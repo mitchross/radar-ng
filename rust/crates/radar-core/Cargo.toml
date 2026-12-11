@@ -9,6 +9,7 @@ license.workspace = true
 workspace = true
 
 [dependencies]
+futures-util.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 chrono.workspace = true

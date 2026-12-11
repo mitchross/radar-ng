@@ -36,6 +36,8 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// Waits before each PUT retry; a transient RustFS 503 or stall otherwise fails a whole nowcast run.
 const PUT_RETRY_BACKOFF: [Duration; 2] = [Duration::from_millis(250), Duration::from_secs(1)];
+/// DELETE requests [`S3Store::delete_many`] keeps in flight.
+const DELETE_CONCURRENCY: usize = 32;
 
 /// Configuration parsed from `RADAR_S3_*` / `RADAR_GRIDS_READ_S3` environment variables.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -568,6 +570,23 @@ impl S3Store {
         bail!("S3 DELETE {key} failed with HTTP {status}: {text}");
     }
 
+    /// Delete every key, [`DELETE_CONCURRENCY`] requests at a time. Returns how many deletes succeeded;
+    /// a failed key is logged and left for the next sweep.
+    pub async fn delete_many(&self, keys: &[String]) -> usize {
+        use futures_util::stream::{self, StreamExt};
+        stream::iter(keys)
+            .map(|key| async move {
+                self.delete(key)
+                    .await
+                    .inspect_err(|err| tracing::warn!(key = %key, err = %err, "s3_delete_failed"))
+                    .is_ok()
+            })
+            .buffer_unordered(DELETE_CONCURRENCY)
+            .filter(|ok| std::future::ready(*ok))
+            .count()
+            .await
+    }
+
     /// List all objects under `prefix` using `ListObjectsV2` pagination.
     pub async fn list_prefix(&self, prefix: &str) -> Result<Vec<ListedObject>> {
         let full_prefix = self.full_key(prefix);
@@ -668,6 +687,16 @@ impl S3Store {
             s.spawn(|| rt.block_on(self.delete(key)))
                 .join()
                 .map_err(|_| anyhow::anyhow!("s3 delete thread panicked"))?
+        })
+    }
+
+    /// Blocking wrapper around [`Self::delete_many`].
+    pub fn delete_many_blocking(&self, keys: &[String]) -> Result<usize> {
+        let rt = self.blocking_rt()?;
+        std::thread::scope(|s| {
+            s.spawn(|| rt.block_on(self.delete_many(keys)))
+                .join()
+                .map_err(|_| anyhow::anyhow!("s3 delete_many thread panicked"))
         })
     }
 
