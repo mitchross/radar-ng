@@ -12,7 +12,7 @@
 //! - Per-key async locking: concurrent misses or refreshes for the same `(z, x, y)` make one
 //!   upstream request.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -106,16 +106,20 @@ struct IndexEntry {
 
 #[derive(Debug, Default)]
 struct DiskIndex {
+    lru: BTreeSet<(u64, ImageryKey)>,
     entries: HashMap<ImageryKey, IndexEntry>,
     total_bytes: u64,
 }
+
+/// Shared by concurrent callers for one tile. Bound failure reuse even with continuous traffic.
+pub type TileFlight = AsyncMutex<Option<(reqwest::StatusCode, std::time::Instant)>>;
 
 /// Thread-safe, single-flight persistent + RAM imagery cache.
 pub struct ImageryStore {
     policy: ImageryPolicy,
     ram: moka::sync::Cache<ImageryKey, CachedEntry>,
     disk: Mutex<DiskIndex>,
-    locks: Mutex<HashMap<ImageryKey, Weak<AsyncMutex<()>>>>,
+    locks: Mutex<HashMap<ImageryKey, Weak<TileFlight>>>,
 }
 
 impl ImageryStore {
@@ -131,6 +135,7 @@ impl ImageryStore {
         if let Some(dir) = &policy.dir {
             fs::create_dir_all(dir)?;
             scan_disk_dir(dir, &mut index);
+            evict_if_needed(&mut index, policy.disk_max_bytes);
         }
         Ok(Self {
             policy,
@@ -147,7 +152,7 @@ impl ImageryStore {
     }
 
     /// Acquire the per-key lock so concurrent misses for `(z, x, y)` make one upstream request.
-    pub fn key_lock(&self, key: ImageryKey) -> Arc<AsyncMutex<()>> {
+    pub fn key_lock(&self, key: ImageryKey) -> Arc<TileFlight> {
         let mut map = lock(&self.locks);
         if let Some(existing) = map.get(&key).and_then(Weak::upgrade) {
             return existing;
@@ -155,7 +160,7 @@ impl ImageryStore {
         if map.len() > 4096 {
             map.retain(|_, v| v.strong_count() > 0);
         }
-        let mutex = Arc::new(AsyncMutex::new(()));
+        let mutex = Arc::new(AsyncMutex::new(None));
         map.insert(key, Arc::downgrade(&mutex));
         mutex
     }
@@ -168,6 +173,7 @@ impl ImageryStore {
                 self.ram.invalidate(&key);
             } else {
                 entry.last_access = now;
+                self.ram.insert(key, entry.clone());
                 self.touch_disk_index(key, now);
                 return Some(entry);
             }
@@ -176,10 +182,14 @@ impl ImageryStore {
         let path = tile_path(dir, key);
         let bytes = fs::read(&path).ok()?;
         let mut entry = decode_record(&bytes)?;
+        if let Some(e) = lock(&self.disk).entries.get(&key) {
+            entry.last_access = entry.last_access.max(e.last_access);
+        }
         if entry.is_inactive(now, &self.policy) {
             let _ = fs::remove_file(&path);
             let mut idx = lock(&self.disk);
             if let Some(old) = idx.entries.remove(&key) {
+                idx.lru.remove(&(old.last_access, key));
                 idx.total_bytes = idx.total_bytes.saturating_sub(old.size);
             }
             return None;
@@ -211,15 +221,17 @@ impl ImageryStore {
             let _ = fs::remove_file(&tmp);
             return;
         }
+        let mut idx = lock(&self.disk);
         if fs::rename(&tmp, &path).is_err() {
             let _ = fs::remove_file(&tmp);
             return;
         }
         let size = encoded.len() as u64;
-        let mut idx = lock(&self.disk);
         if let Some(old) = idx.entries.remove(&key) {
+            idx.lru.remove(&(old.last_access, key));
             idx.total_bytes = idx.total_bytes.saturating_sub(old.size);
         }
+        idx.lru.insert((entry.last_access, key));
         idx.entries.insert(
             key,
             IndexEntry {
@@ -240,9 +252,20 @@ impl ImageryStore {
 
     fn touch_disk_index(&self, key: ImageryKey, now: u64) {
         let mut idx = lock(&self.disk);
-        if let Some(e) = idx.entries.get_mut(&key) {
-            e.last_access = now;
+        let Some(e) = idx.entries.get_mut(&key) else {
+            return;
+        };
+        let previous = e.last_access;
+        if now <= previous {
+            return;
         }
+        // Persist recency separately from the upstream freshness timestamp.
+        if let Ok(file) = fs::File::options().write(true).open(&e.path) {
+            let _ = file.set_modified(UNIX_EPOCH + std::time::Duration::from_secs(now));
+        }
+        e.last_access = now;
+        idx.lru.remove(&(previous, key));
+        idx.lru.insert((now, key));
     }
 }
 
@@ -298,6 +321,7 @@ fn scan_disk_dir(root: &Path, index: &mut DiskIndex) {
                 .ok()
                 .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
                 .map_or(0, |d| d.as_secs());
+            index.lru.insert((last_access, key));
             index.entries.insert(
                 key,
                 IndexEntry {
@@ -312,21 +336,19 @@ fn scan_disk_dir(root: &Path, index: &mut DiskIndex) {
 }
 
 fn evict_if_needed(index: &mut DiskIndex, max_bytes: u64) {
-    if index.total_bytes <= max_bytes {
-        return;
-    }
-    let mut order: Vec<(u64, ImageryKey)> = index
-        .entries
-        .iter()
-        .map(|(&k, v)| (v.last_access, k))
-        .collect();
-    order.sort_unstable();
-    for (_, key) in order {
-        if index.total_bytes <= max_bytes {
+    while index.total_bytes > max_bytes {
+        let Some(&(at, key)) = index.lru.first() else {
+            break;
+        };
+        if let Some(e) = index.entries.get(&key)
+            && let Err(err) = fs::remove_file(&e.path)
+            && err.kind() != io::ErrorKind::NotFound
+        {
+            tracing::warn!(%err,"imagery eviction failed");
             break;
         }
+        index.lru.remove(&(at, key));
         if let Some(removed) = index.entries.remove(&key) {
-            let _ = fs::remove_file(&removed.path);
             index.total_bytes = index.total_bytes.saturating_sub(removed.size);
         }
     }
@@ -419,6 +441,36 @@ mod tests {
         assert_eq!(hit.status, 200);
         assert_eq!(hit.body, Bytes::from_static(b"jpeg-bytes"));
         assert_eq!(hit.headers.get("etag").unwrap(), "\"abc\"");
+    }
+
+    #[test]
+    fn restart_respects_recent_access_and_reduced_budget() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut policy = test_policy(tmp.path().to_path_buf(), 10000);
+        let store = ImageryStore::open(policy.clone(), 1024).unwrap();
+        let now = unix_now();
+        let key = (5, 1, 2);
+        store.put(
+            key,
+            CachedEntry {
+                status: 200,
+                body: Bytes::from_static(b"jpg"),
+                headers: HeaderMap::new(),
+                stored_at: now,
+                last_access: now,
+            },
+        );
+        store.get(key, now + 250).unwrap();
+        drop(store);
+        let reopened = ImageryStore::open(policy.clone(), 1024).unwrap();
+        let hit = reopened.get(key, now + 400).unwrap();
+        assert_eq!(hit.stored_at, now);
+        assert!(!hit.is_fresh(now + 400, &policy));
+        drop(reopened);
+        policy.disk_max_bytes = 1;
+        let empty = ImageryStore::open(policy, 1024).unwrap();
+        assert_eq!(empty.disk_bytes(), 0);
+        assert!(!tile_path(tmp.path(), key).exists());
     }
 
     #[test]

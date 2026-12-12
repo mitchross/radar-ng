@@ -323,15 +323,23 @@ async fn health_is_503_with_reasons_on_an_empty_state_directory() {
 #[tokio::test]
 async fn health_is_200_for_a_fresh_radar_frame() {
     let env = Env::new();
+    // The manifest truncates to seconds. Setup can cross a second boundary.
+    let frame = Utc::now();
+    let stamp = frame.to_rfc3339_opts(SecondsFormat::Secs, false);
     write_json(
         &env.path("state/manifest.json"),
-        &manifest(Some(&now_iso()), None),
+        &manifest(Some(&stamp), None),
     );
     let app = env.app(|_| {});
+    let before = Utc::now().timestamp();
     let (status, _, body) = get_json(&app, "/api/health").await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["reasons"], json!([]));
-    assert_eq!(body["mrms_age_s"], json!(0));
+    let observed = frame.timestamp() + body["mrms_age_s"].as_i64().unwrap();
+    assert!(
+        (before..=Utc::now().timestamp()).contains(&observed),
+        "{body}"
+    );
     assert!(body["tiles_disk"]["total_bytes"].as_u64().unwrap_or(0) > 0);
 }
 
@@ -1020,15 +1028,19 @@ async fn imagery_disk_cache_survives_restart_coalesces_misses_and_serves_stale_o
     // 4. Stale-on-error during USGS outage: fresh_s=0 forces revalidation; 500 falls back to stale 200.
     fail_upstream.store(true, Ordering::SeqCst);
     let stale_app = make_app(0);
-    let (st, _, body) = send(
-        &stale_app,
-        Request::get("/basemap/imagery/5/10/20.jpg")
-            .body(Body::empty())
-            .unwrap(),
-    )
-    .await;
-    assert_eq!(st, StatusCode::OK);
-    assert_eq!(body, b"real-jpeg-tile");
+    let request = || {
+        send(
+            &stale_app,
+            Request::get("/basemap/imagery/5/10/20.jpg")
+                .body(Body::empty())
+                .unwrap(),
+        )
+    };
+    let (first, second, third) = tokio::join!(request(), request(), request());
+    for (st, _, body) in [first, second, third] {
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(body, b"real-jpeg-tile");
+    }
     assert_eq!(calls.load(Ordering::SeqCst), 3);
 }
 

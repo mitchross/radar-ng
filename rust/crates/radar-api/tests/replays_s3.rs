@@ -38,7 +38,20 @@ async fn publish_uploads_to_s3_and_the_api_reads_only_from_s3() {
         std::env::set_var("RADAR_TILES_READ_S3", "1");
         std::env::set_var("TILE_DIR", &tiles);
     }
-    assert!(remote::store().is_some());
+    let store = remote::store().unwrap();
+    let key = "conditional-race";
+    let (a, b) = tokio::join!(
+        store.put_immutable(key, b"one", "text/plain"),
+        store.put_immutable(key, b"two", "text/plain")
+    );
+    assert_ne!(a.is_ok(), b.is_ok());
+    let winner = if a.is_ok() { b"one" } else { b"two" };
+    assert_eq!(store.get(key).await.unwrap().unwrap(), winner.to_vec());
+    store
+        .put_immutable(key, winner, "text/plain")
+        .await
+        .unwrap();
+    objects.lock().unwrap().remove("core/conditional-race");
 
     let case = case::find("greenfield-2024").unwrap();
     testkit::synthetic_revision(&tiles, case, "full-1", 3).unwrap();

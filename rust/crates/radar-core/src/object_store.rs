@@ -372,6 +372,8 @@ impl S3Store {
                 headers.insert(CONTENT_TYPE, HeaderValue::from_str(v)?);
             } else if k.eq_ignore_ascii_case("range") {
                 headers.insert(RANGE, HeaderValue::from_str(v)?);
+            } else if k.eq_ignore_ascii_case("if-none-match") {
+                headers.insert("if-none-match", HeaderValue::from_str(v)?);
             }
         }
 
@@ -388,9 +390,25 @@ impl S3Store {
 
     /// Upload `body` to `key`, retrying transport errors, 429 and 5xx (PUT is idempotent).
     pub async fn put(&self, key: &str, body: &[u8], content_type: &str) -> Result<()> {
+        self.put_with_policy(key, body, content_type, false).await
+    }
+
+    /// Create an immutable object. A repeated upload must match byte for byte.
+    /// Requires a store implementing S3 conditional writes (If-None-Match).
+    pub async fn put_immutable(&self, key: &str, body: &[u8], content_type: &str) -> Result<()> {
+        self.put_with_policy(key, body, content_type, true).await
+    }
+
+    async fn put_with_policy(
+        &self,
+        key: &str,
+        body: &[u8],
+        content_type: &str,
+        immutable: bool,
+    ) -> Result<()> {
         let mut attempt = 0;
         loop {
-            let err = match self.put_once(key, body, content_type).await {
+            let err = match self.put_once(key, body, content_type, immutable).await {
                 Ok(()) => return Ok(()),
                 Err(PutError::Fatal(err)) => return Err(err),
                 Err(PutError::Retryable(err)) => err,
@@ -404,10 +422,20 @@ impl S3Store {
         }
     }
 
-    async fn put_once(&self, key: &str, body: &[u8], content_type: &str) -> Result<(), PutError> {
+    async fn put_once(
+        &self,
+        key: &str,
+        body: &[u8],
+        content_type: &str,
+        immutable: bool,
+    ) -> Result<(), PutError> {
         let uri = self.object_canonical_uri(key);
+        let mut extra = vec![("content-type", content_type)];
+        if immutable {
+            extra.push(("if-none-match", "*"));
+        }
         let (url, headers) = self
-            .signed_headers("PUT", &uri, &[], body, &[("content-type", content_type)])
+            .signed_headers("PUT", &uri, &[], body, &extra)
             .map_err(PutError::Fatal)?;
         let resp = self
             .http
@@ -421,6 +449,20 @@ impl S3Store {
         let status = resp.status();
         if status.is_success() {
             return Ok(());
+        }
+        if immutable && status == StatusCode::PRECONDITION_FAILED {
+            if self
+                .get_capped(key, body.len() as u64)
+                .await
+                .map_err(PutError::Retryable)?
+                .as_deref()
+                == Some(body)
+            {
+                return Ok(());
+            }
+            return Err(PutError::Fatal(anyhow::anyhow!(
+                "conflicting immutable S3 object {key}"
+            )));
         }
         let text = resp.text().await.unwrap_or_default();
         let err = anyhow::anyhow!("S3 PUT {key} failed with HTTP {status}: {text}");
