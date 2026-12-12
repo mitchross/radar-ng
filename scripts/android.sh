@@ -71,15 +71,20 @@ run_flow() {
   done
 }
 status=0
-run_flow fast 06-fast-radar || status=1
+run_flow fast 06-fast-radar || {
+  echo "Fast radar failed. Check $out/fast-*/ before retrying." >&2
+  exit 1
+}
 if [[ $replay == true ]]; then
   base=$(node -p "require('./identity').defaultServerUrl")
   curl -fsS --max-time 30 "$base/api/replays" -o "$out/catalogue.json"
   node -e '
     const cases = require(process.argv[1]).cases;
-    for (const id of ["greenfield-2024", "rolling-fork-2023"]) {
-      if (!cases.some(c => c.id === id)) throw Error("Missing published replay " + id);
-    }' "$out/catalogue.json"
+    const missing = ["greenfield-2024", "rolling-fork-2023"].filter(id => !cases.some(c => c.id === id));
+    if (missing.length) {
+      console.error("Fast radar passed. Replay tests blocked by missing cases at " + process.argv[2] + ": " + missing.join(", "));
+      process.exit(2);
+    }' "$out/catalogue.json" "$base/api/replays"
   run_flow greenfield 07-replay -e REPLAY_CASE=Greenfield || status=1
   run_flow rolling-fork 07-replay -e 'REPLAY_CASE=Rolling Fork' || status=1
 fi
