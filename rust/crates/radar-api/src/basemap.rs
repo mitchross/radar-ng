@@ -365,24 +365,29 @@ pub async fn get_imagery(
         return bare_404();
     }
     let key = (zoom, xn, yn);
+    // Serialize lookups per tile, including disk reads and inactivity expiry.
+    let key_lock = state.imagery_cache.key_lock(key);
+    let mut failure = key_lock.lock().await;
     let now = unix_now();
-    let policy = state.imagery_cache.policy();
-    // Fast path: fresh hit in RAM or disk without acquiring the per-key lock.
-    if let Some(hit) = state.imagery_cache.get(key, now)
-        && hit.is_fresh(now, policy)
+    let reader = state.clone();
+    let stale = match tokio::task::spawn_blocking(move || reader.imagery_cache.get(key, now)).await
     {
-        return cached_imagery_response(hit);
+        Ok(Some(hit)) if hit.is_fresh(now, state.imagery_cache.policy()) => {
+            return cached_imagery_response(hit);
+        }
+        Ok(other) => other,
+        Err(_) => return respond::caddy_error(StatusCode::INTERNAL_SERVER_ERROR),
+    };
+    // The weak lock disappears after the last waiter, so later requests can retry.
+    if let Some((status, at)) = *failure
+        && at.elapsed() < Duration::from_secs(2)
+    {
+        return stale
+            .filter(|hit| hit.status == 200)
+            .map_or_else(|| respond::caddy_error(status), cached_imagery_response);
     }
 
-    // Single-flight per-key lock so concurrent misses/refreshes make one upstream request.
-    let key_lock = state.imagery_cache.key_lock(key);
-    let _guard = key_lock.lock().await;
-    let now = unix_now();
-    let stale = match state.imagery_cache.get(key, now) {
-        Some(hit) if hit.is_fresh(now, policy) => return cached_imagery_response(hit),
-        other => other,
-    };
-
+    *failure = None;
     let url = format!(
         "{}{}/{zoom}/{y}/{x}",
         state.config.usgs_imagery_base, USGS_TILE_PATH
@@ -398,7 +403,11 @@ pub async fn get_imagery(
                 stored_at: now,
                 last_access: now,
             };
-            state.imagery_cache.put(key, entry);
+            if let Err(err) =
+                tokio::task::spawn_blocking(move || state.imagery_cache.put(key, entry)).await
+            {
+                tracing::warn!(%err, "imagery cache write failed");
+            }
             image_response(f.body, &forwarded)
         }
         Ok(f) if f.status == StatusCode::NOT_FOUND => {
@@ -409,10 +418,15 @@ pub async fn get_imagery(
                 stored_at: now,
                 last_access: now,
             };
-            state.imagery_cache.put(key, entry);
+            if let Err(err) =
+                tokio::task::spawn_blocking(move || state.imagery_cache.put(key, entry)).await
+            {
+                tracing::warn!(%err, "imagery cache write failed");
+            }
             respond::caddy_error(StatusCode::NOT_FOUND)
         }
         Ok(f) => {
+            *failure = Some((f.status, std::time::Instant::now()));
             // Stale-on-error: serve the stale cached 200 tile if USGS returned 5xx/error.
             if let Some(hit) = stale
                 && hit.status == 200
@@ -422,6 +436,7 @@ pub async fn get_imagery(
             respond::caddy_error(f.status)
         }
         Err(_) => {
+            *failure = Some((StatusCode::BAD_GATEWAY, std::time::Instant::now()));
             // Stale-on-error: serve the stale cached 200 tile if USGS is unreachable.
             if let Some(hit) = stale
                 && hit.status == 200

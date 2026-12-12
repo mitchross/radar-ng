@@ -156,7 +156,7 @@ pub async fn upload(
         let ct = content_type(rel);
         tasks.spawn(async move {
             let data = tokio::fs::read(&path).await?;
-            store.put(&key, &data, ct).await
+            store.put_immutable(&key, &data, ct).await
         });
         bytes += size;
     }
@@ -179,20 +179,20 @@ pub async fn upload(
         );
     }
     let meta_bytes = tokio::fs::read(&meta.1).await?;
-    // Narrows, but cannot close, the race with a second publisher; run one replay Job at a time.
+    // Reject a competing publication. Conditional writes also protect every payload and the marker.
     anyhow::ensure!(
         store.get(&marker_key(case, revision)).await?.is_none(),
         "{case}/{revision} was published by someone else during this upload"
     );
     store
-        .put(
+        .put_immutable(
             &object_key(case, revision, REVISION_FILE),
             &meta_bytes,
             "application/json",
         )
         .await?;
     store
-        .put(&marker_key(case, revision), &meta_bytes, "application/json")
+        .put_immutable(&marker_key(case, revision), &meta_bytes, "application/json")
         .await?;
     forget_usage();
     Ok(json!({

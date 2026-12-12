@@ -293,12 +293,16 @@ fn serve_mock(
     let mut first = String::new();
     reader.read_line(&mut first)?;
     let mut len = 0usize;
+    let mut conditional = false;
     loop {
         let mut line = String::new();
         reader.read_line(&mut line)?;
         let line = line.trim_end();
         if line.is_empty() {
             break;
+        }
+        if line.eq_ignore_ascii_case("if-none-match: *") {
+            conditional = true;
         }
         if let Some((k, v)) = line.split_once(':')
             && k.eq_ignore_ascii_case("content-length")
@@ -321,6 +325,7 @@ fn serve_mock(
     let mut map = objects.lock().unwrap_or_else(|e| e.into_inner());
     let (status, out): (&str, Vec<u8>) = match method {
         _ if map.contains_key(MOCK_FAIL_KEY) => ("500 Internal Server Error", Vec::new()),
+        "PUT" if conditional && map.contains_key(&key) => ("412 Precondition Failed", Vec::new()),
         "PUT" => {
             map.insert(key, body);
             ("200 OK", Vec::new())
