@@ -56,6 +56,28 @@ bash scripts/android.sh --replay
 The script prints a temporary results directory. It retries one ADB disconnect per flow.
 For physical phones use the direct Maestro commands below. GitHub Actions only runs the web replay suite.
 
+### Local iPhone and CarPlay checks
+
+On an Apple Silicon Mac, open an iOS 26 or later iPhone simulator in Xcode.
+From the repository root, run either check or both in sequence.
+
+```bash
+bash scripts/mac.sh ios
+bash scripts/mac.sh carplay
+bash scripts/mac.sh both
+```
+
+Set `SIMULATOR_UDID` if more than one iPhone is booted. The iPhone check uses
+Node and Maestro and **clears the simulated app’s data**. It reuses the installed
+app. If absent, or with `BUILD_IOS=1`, the existing iOS script runs Expo prebuild,
+CocoaPods and Xcode unless `SKIP_BUILD=1` selects a cached build. Install Bun and
+CocoaPods for that build. The fast radar flow is independent of replay publication.
+
+The CarPlay check requires ripgrep and compiles the standalone driving preview
+for the iPhone simulator. It tests route search, maneuvers, stale GPS, cancellation
+and live radar. It does not validate a CarPlay entitlement or external display.
+See [CarPlay simulator setup](carplay-watch-setup.md#carplay-simulators).
+
 ### Collect Android evidence
 
 The script saves logs and screenshots to a folder. Run it from `frontend/`. Set `ANDROID_SERIAL` if more than one device is plugged in.

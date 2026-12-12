@@ -3,7 +3,7 @@ name: fast radar status line, layers and relaunch (#252)
 ---
 # Drives the parts of #252 that need no human eye. Smoothness, overlay order and
 # "fills back in quickly after a pan" stay human checks (docs/app/phone-acceptance.md).
-# Not run on a device when written. Fast radar is on by default (fastRadar = "1").
+# Fast radar is on by default (fastRadar = "1").
 # Run with rain over the phone's location, or set a rainy city first.
 - launchApp:
     clearState: true
@@ -26,12 +26,7 @@ name: fast radar status line, layers and relaunch (#252)
     file: common/open-tab.yaml
     env:
       TAB: Settings
-- scrollUntilVisible:
-    element: "Fast radar \\(GPU\\)"
-    direction: DOWN
-- assertVisible: "In-map: [1-9][0-9]* frames.*"
-- assertVisible: ".*no errors.*"
-- assertNotVisible: ".*fallback:.*"
+- runFlow: common/check-fast-radar.yaml
 - takeScreenshot: fast-radar-status
 # Air Quality and Wind: no crash. A crash shows up as a failed assert on the next screen.
 - runFlow:
@@ -39,12 +34,24 @@ name: fast radar status line, layers and relaunch (#252)
     env:
       TAB: Radar
 - tapOn: "Choose radar layer"
+- scrollUntilVisible:
+    element: "Air Quality radar layer"
+    direction: DOWN
+    visibilityPercentage: 50
 - tapOn: "Air Quality radar layer"
 - takeScreenshot: fast-radar-air-quality
 - tapOn: "Choose radar layer"
+- scrollUntilVisible:
+    element: "Wind radar layer"
+    direction: DOWN
+    visibilityPercentage: 50
 - tapOn: "Wind radar layer"
 - takeScreenshot: fast-radar-wind
 - tapOn: "Choose radar layer"
+- scrollUntilVisible:
+    element: "Radar radar layer"
+    direction: DOWN
+    visibilityPercentage: 50
 - tapOn: "Radar radar layer"
 - assertVisible: "Choose radar layer"
 # Kill and relaunch: radar draws again.
@@ -66,8 +73,4 @@ name: fast radar status line, layers and relaunch (#252)
     file: common/open-tab.yaml
     env:
       TAB: Settings
-- scrollUntilVisible:
-    element: "Fast radar \\(GPU\\)"
-    direction: DOWN
-- assertVisible: "In-map: [1-9][0-9]* frames.*"
-- assertVisible: ".*no errors.*"
+- runFlow: common/check-fast-radar.yaml
