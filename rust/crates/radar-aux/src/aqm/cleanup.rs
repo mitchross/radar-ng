@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use chrono::{DateTime, Utc};
+use radar_core::manifest::packed::run_of_bucket;
 use radar_core::manifest::read_manifest;
 use radar_types::payloads::airquality::AqmCleanupResult;
 
@@ -114,18 +115,21 @@ fn cleanup_aqm_layer_s3(
                 .strip_suffix(".rtb")
                 .or_else(|| rel.strip_suffix(".bucket.json"))
                 .unwrap_or("");
-            if stem.is_empty() || current_run == Some(stem) {
-                continue;
-            }
-            if let Some(run_dt) = parse_run_id(stem)
-                && unix_secs_of(&run_dt) < cutoff
-            {
+            if packed_bucket_expired(stem, current_run, cutoff) {
                 let _ = s3.delete_blocking(&obj.key);
                 removed += 1;
             }
         }
     }
     removed
+}
+
+/// Whether packed bucket `id` (a run id, or a run's part `<run>.p<k>`) is past `cutoff` and not the current run.
+fn packed_bucket_expired(id: &str, current_run: Option<&str>, cutoff: f64) -> bool {
+    let run = run_of_bucket(id);
+    !id.is_empty()
+        && current_run != Some(run)
+        && parse_run_id(run).is_some_and(|t| unix_secs_of(&t) < cutoff)
 }
 
 /// Keeps only the newest run's download cache. The workflow always runs cleanup last, and the newest run is
@@ -170,4 +174,28 @@ fn unix_secs(t: SystemTime) -> f64 {
 
 fn unix_secs_of(dt: &DateTime<Utc>) -> f64 {
     dt.timestamp_micros() as f64 / 1_000_000.0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn packed_parts_expire_with_their_run() {
+        let cutoff = unix_secs_of(&parse_run_id("20261211_00").unwrap());
+        for id in ["20261129_06", "20261129_06.p1", "20261129_06.p12"] {
+            assert!(
+                packed_bucket_expired(id, Some("20261211_12"), cutoff),
+                "{id}"
+            );
+        }
+        assert!(!packed_bucket_expired(
+            "20261129_06.p2",
+            Some("20261129_06"),
+            cutoff
+        ));
+        assert!(!packed_bucket_expired("20261211_12.p1", None, cutoff));
+        assert!(!packed_bucket_expired("not-a-run.p1", None, cutoff));
+        assert!(!packed_bucket_expired("", None, cutoff));
+    }
 }
