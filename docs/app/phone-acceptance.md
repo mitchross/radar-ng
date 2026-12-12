@@ -40,6 +40,22 @@ bun run ios:ipa
 
 Install the IPA on the iPhone. Setup is in [running-the-app.md](running-the-app.md).
 
+### Repeat the Android checks locally
+
+With a release build installed on a running emulator, run these from the repository root.
+Use Bash, Node, adb, Maestro and GNU coreutils (for timeout or gtimeout). No rebuild or GitHub runner is needed.
+**Each flow clears Radar app data on the selected emulator.** The helper skips physical phones.
+If several emulators are running, set `ANDROID_SERIAL` to one listed by `adb devices`.
+
+```bash
+bash scripts/android.sh
+# After the server lists both storms, include the two replay flows too.
+bash scripts/android.sh --replay
+```
+
+The script prints a temporary results directory. It retries one ADB disconnect per flow.
+For physical phones use the direct Maestro commands below. GitHub Actions only runs the web replay suite.
+
 ### Collect Android evidence
 
 The script saves logs and screenshots to a folder. Run it from `frontend/`. Set `ANDROID_SERIAL` if more than one device is plugged in.

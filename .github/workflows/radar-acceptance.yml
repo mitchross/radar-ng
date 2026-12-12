@@ -1,16 +1,10 @@
-name: Radar acceptance
+name: Web replay acceptance
 on:
-  workflow_dispatch:
-    inputs:
-      replay:
-        description: Include both published storms on web and Android
-        type: boolean
-        default: true
+  workflow_dispatch: {}
 permissions:
   contents: read
 jobs:
   web:
-    if: inputs.replay
     runs-on: ubuntu-latest
     timeout-minutes: 55
     defaults:
@@ -31,47 +25,4 @@ jobs:
         with:
           name: replay-web
           path: web/e2e/results
-          retention-days: 7
-  android:
-    runs-on: ubuntu-latest
-    timeout-minutes: 75
-    steps:
-      - uses: actions/checkout@v7
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: 1.4.5
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '17'
-      - name: Build release APK with Expo's local debug signing
-        working-directory: frontend
-        run: |
-          bun install --frozen-lockfile
-          bunx expo prebuild --platform android --clean --no-install
-          cd android
-          ./gradlew :app:assembleRelease -PreactNativeArchitectures=x86_64 --no-daemon
-      - name: Install Maestro and enable emulator acceleration
-        run: |
-          curl -fsSL https://get.maestro.mobile.dev -o "$RUNNER_TEMP/install-maestro"
-          bash "$RUNNER_TEMP/install-maestro"
-          echo "$HOME/.maestro/bin" >> "$GITHUB_PATH"
-          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
-          sudo udevadm control --reload-rules
-          sudo udevadm trigger --name-match=kvm
-      - uses: reactivecircus/android-emulator-runner@v2
-        env:
-          REPLAY: ${{ inputs.replay }}
-        with:
-          api-level: 35
-          arch: x86_64
-          target: google_apis
-          profile: pixel_6
-          disable-animations: true
-          script: bash .github/scripts/radar-android.sh
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: radar-android
-          path: frontend/acceptance-results
           retention-days: 7
