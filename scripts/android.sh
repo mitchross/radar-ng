@@ -1,18 +1,38 @@
 #!/usr/bin/env bash
 set -euo pipefail
-cd frontend
-# Keep each invocation isolated so an old disconnect never triggers a retry.
-mkdir -p acceptance-results
-out=$(mktemp -d "$PWD/acceptance-results/run.XXXXXXXX")
-serial=${ANDROID_SERIAL:-$(adb get-serialno)}
+# Run against an existing local emulator. Maestro clears Radar's app data.
+cd "$(dirname "$0")/../frontend"
+case ${1:-} in
+  "") replay=false ;;
+  --replay) replay=true ;;
+  *) echo "Usage: bash scripts/android.sh [--replay]" >&2; exit 2 ;;
+esac
+for tool in adb maestro node; do
+  command -v "$tool" >/dev/null || { echo "Missing $tool on PATH" >&2; exit 1; }
+done
+timer=$(command -v timeout || command -v gtimeout) || {
+  echo "Install GNU coreutils for timeout (gtimeout on macOS)." >&2
+  exit 1
+}
+serial=${ANDROID_SERIAL:-}
+if [[ -z $serial ]]; then
+  serial=$(adb devices | awk '$1 ~ /^emulator-[0-9]+$/ && $2 == "device" { print $1 }')
+fi
+if [[ ! $serial =~ ^emulator-[0-9]+$ ]]; then
+  echo "Start one Android emulator or select one with ANDROID_SERIAL=emulator-5554." >&2
+  adb devices >&2
+  exit 1
+fi
 export ANDROID_SERIAL="$serial"
 id=$(node -p "require('./identity').androidPackage")
+out=$(mktemp -d "${TMPDIR:-/tmp}/radar-android.XXXXXXXX")
+echo "Device: $serial. Maestro clears $id app data. Results: $out"
 
 wait_ready() {
   local boot
   for _ in {1..30}; do
-    boot=$(timeout 3 adb shell getprop sys.boot_completed 2>/dev/null) || boot=""
-    if [[ ${boot//$'\r'/} == 1 ]] && timeout 3 adb shell pm path android 2>/dev/null | grep -q '^package:'; then
+    boot=$("$timer" 3 adb shell getprop sys.boot_completed 2>/dev/null) || boot=""
+    if [[ ${boot//$'\r'/} == 1 ]] && "$timer" 3 adb shell pm path android 2>/dev/null | grep -q '^package:'; then
       return 0
     fi
     sleep 1
@@ -21,9 +41,12 @@ wait_ready() {
   return 1
 }
 
-trap 'timeout 10 adb logcat -d | grep -iE "inmap|maplibre|AndroidRuntime" > "$out/radar.log" || true' EXIT
+trap '"$timer" 10 adb logcat -d | grep -iE "inmap|maplibre|AndroidRuntime" > "$out/radar.log" || true' EXIT
 wait_ready
-adb install -r android/app/build/outputs/apk/release/app-release.apk
+if ! "$timer" 8 adb shell pm path "$id" | grep -q '^package:'; then
+  echo "Install $id first. See docs/app/phone-acceptance.md." >&2
+  exit 1
+fi
 
 run_flow() {
   local label=$1 flow=$2 attempt dir
@@ -41,15 +64,15 @@ run_flow() {
       return 1
     fi
     echo "Maestro lost $serial during $label. Waiting for ADB before one retry." >&2
-    if ! timeout 3 adb get-state 2>/dev/null | grep -qx device; then
-      timeout 5 adb reconnect || true
+    if ! "$timer" 3 adb get-state 2>/dev/null | grep -qx device; then
+      "$timer" 5 adb reconnect || true
     fi
     wait_ready || return 1
   done
 }
 status=0
 run_flow fast 06-fast-radar || status=1
-if [[ ${REPLAY:-false} == true ]]; then
+if [[ $replay == true ]]; then
   base=$(node -p "require('./identity').defaultServerUrl")
   curl -fsS --max-time 30 "$base/api/replays" -o "$out/catalogue.json"
   node -e '
