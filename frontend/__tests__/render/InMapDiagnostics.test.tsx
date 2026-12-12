@@ -1,7 +1,7 @@
 import { act, renderHook, waitFor } from "@testing-library/react-native";
 import { clearInMapCache, createInMapEngine, type EngineFrame, type EngineInput } from "../../src/components/map/inMapRadarEngine";
-import { useInMapSummary } from "../../src/hooks/useInMapStats";
-import { inMapStats, recordInMapTile, resetInMapStats } from "../../src/lib/inMapDiag";
+import { useInMapFrameState, useInMapSummary } from "../../src/hooks/useInMapStats";
+import { inMapStats, patchInMapStats, recordInMapTile, resetInMapStats } from "../../src/lib/inMapDiag";
 import * as disk from "../../src/lib/inMapRadarDisk";
 import type { PackedFrameLocation } from "../../src/lib/packed";
 
@@ -83,6 +83,15 @@ describe("In-map diagnostics in Settings", () => {
   beforeEach(() => {
     clearInMapCache();
     jest.clearAllMocks();
+  });
+
+  it("signals readiness only after commit and exposes fallback even with cached frames", async () => {
+    const view = await renderHook(() => useInMapFrameState());
+    expect(view.result.current).toBe("pending");
+    await act(async () => patchInMapStats({ framesCommitted: 1 }));
+    await waitFor(() => expect(view.result.current).toBe("ready"));
+    await act(async () => patchInMapStats({ fallback: "verify: no file on disk" }));
+    await waitFor(() => expect(view.result.current).toBe("fallback"));
   });
 
   it("repaints a Settings screen that is mounted while the engine works", async () => {

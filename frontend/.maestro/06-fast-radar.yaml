@@ -17,10 +17,12 @@ name: fast radar status line, layers and relaunch (#252)
 - extendedWaitUntil:
     visible: "Choose radar layer"
     timeout: 30000
+# Keep the renderer focused until a frame commits or Settings can explain fallback.
+- extendedWaitUntil:
+    visible:
+      id: "radar-close-(ready|fallback)"
+    timeout: 30000
 - takeScreenshot: fast-radar-map
-# Let tiles arrive, then read the status line under Fast radar in Settings.
-- waitForAnimationToEnd:
-    timeout: 15000
 - tapOn: "Close radar"
 - runFlow:
     file: common/open-tab.yaml
@@ -65,8 +67,11 @@ name: fast radar status line, layers and relaunch (#252)
 - extendedWaitUntil:
     visible: "Choose radar layer"
     timeout: 30000
-- waitForAnimationToEnd:
-    timeout: 15000
+# Keep the renderer focused until a frame commits or Settings can explain fallback.
+- extendedWaitUntil:
+    visible:
+      id: "radar-close-(ready|fallback)"
+    timeout: 30000
 - takeScreenshot: fast-radar-relaunch
 - tapOn: "Close radar"
 - runFlow:

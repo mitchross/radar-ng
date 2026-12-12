@@ -40,6 +40,15 @@ bun run ios:ipa
 
 Install the IPA on the iPhone. Setup is in [running-the-app.md](running-the-app.md).
 
+### Fast radar on both platforms
+
+Use a build from the same checkout as the flow. Older builds lack the frame
+signal. Reinstall the Android build or run `BUILD_IOS=1 bash scripts/mac.sh ios`
+once after updating. The flow waits up to 30 seconds on the map for a committed
+frame or raster fallback on each launch. If it times out, open Settings and
+capture both lines under Fast radar. If it reports fallback, the Settings
+assertions still fail.
+
 ### Repeat the Android checks locally
 
 With a release build installed on a running emulator, run these from the repository root.
