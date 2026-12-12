@@ -7,8 +7,6 @@ appId: ${APP_ID}
     direction: DOWN
     visibilityPercentage: 50
     centerElement: true
-- extendedWaitUntil:
-    visible: ".*In-map: [1-9][0-9]* frames.*"
-    timeout: 10000
+- assertVisible: ".*In-map: [1-9][0-9]* frames.*"
 - assertVisible: ".*no errors.*"
 - assertNotVisible: ".*fallback:.*"

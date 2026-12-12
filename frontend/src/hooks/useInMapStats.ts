@@ -11,3 +11,11 @@ const summaryText = () => formatInMapSummary(inMapStats).join("\n");
 export function useInMapSummary(): string[] {
   return useSyncExternalStore(subscribeInMapStats, summaryText).split("\n");
 }
+
+// Only re-render the map when the first frame arrives or fallback changes.
+// Leaving Radar pauses the engine, so UI tests need this signal before navigating away.
+const frameState = () => inMapStats.fallback ? "fallback" : inMapStats.framesCommitted > 0 ? "ready" : "pending";
+
+export function useInMapFrameState() {
+  return useSyncExternalStore(subscribeInMapStats, frameState);
+}

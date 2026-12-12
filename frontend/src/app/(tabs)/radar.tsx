@@ -43,6 +43,7 @@ import { StormCellSheet, WarningSheet } from "../../components/map/FeatureSheets
 import type { StormCellInfo } from "../../lib/stormTracks";
 import { WindParticlesOverlay, useSharedCamera } from "../../components/map/WindParticlesOverlay";
 import { WeatherAnchor } from "../../components/map/RasterFrameCarousel";
+import { useInMapFrameState } from "../../hooks/useInMapStats";
 import { InMapPackedRadar } from "../../components/map/InMapPackedRadar";
 import { SatelliteOverlay } from "../../components/map/SatelliteOverlay";
 import { DEFAULTS, MAP_CHROME_MAX_FONT_SCALE } from "../../lib/constants";
@@ -154,6 +155,7 @@ export default function RadarScreen() {
   );
   // Radar frames with packed tiles draw through InMapPackedRadar; the rest stay MapLibre rasters.
   const packed = usePackedFrames();
+  const frameState = useInMapFrameState();
   // Set while In-map has drawn nothing it can show (no frame in time, or a file missing): the
   // raster overlays then draw every frame, as with Fast radar off, and In-map keeps trying behind them.
   const [inMapFallback, setInMapFallback] = useState<string | null>(null);
@@ -242,6 +244,7 @@ export default function RadarScreen() {
           style={({ pressed }) => [styles.closeButton, pressed ? { opacity: 0.55 } : null]}
           accessibilityRole="button"
           accessibilityLabel="Close radar"
+          testID={`radar-close-${packed ? frameState : "pending"}`}
         >
           <SymbolView name={{ ios: "xmark", android: "close" }} size={17} tintColor="#1a2030" weight="bold" />
         </Pressable>
