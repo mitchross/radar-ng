@@ -1,16 +1,51 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd frontend
-out="$PWD/acceptance-results"
-mkdir -p "$out"
-trap 'adb logcat -d | grep -iE "inmap|maplibre|AndroidRuntime" > "$out/radar.log" || true' EXIT
-adb install -r android/app/build/outputs/apk/release/app-release.apk
+# Keep each invocation isolated so an old disconnect never triggers a retry.
+mkdir -p acceptance-results
+out=$(mktemp -d "$PWD/acceptance-results/run.XXXXXXXX")
+serial=${ANDROID_SERIAL:-$(adb get-serialno)}
+export ANDROID_SERIAL="$serial"
 id=$(node -p "require('./identity').androidPackage")
+
+wait_ready() {
+  local boot
+  for _ in {1..30}; do
+    boot=$(timeout 3 adb shell getprop sys.boot_completed 2>/dev/null) || boot=""
+    if [[ ${boot//$'\r'/} == 1 ]] && timeout 3 adb shell pm path android 2>/dev/null | grep -q '^package:'; then
+      return 0
+    fi
+    sleep 1
+  done
+  echo "Android device $serial is unavailable" >&2
+  return 1
+}
+
+trap 'timeout 10 adb logcat -d | grep -iE "inmap|maplibre|AndroidRuntime" > "$out/radar.log" || true' EXIT
+wait_ready
+adb install -r android/app/build/outputs/apk/release/app-release.apk
+
 run_flow() {
-  local label=$1 flow=$2
+  local label=$1 flow=$2 attempt dir
   shift 2
-  maestro test --test-output-dir "$out/$label" --debug-output "$out/$label" \
-    -e APP_ID="$id" "$@" ".maestro/$flow.yaml"
+  for attempt in 1 2; do
+    dir="$out/$label-$attempt"
+    mkdir -p "$dir" || return 1
+    if maestro --device "$serial" test --test-output-dir "$dir" --debug-output "$dir" \
+      -e APP_ID="$id" "$@" ".maestro/$flow.yaml"; then
+      return 0
+    fi
+    # Maestro reports the transport failure in its debug log, not stdout.
+    if [[ $attempt == 2 ]] || ! grep -rFq --include=maestro.log \
+      "Command failed (host:transport:$serial): device offline" "$dir"; then
+      return 1
+    fi
+    echo "Maestro lost $serial during $label. Waiting for ADB before one retry." >&2
+    if ! timeout 3 adb get-state 2>/dev/null | grep -qx device; then
+      timeout 5 adb reconnect || true
+    fi
+    wait_ready || return 1
+  done
 }
 status=0
 run_flow fast 06-fast-radar || status=1
