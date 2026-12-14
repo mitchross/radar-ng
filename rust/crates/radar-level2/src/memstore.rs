@@ -47,6 +47,11 @@ impl MemoryStore {
         list.sort_by_key(|s| std::cmp::Reverse(s.scan_end));
     }
 
+    #[cfg(test)]
+    pub fn demand_until(&self, station: &str) -> Option<DateTime<Utc>> {
+        self.guard().unwrap().stations.get(station).copied()
+    }
+
     pub fn set_health(&self, station: &str, health: Health) {
         self.inner
             .lock()

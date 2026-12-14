@@ -889,6 +889,27 @@ async fn out_of_range_and_unhealthy_stations_fall_back_with_a_reason() {
         (body["state"].as_str(), body["reason"].as_str()),
         (Some("fallback"), Some("late"))
     );
+    assert_eq!(
+        r.mem.demand_until("KGRR"),
+        Some(r.now() + TimeDelta::seconds(600))
+    );
+    r.advance(601);
+    let (_, body) = r.submit("classic").await;
+    assert_eq!(body["reason"], "late");
+    assert_eq!(
+        r.mem.demand_until("KGRR"),
+        Some(r.now() + TimeDelta::seconds(600))
+    );
+    r.mem.set_health(
+        "KGRR",
+        Health {
+            active: true,
+            low_sweep_end: Some(r.now()),
+            ..Health::default()
+        },
+    );
+    let (_, body) = r.submit("classic").await;
+    assert_eq!(body["state"], "pending");
     assert!(matches!(
         r.service
             .submit(RawView {

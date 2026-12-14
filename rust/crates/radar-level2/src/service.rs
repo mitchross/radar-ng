@@ -188,12 +188,14 @@ impl Level2Service {
         }
         let mut reason = "late";
         let mut chosen = None;
+        let mut retry = None;
         for site in candidates {
             let health = self.index.health(&site.id).await?;
             let r = health.report(now);
             match r.state {
                 State::Healthy | State::Unknown | State::Warming => {
                     if r.source_unreachable && !r.eligible {
+                        retry.get_or_insert(site.id.as_str());
                         reason = "source_unreachable";
                         continue;
                     }
@@ -202,6 +204,7 @@ impl Level2Service {
                 }
                 State::FutureClock => reason = "future_clock",
                 State::Late => {
+                    retry.get_or_insert(site.id.as_str());
                     reason = if r.source_unreachable {
                         "source_unreachable"
                     } else {
@@ -211,6 +214,10 @@ impl Level2Service {
             }
         }
         let Some(station) = chosen else {
+            // Without demand the pool stops polling, so a late station cannot recover.
+            if let Some(station) = retry {
+                self.store.touch_station(station, now).await?;
+            }
             return Ok(reply(200, fallback(reason, None)));
         };
         if !self.store.touch_station(&station, now).await? {
