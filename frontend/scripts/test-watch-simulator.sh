@@ -28,7 +28,7 @@ else
   ruby scripts/prepare-watch-tests.rb
 fi
 swiftc targets/watch/WatchAPI.swift targets/watch/WatchForecastPresentation.swift \
-  tests/watch/PresentationChecks.swift -o "$WATCH_QA_OUTPUT/presentation-checks"
+  targets/_shared/RadarShared.swift tests/watch/PresentationChecks.swift -o "$WATCH_QA_OUTPUT/presentation-checks"
 "$WATCH_QA_OUTPUT/presentation-checks"
 xcrun simctl bootstatus "$WATCH_SIMULATOR_UDID" -b
 # Start the permission-denial scenario from a known authorization state.

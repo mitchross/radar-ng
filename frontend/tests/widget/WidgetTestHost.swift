@@ -34,7 +34,7 @@ struct WidgetTestHost: App {
                 let outside = await RadarSnapshot.load(at: CLLocationCoordinate2D(latitude: 51.5, longitude: 0))
                 precondition(outside.image == nil)
                 let start = Date()
-                entry = await RadarSnapshot.load(at: CLLocationCoordinate2D(latitude: 42.9634, longitude: -85.6681))
+                entry = await RadarSnapshot.load(at: CLLocationCoordinate2D(latitude: 42.9634, longitude: -85.6681), place: "Grand Rapids")
                 let passed = entry.image != nil && entry.observedAt != nil
                 result = passed ? "PASS · \(String(format: "%.2f", Date().timeIntervalSince(start)))s" : "FAIL · \(entry.message)"
                 let directory = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]

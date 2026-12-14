@@ -22,7 +22,7 @@ xcrun --sdk iphonesimulator swiftc -parse-as-library -D WIDGET_TEST_HOST \
   -sdk "$(xcrun --sdk iphonesimulator --show-sdk-path)" \
   -target arm64-apple-ios26.0-simulator \
   targets/radar-widget/RadarWidget.swift targets/radar-widget/RadarSnapshot.swift \
-  tests/widget/WidgetTestHost.swift -o "$WIDGET_TEST_APP/WidgetTestHost"
+  targets/_shared/RadarShared.swift tests/widget/WidgetTestHost.swift -o "$WIDGET_TEST_APP/WidgetTestHost"
 codesign --force --sign - "$WIDGET_TEST_APP"
 xcrun simctl install "$IOS_SIMULATOR_UDID" "$WIDGET_TEST_APP"
 WIDGET_TEST_DATA="$(xcrun simctl get_app_container "$IOS_SIMULATOR_UDID" com.vanillax.radar-widget-tests data)"

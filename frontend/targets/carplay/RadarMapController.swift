@@ -33,7 +33,7 @@ final class RadarMapController: UIViewController {
     private var arrowStepAt: Date?
     /// Outcome of each radar tile MapKit asked for; the status button reads the ones in view.
     private var tileStatuses: [RadarMapViewport.Tile: RadarTileStatus] = [:]
-    private var wasNavigating = false
+    private var previousPhase = RadarDrivingSession.Phase.browsing
 
     init(dashboard: Bool = false, driving: RadarDrivingSession? = nil) {
         self.dashboard = dashboard
@@ -69,7 +69,7 @@ final class RadarMapController: UIViewController {
             mapButton("plus") { [weak self] in self?.zoom(levels: RadarMapViewport.zoomStep) },
             mapButton("minus") { [weak self] in self?.zoom(levels: -RadarMapViewport.zoomStep) },
             mapButton("arrow.up.and.down.and.arrow.left.and.right") { [weak self] in
-                self?.template?.showPanningInterface(animated: true)
+                self?.template?.showPanningInterface(animated: !UIAccessibility.isReduceMotionEnabled)
             },
         ]
         buttonState = nil  // a new template has no buttons yet
@@ -121,22 +121,24 @@ final class RadarMapController: UIViewController {
             if driving.phase == .preview, let routeOverlay {
                 followsLocation = false
                 mapView.setVisibleMapRect(routeOverlay.boundingMapRect,
-                    edgePadding: UIEdgeInsets(top: 90, left: 90, bottom: 100, right: 70), animated: true)
+                    edgePadding: UIEdgeInsets(top: 90, left: 90, bottom: 100, right: 70), animated: !UIAccessibility.isReduceMotionEnabled)
             }
         }
+        let returning = driving.phase == .browsing && previousPhase != .browsing
+        if returning { recenter() }
         // Follow only fixes navigation accepts, but center once on the first fix of any quality.
         let fix = driving.hasUsableLocation ? driving.location : (hasCentered ? nil : driving.displayLocation)
-        if followsLocation, let location = fix {
-            if driving.phase == .navigating && !wasNavigating {
-                setSpan(RadarMapViewport.navigationSpanMeters, around: location.coordinate, animated: true)
+        if followsLocation, !returning, let location = fix {
+            if driving.phase == .navigating && previousPhase != .navigating {
+                setSpan(RadarMapViewport.navigationSpanMeters, around: location.coordinate, animated: !UIAccessibility.isReduceMotionEnabled)
                 hasCentered = true
             } else if !hasCentered {
                 setSpan(RadarMapViewport.resetSpanMeters(navigating: false, dashboard: dashboard),
                         around: location.coordinate, animated: false)
                 hasCentered = true
-            } else { mapView.setCenter(location.coordinate, animated: true) }
+            } else { mapView.setCenter(location.coordinate, animated: !UIAccessibility.isReduceMotionEnabled) }
         }
-        wasNavigating = driving.phase == .navigating
+        previousPhase = driving.phase
         updateNavigation()
         updateButtons()
     }
@@ -146,11 +148,14 @@ final class RadarMapController: UIViewController {
         followsLocation = true
         panOrigin = nil
         zoomOrigin = nil
-        if template?.isPanningInterfaceVisible == true { template?.dismissPanningInterface(animated: true) }
-        guard let location = driving.location ?? driving.displayLocation ?? mapView.userLocation.location,
-              RadarRouteProgress.isValidFix(location) else { return }
+        if template?.isPanningInterfaceVisible == true { template?.dismissPanningInterface(animated: !UIAccessibility.isReduceMotionEnabled) }
+        guard let location = [driving.location, driving.displayLocation, mapView.userLocation.location]
+            .compactMap({ $0 }).first(where: { RadarRouteProgress.isValidFix($0) }) else {
+            hasCentered = false
+            return
+        }
         let span = RadarMapViewport.resetSpanMeters(navigating: driving.phase == .navigating, dashboard: dashboard)
-        setSpan(span, around: location.coordinate, animated: true)
+        setSpan(span, around: location.coordinate, animated: !UIAccessibility.isReduceMotionEnabled)
         hasCentered = true
     }
 
@@ -181,7 +186,7 @@ final class RadarMapController: UIViewController {
         zoomOrigin = nil
         let rect = mapView.visibleMapRect
         setWidth(widthMeters(of: rect) / pow(2, levels), anchor: MKMapPoint(x: rect.midX, y: rect.midY),
-                 in: rect, animated: true)
+                 in: rect, animated: !UIAccessibility.isReduceMotionEnabled)
     }
 
     private func record(_ path: MKTileOverlayPath, _ status: RadarTileStatus) {
@@ -212,13 +217,13 @@ final class RadarMapController: UIViewController {
                                 muted: driving.muted, panning: template.isPanningInterfaceVisible)
         guard state != buttonState else { return }
         buttonState = state
-        template.automaticallyHidesNavigationBar = driving.phase == .navigating
+        template.automaticallyHidesNavigationBar = driving.phase == .navigating && !state.panning
         if template.isPanningInterfaceVisible {
             template.leadingNavigationBarButtons = [
                 CPBarButton(title: "Done") { [weak self] _ in
-                    self?.template?.dismissPanningInterface(animated: true)
+                    self?.template?.dismissPanningInterface(animated: !UIAccessibility.isReduceMotionEnabled)
                 },
-                CPBarButton(title: "Center") { [weak self] _ in
+                CPBarButton(title: "Recenter") { [weak self] _ in
                     self?.recenter()
                 },
             ]
@@ -227,10 +232,11 @@ final class RadarMapController: UIViewController {
             ]
             return
         }
-        let search = CPBarButton(title: "Search") { [weak self] _ in self?.showSearch() }
+        let search = CPBarButton(title: driving.phase == .browsing ? "Navigate" : "Search") { [weak self] _ in self?.showSearch() }
         if driving.phase == .navigating || driving.phase == .preview {
-            template.leadingNavigationBarButtons = [search, CPBarButton(title: "End") { [weak self] _ in
-                self?.template?.hideTripPreviews(); self?.driving.endNavigation()
+            template.leadingNavigationBarButtons = [search, CPBarButton(title: driving.phase == .preview ? "Cancel" : "End") { [weak self] _ in
+                self?.template?.hideTripPreviews()
+                self?.driving.endNavigation()
             }]
         } else { template.leadingNavigationBarButtons = [search] }
         template.trailingNavigationBarButtons = [
@@ -250,16 +256,16 @@ final class RadarMapController: UIViewController {
         let toggle = CPListItem(text: radarVisible ? "Hide radar" : "Show radar", detailText: nil)
         toggle.handler = { [weak self] _, done in
             self?.radarVisible.toggle(); self?.sync()
-            self?.interfaceController?.popTemplate(animated: true, completion: nil); done()
+            self?.interfaceController?.popTemplate(animated: !UIAccessibility.isReduceMotionEnabled, completion: nil); done()
         }
         let list = CPListTemplate(title: "Radar", sections: [CPListSection(items: [status, refresh, toggle])])
-        interfaceController?.pushTemplate(list, animated: true, completion: nil)
+        interfaceController?.pushTemplate(list, animated: !UIAccessibility.isReduceMotionEnabled, completion: nil)
     }
 
     func showSearch() {
         let search = CPSearchTemplate()
         search.delegate = self
-        interfaceController?.pushTemplate(search, animated: true, completion: nil)
+        interfaceController?.pushTemplate(search, animated: !UIAccessibility.isReduceMotionEnabled, completion: nil)
     }
 
     private func cancelSearch() {
@@ -272,10 +278,10 @@ final class RadarMapController: UIViewController {
     private func showError(_ error: Error) {
         let alert = CPAlertTemplate(titleVariants: [error.localizedDescription], actions: [
             CPAlertAction(title: "OK", style: .default) { [weak self] _ in
-                self?.interfaceController?.dismissTemplate(animated: true, completion: nil)
+                self?.interfaceController?.dismissTemplate(animated: !UIAccessibility.isReduceMotionEnabled, completion: nil)
             },
         ])
-        interfaceController?.presentTemplate(alert, animated: true, completion: nil)
+        interfaceController?.presentTemplate(alert, animated: !UIAccessibility.isReduceMotionEnabled, completion: nil)
     }
 
     private func preview(_ destination: MKMapItem, completion: @escaping () -> Void) {
@@ -286,7 +292,7 @@ final class RadarMapController: UIViewController {
             do {
                 try await self.driving.preview(destination: destination)
                 try Task.checkCancellation()
-                self.interfaceController?.popToRootTemplate(animated: true, completion: nil)
+                self.interfaceController?.popToRootTemplate(animated: !UIAccessibility.isReduceMotionEnabled, completion: nil)
                 guard let trip = self.makeTrip() else { return }
                 self.trip = trip
                 self.template?.showTripPreviews([trip], textConfiguration: nil)
@@ -433,7 +439,7 @@ extension RadarMapController: CPMapTemplateDelegate {
             try driving.startNavigation()
             followsLocation = true
             if let location = driving.location {
-                setSpan(RadarMapViewport.navigationSpanMeters, around: location.coordinate, animated: true)
+                setSpan(RadarMapViewport.navigationSpanMeters, around: location.coordinate, animated: !UIAccessibility.isReduceMotionEnabled)
             }
         } catch { showError(error) }
     }
@@ -441,7 +447,7 @@ extension RadarMapController: CPMapTemplateDelegate {
     func mapTemplate(_ mapTemplate: CPMapTemplate, shouldShowNotificationFor maneuver: CPManeuver) -> Bool { true }
     func mapTemplate(_ mapTemplate: CPMapTemplate, shouldUpdateNotificationFor maneuver: CPManeuver,
                      with travelEstimates: CPTravelEstimates) -> Bool { true }
-    func mapTemplateDidShowPanningInterface(_ mapTemplate: CPMapTemplate) { followsLocation = false; updateButtons() }
+    func mapTemplateDidShowPanningInterface(_ mapTemplate: CPMapTemplate) { updateButtons() }
     func mapTemplateDidDismissPanningInterface(_ mapTemplate: CPMapTemplate) {
         panOrigin = nil; zoomOrigin = nil; updateButtons()
     }
@@ -455,7 +461,7 @@ extension RadarMapController: CPMapTemplateDelegate {
         if direction.contains(.right) { center.x += rect.width * step }
         if direction.contains(.up) { center.y -= rect.height * step }
         if direction.contains(.down) { center.y += rect.height * step }
-        mapView.setCenter(center.coordinate, animated: true)
+        mapView.setCenter(center.coordinate, animated: !UIAccessibility.isReduceMotionEnabled)
     }
     func mapTemplate(_ mapTemplate: CPMapTemplate, panWith direction: CPMapTemplate.PanDirection) {
         defer { arrowStepAt = nil }
@@ -466,13 +472,15 @@ extension RadarMapController: CPMapTemplateDelegate {
         step(direction); arrowStepAt = Date()
     }
     func mapTemplateDidBeginPanGesture(_ mapTemplate: CPMapTemplate) {
-        followsLocation = false; panOrigin = mapView.visibleMapRect
+        zoomOrigin = nil
+        panOrigin = mapView.visibleMapRect
     }
     func mapTemplate(_ mapTemplate: CPMapTemplate, didUpdatePanGestureWithTranslation translation: CGPoint, velocity: CGPoint) {
         guard mapView.bounds.width > 0, mapView.bounds.height > 0 else { return }
         // Some CarPlay head units omit mapTemplateDidBeginPanGesture; seed origin lazily so drags still work.
+        guard translation != .zero || !followsLocation else { return }
+        if translation != .zero { followsLocation = false }
         if panOrigin == nil {
-            followsLocation = false
             panOrigin = mapView.visibleMapRect
         }
         guard let rect = panOrigin else { return }
@@ -482,7 +490,8 @@ extension RadarMapController: CPMapTemplateDelegate {
         mapView.setCenter(center.coordinate, animated: false)
     }
     func mapTemplate(_ mapTemplate: CPMapTemplate, didEndPanGestureWithVelocity velocity: CGPoint) {
-        panOrigin = nil
+        defer { panOrigin = nil }
+        guard panOrigin != nil, !followsLocation, !UIAccessibility.isReduceMotionEnabled else { return }
         let size = mapView.bounds.size
         guard size.width > 0, size.height > 0 else { return }
         let coast = RadarMapViewport.momentum(velocityX: Double(velocity.x), velocityY: Double(velocity.y),
@@ -493,7 +502,7 @@ extension RadarMapController: CPMapTemplateDelegate {
                                 y: rect.midY - coast.dy / Double(size.height) * rect.height)
         // A short ease-out reads as the map coasting to a stop.
         UIView.animate(withDuration: 0.5, delay: 0, options: [.curveEaseOut, .allowUserInteraction, .beginFromCurrentState]) {
-            self.mapView.setCenter(target.coordinate, animated: true)
+            self.mapView.setCenter(target.coordinate, animated: !UIAccessibility.isReduceMotionEnabled)
         }
     }
     // Touch zoom (pinch, double tap, two-finger double tap) arrives through these on iOS 26.

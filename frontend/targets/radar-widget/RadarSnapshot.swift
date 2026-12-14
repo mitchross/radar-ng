@@ -7,7 +7,7 @@ enum RadarSnapshot {
         let shared = RadarShared.current()
         // A city chosen in the app wins over the widget's own GPS.
         if let city = shared?.chosenCity {
-            return await load(at: CLLocationCoordinate2D(latitude: city.lat, longitude: city.lon))
+            return await load(at: CLLocationCoordinate2D(latitude: city.lat, longitude: city.lon), place: city.label ?? "Saved city")
         }
         let locator = WidgetLocation()
         if locator.isAuthorized, let location = await locator.locate() {
@@ -15,14 +15,14 @@ enum RadarSnapshot {
         }
         // No fix of our own: the phone app's last fix is better than nothing.
         if let last = shared?.recentPhoneFix {
-            return await load(at: CLLocationCoordinate2D(latitude: last.lat, longitude: last.lon))
+            return await load(at: CLLocationCoordinate2D(latitude: last.lat, longitude: last.lon), place: "Last fix")
         }
         return locator.isAuthorized
             ? RadarEntry(date: .now, message: "Location unavailable · Try later", symbol: "location.slash")
             : RadarEntry(date: .now, message: "Open Radar NG to enable location", symbol: "location.slash")
     }
 
-    static func load(at coordinate: CLLocationCoordinate2D) async -> RadarEntry {
+    static func load(at coordinate: CLLocationCoordinate2D, place: String = "Nearby") async -> RadarEntry {
         // MRMS coverage: avoid presenting an empty radar map outside the service area.
         guard (20...55).contains(coordinate.latitude),
               (-130 ... -60).contains(coordinate.longitude) else {
@@ -36,7 +36,7 @@ enum RadarSnapshot {
                   let observedAt = frame.observedAt else { throw SnapshotError.unavailable }
             let image = try await render(coordinate, frame: frame, palette: frame.palette, server: server)
             return RadarEntry(date: .now, image: image, observedAt: observedAt,
-                              message: frame.isFresh() ? "Nearby · Snapshot" : "Older radar")
+                              message: frame.isFresh() ? "Nearby · Snapshot" : "Older radar", place: place)
         } catch {
             // Missing tiles must not masquerade as dry conditions.
             return RadarEntry(date: .now, message: "Radar unavailable · Try later")
