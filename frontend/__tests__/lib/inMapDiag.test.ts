@@ -1,5 +1,6 @@
 import {
   decideRasterFallback,
+  describeStartup,
   diagEventDue,
   errorMessage,
   formatInMapSummary,
@@ -187,4 +188,12 @@ describe("summary with an error and a fallback", () => {
     resetInMapStats();
     expect(inMapDiagAttributes(inMapStats, "periodic")["inmap.fallback"]).toBeUndefined();
   });
+});
+
+it("distinguishes startup blockers before the first verified frame", () => {
+  expect(describeStartup(false, 0, 0, 0)).toBe("shader unavailable");
+  expect(describeStartup(true, 0, 0, 0)).toBe("no palette shaders");
+  expect(describeStartup(true, 2, 0, 0)).toBe("no packed frames in playback window");
+  expect(describeStartup(true, 2, 1, 0)).toBe("waiting for first tile");
+  expect(describeStartup(true, 2, 1, 4)).toBe("waiting for frame verification");
 });

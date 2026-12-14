@@ -44,10 +44,10 @@ Install the IPA on the iPhone. Setup is in [running-the-app.md](running-the-app.
 
 Use a build from the same checkout as the flow. Older builds lack the frame
 signal. Reinstall the Android build or run `BUILD_IOS=1 bash scripts/mac.sh ios`
-once after updating. The flow waits up to 30 seconds on the map for a committed
-frame or raster fallback on each launch. If it times out, open Settings and
-capture both lines under Fast radar. If it reports fallback, the Settings
-assertions still fail.
+once after updating. On each launch the flow waits up to 30 seconds for a
+committed frame. The app can display raster tiles after eight seconds while it
+continues working. If startup times out, Maestro tries to capture the map and
+the Fast radar lines in Settings. A timeout still fails the test.
 
 ### Repeat the Android checks locally
 
