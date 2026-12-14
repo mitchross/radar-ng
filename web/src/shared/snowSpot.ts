@@ -192,7 +192,7 @@ export interface SnowBar {
 
 export interface SnowSpotView {
   headline: string;
-  /** "Starts 9 pm · ends Thursday 7 am", when the hourly block has snow. */
+  peak?: string;
   window?: string;
   bars: SnowBar[];
   /** Up to four short lines; missing sources drop theirs. */
@@ -213,9 +213,34 @@ export function snowSpotView(spot: SnowSpot, nowMs: number, clock: SnowClock): S
   else if ((spot.onGroundIn ?? 0) >= SNOW_SHOW_GROUND_IN) headline = `${inches(spot.onGroundIn!)} on the ground`;
   else headline = "No snow expected";
 
+  const periods: { start: number; end: number; amount: number; peak: number; peakAt: number }[] = [];
+  const hourly = spot.hourly;
+  hourly?.time.forEach((at, i) => {
+    const amount = hourly.snowfallIn[i];
+    if (at <= nowMs || at > nowMs + 72 * HOUR_MS || amount == null || amount <= 0) return;
+    const last = periods[periods.length - 1];
+    if (!last || last.end !== at - HOUR_MS) {
+      periods.push({ start: at - HOUR_MS, end: at, amount, peak: amount, peakAt: at });
+      return;
+    }
+    last.end = at;
+    last.amount += amount;
+    if (amount > last.peak) {
+      last.peak = amount;
+      last.peakAt = at;
+    }
+  });
+
   let window: string | undefined;
-  if (spot.start !== undefined && end !== undefined) {
-    window = spot.start > nowMs ? `Starts ${snowWhen(spot.start, nowMs, clock)} · ends ${snowWhen(end, nowMs, clock)}` : `Snowing now · ends ${snowWhen(end, nowMs, clock)}`;
+  let peak: string | undefined;
+  const next = periods[0];
+  if (next) {
+    const when = (at: number) => snowWhen(at, nowMs, clock);
+    const start = next.start <= nowMs ? "Now" : when(next.start);
+    const finish = parts(next.start, clock).dateKey === parts(next.end, clock).dateKey
+      ? parts(next.end, clock).hour : when(next.end);
+    window = `${periods.length > 1 ? "First of " + periods.length : "Forecast"} · ${start}–${finish} · ${inches(next.amount)}`;
+    peak = `Peak ${next.peak} in/h · hour ending ${when(next.peakAt)}`;
   }
 
   const bars: SnowBar[] = [];
@@ -235,12 +260,12 @@ export function snowSpotView(spot: SnowSpot, nowMs: number, clock: SnowClock): S
   if (four) lines.push(`${Math.round(four.pct)}% chance of 4 in or more`);
 
   const credit = spot.sources.map((s) => SOURCE_NAMES[s] ?? s).join(" · ");
-  return { headline, window, bars, lines: lines.slice(0, 4), credit };
+  return { headline, window, peak, bars, lines: lines.slice(0, 4), credit };
 }
 
 /** One sentence for screen readers. */
 export function snowSpotLabel(v: SnowSpotView): string {
-  return [v.headline, v.window, ...v.lines].filter(Boolean).join(". ");
+  return [v.headline, v.window, v.peak, ...v.lines].filter(Boolean).join(". ");
 }
 
 /** Small LRU capped by JSON size, so a long session of place changes cannot grow without bound. */
