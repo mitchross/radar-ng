@@ -82,6 +82,13 @@ app. If absent, or with `BUILD_IOS=1`, the existing iOS script runs Expo prebuil
 CocoaPods and Xcode unless `SKIP_BUILD=1` selects a cached build. Install Bun and
 CocoaPods for that build. The fast radar flow is independent of replay publication.
 
+After a failed iPhone run the script saves the current screenshot and Maestro
+hierarchy in a temporary directory and prints visible radar diagnostics. Use
+`bash scripts/mac.sh status` to inspect the current screen without running tests,
+rebuilding or clearing app data. If the build failed before Maestro started, the
+screen may be unrelated. Review screenshots and hierarchy for personal information
+before sharing.
+
 The CarPlay check requires ripgrep and compiles the standalone driving preview
 for the iPhone simulator. It tests route search, maneuvers, stale GPS, cancellation
 and live radar. It does not validate a CarPlay entitlement or external display.
