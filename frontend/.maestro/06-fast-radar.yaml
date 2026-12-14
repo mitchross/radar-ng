@@ -1,5 +1,15 @@
 appId: ${APP_ID}
 name: fast radar status line, layers and relaunch (#252)
+# On a startup timeout, collect the same evidence without accepting fallback.
+onFlowComplete:
+  - runFlow:
+      when:
+        visible:
+          id: "radar-close-(pending|fallback)"
+      commands:
+        - takeScreenshot: fast-radar-timeout
+        - runFlow: common/open-radar-status.yaml
+        - takeScreenshot: fast-radar-timeout-status
 ---
 # Drives the parts of #252 that need no human eye. Smoothness, overlay order and
 # "fills back in quickly after a pan" stay human checks (docs/app/phone-acceptance.md).
@@ -17,17 +27,13 @@ name: fast radar status line, layers and relaunch (#252)
 - extendedWaitUntil:
     visible: "Choose radar layer"
     timeout: 30000
-# Keep the renderer focused until a frame commits or Settings can explain fallback.
+# Keep the renderer focused until a frame commits, even if raster fallback starts.
 - extendedWaitUntil:
     visible:
-      id: "radar-close-(ready|fallback)"
+      id: "radar-close-ready"
     timeout: 30000
 - takeScreenshot: fast-radar-map
-- tapOn: "Close radar"
-- runFlow:
-    file: common/open-tab.yaml
-    env:
-      TAB: Settings
+- runFlow: common/open-radar-status.yaml
 - runFlow: common/check-fast-radar.yaml
 - takeScreenshot: fast-radar-status
 # Air Quality and Wind: no crash. A crash shows up as a failed assert on the next screen.
@@ -67,15 +73,11 @@ name: fast radar status line, layers and relaunch (#252)
 - extendedWaitUntil:
     visible: "Choose radar layer"
     timeout: 30000
-# Keep the renderer focused until a frame commits or Settings can explain fallback.
+# Keep the renderer focused until a frame commits, even if raster fallback starts.
 - extendedWaitUntil:
     visible:
-      id: "radar-close-(ready|fallback)"
+      id: "radar-close-ready"
     timeout: 30000
 - takeScreenshot: fast-radar-relaunch
-- tapOn: "Close radar"
-- runFlow:
-    file: common/open-tab.yaml
-    env:
-      TAB: Settings
+- runFlow: common/open-radar-status.yaml
 - runFlow: common/check-fast-radar.yaml

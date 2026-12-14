@@ -141,6 +141,14 @@ export function genSuffix(uri: string | null): string | null {
 /** How long the radar may show with a cover before In-map without a committed frame gives up. */
 export const IN_MAP_BLANK_MS = 8_000;
 
+/** Snapshot at the blank-map deadline. Never include tile URLs or coordinates. */
+export function describeStartup(hasShader: boolean, prepared: number, wanted: number, written: number): string {
+  if (!hasShader) return "shader unavailable";
+  if (!prepared) return "no palette shaders";
+  if (!wanted) return "no packed frames in playback window";
+  return written ? "waiting for frame verification" : "waiting for first tile";
+}
+
 export interface FallbackInput {
   /** `canRenderInMap()`: an offscreen Skia surface exists. */
   canRender: boolean;

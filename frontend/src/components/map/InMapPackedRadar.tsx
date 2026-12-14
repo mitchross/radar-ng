@@ -24,7 +24,7 @@ import { useSharedValue } from "react-native-reanimated";
 import { useIsFocused } from "expo-router";
 import { useAppActive } from "../../hooks/useAppActive";
 import type { PackedFrames } from "../../hooks/usePackedFrames";
-import { decideRasterFallback, IN_MAP_BLANK_MS, inMapStats, patchInMapStats } from "../../lib/inMapDiag";
+import { describeStartup, decideRasterFallback, IN_MAP_BLANK_MS, inMapStats, patchInMapStats } from "../../lib/inMapDiag";
 import { rootUri } from "../../lib/inMapRadarDisk";
 import { frameDir, frameKeyOf, lutHash, priorityOrder, slotSpec, type InMapSlotSpec } from "../../lib/inMapRadarTiles";
 import { PACKED_TILE_SIZE, packedTileUrl, playbackOrder, tileCover, type TileId } from "../../lib/packed";
@@ -132,20 +132,22 @@ export function InMapPackedRadar({ packed, camera, opacity: layerOpacity, onFall
       engineRef.current = null;
     };
   }, [paused]);
-  useEffect(() => {
-    if (!effect || covers.size === 0) return;
+  const wanted = useMemo(() => {
     const order = playbackOrder(playbackWindow, packed.locations.length);
-    const wanted = priorityOrder(
+    return priorityOrder(
       [...new Set([...order, currentFrameIndex])].filter((i) => frames.has(i)),
       currentFrameIndex,
     );
+  }, [playbackWindow, packed.locations.length, currentFrameIndex, frames]);
+  useEffect(() => {
+    if (paused || !effect || covers.size === 0) return;
     engineRef.current?.update({
       effect,
       frames: wanted.map((i) => frames.get(i)!),
       allDirs: new Set([...frames.values()].map((f) => f.dir)),
       covers,
     });
-  }, [paused, effect, covers, frames, playbackWindow, currentFrameIndex, packed.locations.length]);
+  }, [paused, effect, covers, frames, wanted]);
 
   const root = rootUri();
   const disk = getInMapDisk();
@@ -178,9 +180,15 @@ export function InMapPackedRadar({ packed, camera, opacity: layerOpacity, onFall
     verifyFailed: inMapStats.verifyOk === false,
   });
   useEffect(() => {
-    patchInMapStats({ fallback });
+    // A blur stops work and resets the timer. Keep the last active result for Settings.
+    if (!paused) {
+      const detail = fallback && waitedOut && disk.size === 0
+        ? describeStartup(!!effect, frames.size, wanted.length, inMapStats.tilesWritten)
+        : null;
+      patchInMapStats({ fallback: detail ? `${fallback} (${detail})` : fallback });
+    }
     onFallback?.(fallback);
-  }, [fallback, onFallback]);
+  }, [paused, fallback, waitedOut, disk, effect, frames.size, wanted.length, onFallback]);
   useEffect(() => {
     return () => onFallback?.(null);
   }, [onFallback]);

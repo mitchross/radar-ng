@@ -1,12 +1,5 @@
 appId: ${APP_ID}
 ---
-# Center the diagnostic instead of relying on the Android switch label or bounds.
-# Locate zero-frame failures too, so the screenshot shows the actual counts.
-- scrollUntilVisible:
-    element: ".*In-map:.*"
-    direction: DOWN
-    visibilityPercentage: 50
-    centerElement: true
 - assertVisible: ".*In-map: [1-9][0-9]* frames.*"
 - assertVisible: ".*no errors.*"
 - assertNotVisible: ".*fallback:.*"
