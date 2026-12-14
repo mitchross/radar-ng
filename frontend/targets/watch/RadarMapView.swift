@@ -1,13 +1,16 @@
 import SwiftUI
 import CoreLocation
 
-/// Self-hosted MRMS radar over a native Apple map snapshot, centered on the place the forecast shows.
+/// Self-hosted MRMS radar and basemap, initially centered on the forecast place.
 /// watchOS has no MKTileOverlay, so slippy-map tiles are composited by hand:
 /// only visible radar tiles are layered over the snapshot, offset so that
 /// place sits at screen center.
 struct RadarMapView: View {
     @EnvironmentObject var store: WatchStore
-    @State private var zoom: Double = 7
+    @Binding var exploring: Bool
+    @Binding var zoom: Double
+    @State private var exploredCenter: CLLocationCoordinate2D?
+    @GestureState private var drag: CGSize = .zero
     @State private var failedTiles: Set<String> = []
 
     private let tileSize: CGFloat = 256
@@ -19,7 +22,7 @@ struct RadarMapView: View {
     }
 
     private func radarMap(at now: Date) -> some View {
-        let coord = store.displayLocation
+        let coord = exploredCenter ?? store.displayLocation
         let maxZoom = max(1, min(store.radarFrame?.maxZoom ?? 7, 7))
         let z = max(1, min(Int(zoom.rounded()), maxZoom))
         let n = 1 << z
@@ -65,15 +68,39 @@ struct RadarMapView: View {
                 }
             }
             .frame(width: geo.size.width, height: geo.size.height)
+            .offset(drag)
+            .contentShape(Rectangle())
+            .gesture(DragGesture(minimumDistance: 5)
+                .updating($drag) { value, state, _ in state = value.translation }
+                .onEnded { value in
+                    let point = WatchBasemap.panned(latitude: latitude, longitude: coord.longitude,
+                                                    zoom: z, translation: value.translation)
+                    exploredCenter = CLLocationCoordinate2D(latitude: point.lat, longitude: point.lon)
+                }, including: exploring ? .all : .none)
             .clipped()
         }
         .ignoresSafeArea()
         .focusable()
         .digitalCrownRotation($zoom, from: Double(min(4, maxZoom)), through: Double(maxZoom), by: 1, sensitivity: .low)
+        .overlay(alignment: .trailing) {
+            Button {
+                exploring.toggle()
+            } label: {
+                Image(systemName: exploring ? "checkmark" : "arrow.up.and.down.and.arrow.left.and.right")
+                    .font(.body.bold()).frame(width: 40, height: 40).contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .background(.regularMaterial, in: Circle())
+            .accessibilityLabel(exploring ? "Done exploring" : "Pan map")
+            .accessibilityIdentifier(exploring ? "watch-pan-done" : "watch-pan")
+            .accessibilityHint(exploring ? "Returns to your forecast location" : "Drag the map, then tap Done to return")
+        }
         .overlay(alignment: .top) {
             VStack(spacing: 2) {
                 radarStatus(at: now, covered: covered)
-                if let notice = store.locationNotice ?? (store.location == nil ? "Showing Grand Rapids" : nil) {
+                if exploring {
+                    Text("Drag to pan").font(.caption2).padding(3).background(.regularMaterial, in: Capsule())
+                } else if let notice = store.locationNotice ?? (store.location == nil ? "Showing Grand Rapids" : nil) {
                     Text(notice).font(.system(size: 9)).padding(3).background(.ultraThinMaterial, in: Capsule())
                 }
             }
@@ -125,48 +152,60 @@ struct RadarMapView: View {
     }
 
     private var controls: some View {
-        HStack {
-            Button { zoom = max(Double(min(4, store.radarFrame?.maxZoom ?? 7)), zoom - 1) } label: {
+        let upper = Double(store.radarFrame?.maxZoom ?? 7)
+        let lower = min(4, upper)
+        return HStack(spacing: 2) {
+            Button { zoom = max(lower, zoom - 1) } label: {
                 Image(systemName: "minus").font(.body.bold())
-                    .frame(width: 36, height: 36).contentShape(Circle())
+                    .frame(width: 40, height: 40).contentShape(Circle())
             }
             .accessibilityLabel("Zoom out")
             .accessibilityIdentifier("watch-zoom-out")
+            .disabled(zoom <= lower)
+            .opacity(zoom <= lower ? 0.55 : 1)
             .buttonStyle(.plain)
-            .frame(width: 36, height: 36)
+            .frame(width: 40, height: 40)
             .background(.ultraThinMaterial, in: Circle())
 
-            Spacer()
+            Spacer(minLength: 0)
 
-            Button { Task { await store.refreshRadar() } } label: {
+            Button {
+                if exploring { exploredCenter = nil }
+                else { Task { await store.refreshRadar() } }
+            } label: {
                 Group {
-                    if store.isRadarLoading {
+                    if exploring {
+                        Image(systemName: "location.fill").font(.body.bold())
+                    } else if store.isRadarLoading {
                         ProgressView().controlSize(.mini)
                     } else {
                         Image(systemName: "arrow.clockwise").font(.body.bold())
                     }
                 }
-                .frame(width: 36, height: 36).contentShape(Circle())
+                .frame(width: 40, height: 40).contentShape(Circle())
             }
-            .accessibilityLabel("Refresh radar")
-            .accessibilityIdentifier("watch-radar-refresh")
+            .accessibilityLabel(exploring ? "Recenter on forecast location" : "Refresh radar")
+            .accessibilityIdentifier(exploring ? "watch-recenter" : "watch-radar-refresh")
+            .disabled(exploring ? exploredCenter == nil : store.isRadarLoading)
             .buttonStyle(.plain)
-            .frame(width: 36, height: 36)
+            .frame(width: 40, height: 40)
             .background(.ultraThinMaterial, in: Circle())
 
-            Spacer()
+            Spacer(minLength: 0)
 
-            Button { zoom = min(Double(store.radarFrame?.maxZoom ?? 7), zoom + 1) } label: {
+            Button { zoom = min(upper, zoom + 1) } label: {
                 Image(systemName: "plus").font(.body.bold())
-                    .frame(width: 36, height: 36).contentShape(Circle())
+                    .frame(width: 40, height: 40).contentShape(Circle())
             }
             .accessibilityLabel("Zoom in")
             .accessibilityIdentifier("watch-zoom-in")
+            .disabled(zoom >= upper)
+            .opacity(zoom >= upper ? 0.55 : 1)
             .buttonStyle(.plain)
-            .frame(width: 36, height: 36)
+            .frame(width: 40, height: 40)
             .background(.ultraThinMaterial, in: Circle())
         }
-        .padding(.horizontal, 10)
+        .padding(.horizontal, 4)
         .padding(.bottom, 4)
     }
 

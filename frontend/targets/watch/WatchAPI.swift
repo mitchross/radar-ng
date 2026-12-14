@@ -63,6 +63,15 @@ enum WatchAPI {
 
 /// Basemap images rendered by the home cluster's tileserver-gl from the phone's VersaTiles styles.
 enum WatchBasemap {
+    static func panned(latitude: Double, longitude: Double, zoom: Int, translation: CGSize) -> (lat: Double, lon: Double) {
+        let scale = 256.0 * Double(1 << zoom)
+        let x = longitude - 360 * Double(translation.width) / scale
+        let y = asinh(tan(min(85.0511, max(-85.0511, latitude)) * .pi / 180))
+            + 2 * .pi * Double(translation.height) / scale
+        return (min(85.0511, max(-85.0511, atan(sinh(y)) * 180 / .pi)),
+                x - 360 * floor((x + 180) / 360))
+    }
+
     static let rasterURL = "https://maps.vanillax.me/raster"
 
     /// Static-map zoom uses MapLibre's 512-px convention, one less than the 256-pt radar tile zoom,

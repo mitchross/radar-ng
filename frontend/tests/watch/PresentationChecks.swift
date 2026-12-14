@@ -74,6 +74,15 @@ struct PresentationChecks {
             == "https://maps.vanillax.me/raster/styles/dark/static/-85.66810,42.96340,6/184x224@2x.png")
         precondition(WatchBasemap.url(latitude: 0, longitude: 0, zoom: 5, size: CGSize(width: 4000, height: 0.2))?.absoluteString
             == "https://maps.vanillax.me/raster/styles/dark/static/0.00000,0.00000,4/1024x1@2x.png")
+        let moved = WatchBasemap.panned(latitude: 42.96, longitude: -85.67, zoom: 7,
+                                        translation: CGSize(width: 64, height: 32))
+        precondition(moved.lon < -85.67 && moved.lat > 42.96)
+        let back = WatchBasemap.panned(latitude: moved.lat, longitude: moved.lon, zoom: 7,
+                                       translation: CGSize(width: -64, height: -32))
+        precondition(abs(back.lat - 42.96) < 1e-7 && abs(back.lon + 85.67) < 1e-7)
+        let edge = WatchBasemap.panned(latitude: 85, longitude: 179, zoom: 4,
+                                       translation: CGSize(width: -128, height: 128))
+        precondition(edge.lon < -160 && edge.lat <= 85.0511)
         print("Watch presentation checks passed")
     }
 }

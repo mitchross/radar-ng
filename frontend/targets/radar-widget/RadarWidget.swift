@@ -7,6 +7,7 @@ struct RadarEntry: TimelineEntry {
     var observedAt: Date?
     var message: String
     var symbol = "cloud.rain"
+    var place: String?
 }
 
 struct RadarProvider: TimelineProvider {
@@ -32,7 +33,7 @@ struct RadarProvider: TimelineProvider {
                 let staleAt = observedAt.addingTimeInterval(RadarFrame.freshSeconds)
                 if staleAt > entry.date {
                     entries.append(RadarEntry(date: staleAt, image: entry.image,
-                                              observedAt: observedAt, message: "Older radar"))
+                                              observedAt: observedAt, message: "Older radar", place: entry.place))
                 }
             }
             completion(Timeline(entries: entries, policy: .after(Date().addingTimeInterval(600))))
@@ -48,13 +49,15 @@ struct RadarWidgetView: View {
             Label(entry.message == "Older radar" ? "OLDER RADAR" : "RADAR", systemImage: "dot.radiowaves.left.and.right")
                 .font(.caption.weight(.bold))
                 .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
             if let image = entry.image {
                 Image(uiImage: image)
                     .resizable()
                     .scaledToFit()
                     .clipShape(RoundedRectangle(cornerRadius: 9))
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .accessibilityLabel("Precipitation radar near your sampled location")
+                    .accessibilityLabel("Precipitation radar · \(entry.place ?? "Nearby")")
             } else {
                 Image(systemName: entry.symbol)
                     .font(.largeTitle)
@@ -68,13 +71,14 @@ struct RadarWidgetView: View {
                     .minimumScaleFactor(0.85)
             }
             if let observedAt = entry.observedAt {
-                Text("Snapshot · \(observedAt, style: .time)")
+                Text("\(entry.place ?? "Snapshot") · \(observedAt, style: .time)")
                 .font(.caption2).foregroundStyle(.secondary)
-                .lineLimit(1).minimumScaleFactor(0.8)
-                .accessibilityLabel("Radar observed \(observedAt.formatted(date: .complete, time: .shortened))")
+                .lineLimit(1).minimumScaleFactor(0.8).truncationMode(.middle)
+                .accessibilityLabel("\(entry.place ?? "Radar") observed \(observedAt.formatted(date: .complete, time: .shortened))")
             }
         }
         .containerBackground(.background, for: .widget)
+        .accessibilityHint("Opens the radar map")
         .widgetURL(URL(string: "radarng://radar"))
     }
 }

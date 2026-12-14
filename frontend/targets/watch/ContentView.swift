@@ -1,12 +1,20 @@
 import SwiftUI
 
 struct ContentView: View {
+    @State private var exploring = false
+    @State private var zoom = 7.0
+
     var body: some View {
-        TabView {
-            RadarMapView()
-            ForecastPage()
+        // Keep map drags out of the vertical pager until the wearer chooses Pan.
+        if exploring {
+            RadarMapView(exploring: $exploring, zoom: $zoom)
+        } else {
+            TabView {
+                RadarMapView(exploring: $exploring, zoom: $zoom)
+                ForecastPage()
+            }
+            .tabViewStyle(.verticalPage)
         }
-        .tabViewStyle(.verticalPage)
     }
 }
 
