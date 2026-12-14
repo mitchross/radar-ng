@@ -1,5 +1,4 @@
 import {
-  RADAR_HORIZON_S,
   longRangeFrames,
   longZoomLabel,
   offsetLabel,
@@ -47,12 +46,12 @@ describe("playbackSequence", () => {
 describe("longRangeFrames", () => {
   const gfs = Array.from({ length: 61 }, (_, i) => ({ time: NOW + (i + 24) * 3600 }));
 
-  it("starts after HRRR's last frame and stops at +72h", () => {
+  it("starts after HRRR's last frame and stops at +84h", () => {
     const hrrr = Array.from({ length: 47 }, (_, i) => ({ time: NOW + (i + 2) * 3600 }));
     const out = longRangeFrames(gfs, hrrr, NOW);
     expect(out[0].time).toBe(NOW + 49 * 3600);
-    expect(out[out.length - 1].time).toBe(NOW + RADAR_HORIZON_S);
-    expect(longZoomLabel([...hrrr, ...out], NOW)).toBe("72h");
+    expect(out[out.length - 1].time).toBe(NOW + 84 * 3600);
+    expect(longZoomLabel([...hrrr, ...out], NOW)).toBe("84h");
     expect(longZoomLabel(hrrr, NOW)).toBe("48h");
   });
 

@@ -1,6 +1,6 @@
 /**
  * Cumulus radar timeline, Apple-Weather-inspired "forecast pill".
- * Violet play button + layer/date header + 1h/48h (72h with GFS) segmented zoom + segmented
+ * Violet play button + layer/date header + 1h/full range segmented zoom + segmented
  * track (past / nowcast / HRRR / long-range) + NOW marker + draggable thumb.
  * Playback follows the configured speed within the active zoom window.
  */
@@ -12,7 +12,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useWeatherStore } from "../../stores/useWeatherStore";
 import { cumulus } from "../../lib/cumulusTheme";
 import { findClosestIdx } from "../../lib/frameIndex";
-import { forecastLine, longZoomLabel, offsetLabel, playbackSequence, positionOf, type TimelineZoom } from "../../lib/playbackSequence";
+import { forecastJumps, lessCertain, modelDetail, forecastLine, longZoomLabel, offsetLabel, playbackSequence, positionOf, type TimelineZoom } from "../../lib/playbackSequence";
 import { createThrottle } from "../../lib/throttle";
 import { fullCaseSequence, isReplaySource } from "../../lib/replaySource";
 import { replayAxisLabels, replayTimelineHeader } from "../../lib/replayTimeline";
@@ -187,7 +187,9 @@ export function TimelineBar() {
   const frameDate = new Date((currentFrame?.time ?? nowSec) * 1000);
   const replayHeader = replaying ? replayTimelineHeader(currentFrame, layerTitle, timeZone) : closeUp && currentFrame ? closeUpHeader(currentFrame, timeZone) : null;
   const forecast = currentFrame?.source && !replayHeader ? forecastLine(currentFrame.source, currentFrame.time, nowSec) : null;
-  const dateLabel = replayHeader ? replayHeader.dateLabel : `${FRAME_DATE_FORMAT.format(frameDate)}${forecast ? ` · ${forecast}` : ""}`;
+  const jumps = !replayHeader && activeLayer === "radar" && zoom === "48h" ? forecastJumps(frames, sequence, nowSec) : [];
+  const detail = currentFrame && !replayHeader ? modelDetail(currentFrame.source, currentFrame.spatialResolutionKm, currentFrame.time, frames[sequence[position - 1]]?.time) : "";
+  const dateLabel = replayHeader ? replayHeader.dateLabel : `${FRAME_DATE_FORMAT.format(frameDate)}${forecast && !detail ? ` · ${forecast}` : ""}`;
 
   // MRMS lands a few minutes late; the latest scan within 5 min reads as "Now".
   const mode = Math.abs(offsetMin) <= 5 ? "Now" : `${offsetMin > 0 ? "Forecast" : "Past"} ${offsetLabel(currentFrame?.time ?? nowSec, nowSec)}`;
@@ -220,6 +222,7 @@ export function TimelineBar() {
               {headerTitle}
             </Text>
             <Text maxFontSizeMultiplier={MAP_CHROME_MAX_FONT_SCALE} style={styles.dateLabel} numberOfLines={1}>{dateLabel}</Text>
+            {detail ? <Text style={styles.noteLabel}>{detail}{lessCertain(currentFrame.source, currentFrame.time, nowSec) ? " · less certain" : ""}</Text> : null}
             {replayHeader?.note ? (
               <Text maxFontSizeMultiplier={MAP_CHROME_MAX_FONT_SCALE} style={styles.noteLabel} numberOfLines={1}>{replayHeader.note}</Text>
             ) : null}
@@ -301,7 +304,16 @@ export function TimelineBar() {
         </View>
 
         <View style={styles.axisRow}>
-          {axisLabels.map((label, i) => (
+          {jumps.length ? jumps.map(({ pos, label }) => (
+            <Pressable key={pos} accessibilityRole="button" accessibilityLabel={`Jump to ${label}`}
+              style={styles.jump} hitSlop={5} onPress={() => {
+                selectionHaptic();
+                if (isPlaying) togglePlaying();
+                scrub.flush(sequence[pos]);
+              }}>
+              <Text style={styles.segText}>{label}</Text>
+            </Pressable>
+          )) : axisLabels.map((label, i) => (
             <Text maxFontSizeMultiplier={MAP_CHROME_MAX_FONT_SCALE}
               key={i}
               style={[
@@ -409,6 +421,7 @@ const styles = StyleSheet.create({
   },
   slider: { position: "absolute", left: -10, right: -10, top: -5, height: 30 },
 
+  jump: { paddingHorizontal: 7, paddingVertical: 5, borderRadius: 8, backgroundColor: "rgba(11,18,32,0.07)" },
   axisRow: { flexDirection: "row", justifyContent: "space-between", marginTop: 6 },
   axisTick: { color: "rgba(11,18,32,0.55)", fontSize: 10.5, fontWeight: "500", fontVariant: ["tabular-nums"] },
 });

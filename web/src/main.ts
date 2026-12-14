@@ -7,7 +7,7 @@ import workerUrl from "maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url";
 import "maplibre-gl/dist/maplibre-gl.css";
 import "./style.css";
 import { ANALYTICS_AVAILABLE, analyticsEnabled, initAnalytics, setAnalyticsEnabled, startReplay, track } from "./analytics";
-import { buildFrames, forecastLine, forecastTitle, isForecastSource, longZoomLabel, nowIndex, offsetLabel, playbackSequence, refreshKeepTime, sameFrames, type Frame, type Manifest, type Zoom } from "./frames";
+import { buildFrames, forecastJumps, lessCertain, modelDetail, forecastLine, forecastTitle, isForecastSource, longZoomLabel, nowIndex, offsetLabel, playbackSequence, refreshKeepTime, sameFrames, type Frame, type Manifest, type Zoom } from "./frames";
 import { escapeHtml } from "./html";
 import { bannerHtml, fetchReplayCatalogue, fetchReplayManifest, fetchReplayWarnings, pickerHtml } from "./replay";
 import type { ReplayCase } from "./shared/replayApi";
@@ -681,6 +681,7 @@ function latestObserved(): Frame | undefined {
 
 function renderTimeline() {
   const frame = currentFrame();
+  $("live").classList.toggle("forecast-frame", !!frame && frame.time > nowSec());
   const slider = $<HTMLInputElement>("slider");
   slider.value = String(state.pos);
   if (replaying()) return renderReplayTimeline(frame, slider);
@@ -697,11 +698,13 @@ function renderTimeline() {
   }
   const label = offsetLabel(frame.time, nowSec());
   const mode = label === "Now" ? "Now" : `${frame.time > nowSec() ? "Forecast" : "Past"} ${label}`;
-  const source = forecastLine(frame.source, frame.time, nowSec()) ?? "";
+  const detail = modelDetail(frame.source, frame.spatialResolutionKm, frame.time, state.frames[state.seq[state.pos - 1]]?.time);
+  const source = detail || forecastLine(frame.source, frame.time, nowSec()) || "";
   const layerName = LAYERS.find((l) => l.id === state.layer)?.name ?? severeLayer(state.layer)?.name ?? winterLayer(state.layer)?.name ?? "Radar";
-  $("frame-title").textContent = `${layerName} · ${mode}`;
+  const guidance = detail && lessCertain(frame.source, frame.time, nowSec()) ? " · less certain" : "";
+  $("frame-title").textContent = `${layerName} · ${mode}${guidance}`;
   $("frame-time").textContent = `${TIME_FMT.format(new Date(frame.time * 1000))}${source ? ` · ${source}` : SOURCE_SUFFIX[frame.source] ?? ""}`;
-  slider.setAttribute("aria-valuetext", `${mode}, ${TIME_FMT.format(new Date(frame.time * 1000))}`);
+  slider.setAttribute("aria-valuetext", `${mode}${guidance}, ${TIME_FMT.format(new Date(frame.time * 1000))} ${source}`);
 }
 
 function renderAxis() {
@@ -733,6 +736,12 @@ function renderAxis() {
     : "";
   const long = document.querySelector<HTMLButtonElement>('#zoom button[data-zoom="48h"]');
   if (long) long.textContent = longZoomLabel(state.frames, now);
+  const jumps = state.layer === "radar" && state.zoom === "48h" ? forecastJumps(state.frames, state.seq, now) : [];
+  if (jumps.length) {
+    $("axis").innerHTML = jumps.map(({ pos, label }) =>
+      `<button data-pos="${pos}" aria-label="Jump to ${label}">${label}</button>`).join("");
+    return;
+  }
   $("axis").innerHTML = n
     ? [0, 0.25, 0.5, 0.75, 1]
         .map((f) => {
@@ -1881,6 +1890,14 @@ $("speed").addEventListener("click", () => {
 $("play").addEventListener("click", () => {
   setPlaying(!state.playing);
   track(state.playing ? "playback_started" : "playback_paused", { range: state.zoom, layer: state.layer });
+});
+
+$("axis").addEventListener("click", (event) => {
+  const button = (event.target as Element).closest<HTMLButtonElement>("button[data-pos]");
+  if (!button) return;
+  setPlaying(false);
+  state.pos = Number(button.dataset.pos);
+  showCurrentFrame();
 });
 
 $("slider").addEventListener("input", (e) => {

@@ -16,7 +16,7 @@ describe("snow at your spot (server contract)", () => {
     expect(snowCardShows(spot, now)).toBe(true);
     const v = view("full");
     expect(v.headline).toBe("0.1–5 in by Friday 8 pm");
-    expect(v.window).toBe("Snowing now · ends Friday 8 pm");
+    expect(v.peak).toBe("Peak 0.06 in/h · hour ending Friday 8 pm");
     expect(v.bars).toHaveLength(48);
     expect(v.lines).toEqual(["6.2 in on the ground", "1.5 in fell in the last 24 h", "Ice up to 0.12 in", "60% chance of 4 in or more"]);
     expect(v.credit).toBe("Open-Meteo · NOAA SNODAS · NOAA NOHRSC · NOAA NBM · NOAA WPC");
@@ -87,4 +87,17 @@ describe("ByteCappedCache", () => {
     c.set("huge", "x", 11, 0);
     expect(c.get("huge", 0)).toBeUndefined();
   });
+});
+
+it("splits Michigan snow periods at dry or missing hours and advances after a break", () => {
+  const at = Date.parse("2026-12-14T11:00Z");
+  const time = [1, 2, 3, 4, 5, 6].map(h => at + h * 3600000);
+  const spot = { hourly: { time, snowfallIn: [0.2, 0.8, 0, 1, null, 2] }, sources: [], chance: [] };
+  const zone = { timeZone: "America/Detroit" };
+  expect(snowSpotView(spot, at, zone)).toMatchObject({
+    window: "First of 3 · Now–8 am · 1 in",
+    peak: "Peak 0.8 in/h · hour ending 8 am",
+  });
+  expect(snowSpotView(spot, time[1], zone).window).toBe("First of 2 · 9 am–10 am · 1 in");
+  expect(snowSpotView(spot, time[5], zone).peak).toBeUndefined();
 });

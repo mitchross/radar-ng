@@ -29,8 +29,8 @@ use crate::respond;
 use crate::state::AppState;
 use crate::upstream;
 
-/// System prompt for the briefing (spec 7.5, verbatim).
-pub const BRIEFING_SYSTEM: &str = r#"You narrate the weather for a personal radar app. Be warm, a little playful, and concise. Use ONLY the JSON facts given; never invent numbers, alerts or storms. If there is an active alert or an incoming storm, say that first and plainly. Use local clock times like 2:40 PM. Reply as JSON: {"headline": "<= 8 words", "body": "1-2 short sentences, <= 45 words"}."#;
+/// System prompt for the briefing.
+pub const BRIEFING_SYSTEM: &str = r#"You narrate the weather for a personal radar app. Be warm, a little playful, and concise. Use ONLY the JSON facts given; never invent numbers, alerts or storms. If there is an active alert or an incoming storm, say that first and plainly. When snowfall is forecast, mention its timing and peak hourly amount. Do not infer lake effect or warnings. Use local clock times like 2:40 PM. Reply as JSON: {"headline": "<= 8 words", "body": "1-2 short sentences, <= 45 words"}."#;
 
 /// System prompt for the alert explainer (spec 7.5, verbatim).
 pub const EXPLAIN_SYSTEM: &str = r#"You explain official NWS weather alerts to a regular person. Use ONLY the alert text given. Reply as JSON: {"what": "one plain sentence on what is happening and where", "do": "one plain sentence on what to do"}. No hype, no emojis."#;
@@ -348,7 +348,7 @@ pub fn build_facts(
             "time": time,
             "temp_f": round_value(Some(&series("temperature_2m", i))),
             "sky": wmo_label(Some(&series("weather_code", i))),
-            "rain_in": series("precipitation", i),
+            "precipitation_in": series("precipitation", i),
         }));
     }
     let first = |key: &str| -> Value {
@@ -378,7 +378,7 @@ pub fn build_facts(
             json!({ "event": a.get("event").cloned().unwrap_or(Value::Null), "until": until })
         })
         .collect();
-    json!({
+    let mut facts = json!({
         "place": if place.is_empty() { "this spot" } else { place },
         "local_time": now_local.format("%A %-I:%M %p").to_string(),
         "now": {
@@ -394,10 +394,26 @@ pub fn build_facts(
         "today": {
             "high_f": round_value(Some(&first("temperature_2m_max"))),
             "low_f": round_value(Some(&first("temperature_2m_min"))),
-            "rain_total_in": first("precipitation_sum"),
+            "precipitation_total_in": first("precipitation_sum"),
         },
         "active_alerts": active,
-    })
+    });
+    if forecast
+        .pointer("/hourly_units/snowfall")
+        .and_then(Value::as_str)
+        == Some("inch")
+    {
+        let snow: Vec<Value> = times.iter().enumerate().filter_map(|(i, stamp)| {
+            let (end, _) = parse_wall(stamp)?;
+            let amount = series("snowfall", i).as_f64()?;
+            (end > now_local && end <= now_local + chrono::Duration::hours(24) && amount > 0.0)
+                .then(|| json!({"hour_ending": end.format("%A %-I %p").to_string(), "inches": amount}))
+        }).collect();
+        if !snow.is_empty() {
+            facts["forecast_snowfall"] = Value::Array(snow);
+        }
+    }
+    facts
 }
 
 fn py_int_or_zero(value: Option<&Value>) -> i64 {
@@ -877,6 +893,21 @@ mod tests {
         assert_eq!(parse_reply(text).expect("object")["headline"], json!("Hi"));
         assert!(parse_reply("[1,2]").is_none());
         assert!(parse_reply("no braces").is_none());
+    }
+
+    #[test]
+    fn snow_facts_keep_future_snow_hours_only() {
+        let now = "2026-12-14T11:30:00Z".parse().unwrap();
+        let mut forecast = json!({"utc_offset_seconds": -18000, "hourly_units":{"snowfall":"inch"},
+            "hourly":{"time":["2026-12-14T06:00","2026-12-14T07:00","2026-12-14T08:00","2026-12-14T09:00","2026-12-15T07:00"],
+            "snowfall":[1,0.4,null,0,2]}});
+        let facts = |f: &Value| build_facts("", f, &json!({}), &[], None, now);
+        assert_eq!(
+            facts(&forecast)["forecast_snowfall"],
+            json!([{"hour_ending":"Monday 7 AM","inches":0.4}])
+        );
+        forecast["hourly_units"]["snowfall"] = json!("cm");
+        assert!(facts(&forecast).get("forecast_snowfall").is_none());
     }
 
     #[test]

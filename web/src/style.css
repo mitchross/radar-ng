@@ -169,7 +169,11 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .tile .v small { font-family: var(--ui); font-size: 12px; color: var(--ink-3); margin-left: 2px; }
 .tile .c { font-size: 12px; color: var(--ink-2); }
 
-/* Map controls */
+/* Keep the layer picker clear of the forecast search. */
+@media (min-width: 821px) { .controls { max-width: calc(100vw - 408px); } }
+#layers { max-width: 100%; flex-wrap: nowrap; overflow-x: auto; justify-content: flex-start; }
+#layers button { flex-shrink: 0; }
+
 .controls { position: fixed; top: 16px; right: 16px; z-index: 5; display: flex; flex-direction: column; gap: 8px; align-items: flex-end; }
 .control-row { display: flex; gap: 8px; }
 .chips { display: flex; gap: 4px; padding: 4px; border-radius: 14px; flex-wrap: wrap; justify-content: flex-end; }
@@ -213,6 +217,7 @@ button { font: inherit; color: inherit; cursor: pointer; }
 #slider::-webkit-slider-thumb { -webkit-appearance: none; width: 34px; height: 22px; border-radius: 11px; background: #fff; box-shadow: 0 1px 4px rgba(0,0,0,0.3); margin-top: 1px; cursor: grab; }
 #slider::-moz-range-thumb { width: 34px; height: 22px; border-radius: 11px; background: #fff; border: none; box-shadow: 0 1px 4px rgba(0,0,0,0.3); cursor: grab; }
 .axis { display: flex; justify-content: space-between; font-size: 11px; color: var(--ink-2); margin-top: 4px; font-variant-numeric: tabular-nums; }
+.axis button { background: var(--accent-soft); color: var(--ink); border: 0; border-radius: 8px; padding: 5px 9px; font: inherit; font-weight: 700; }
 .axis .now-label { color: var(--ok-text); font-weight: 700; }
 
 .retry, .notify { margin-top: 10px; padding: 8px 14px; border-radius: 10px; border: none; background: var(--accent); color: #fff; font-weight: 600; }
@@ -241,6 +246,7 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .frame-title-row { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .live { font-size: 10px; font-weight: 700; letter-spacing: 0.14em; padding: 3px 8px 3px 19px; border-radius: 8px; background: rgba(0,0,0,0.88); color: #fff; position: relative; white-space: nowrap; }
 .live::before { content: ""; position: absolute; left: 8px; top: 50%; width: 6px; height: 6px; margin-top: -3px; border-radius: 3px; background: #9a958c; }
+.live.forecast-frame[data-tone="live"] { display: none; }
 .live[data-tone="live"]::before { background: #3cc274; animation: live-blink 1.8s ease-in-out infinite; }
 .live[data-tone="stale"]::before { background: #f0a330; }
 .live[data-tone="offline"]::before { background: #ff6b6b; }
@@ -321,10 +327,20 @@ kbd { font: 11px var(--ui); padding: 1px 5px; border-radius: 5px; border: 1px so
 .pill.danger { background: rgba(255,59,255,0.18); color: var(--danger-text); }
 
 /* Phones: dvh follows Safari's collapsing toolbar, env() keeps the chrome out of the notch and home indicator. */
+@media (max-width: 620px) {
+  .timeline-head { flex-wrap: wrap; gap: 6px; justify-content: space-between; }
+  .timeline-title { flex-basis: calc(100% - 50px); }
+  .frame-time { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .timeline .track { margin-top: 4px; }
+  body .controls { bottom: calc(192px + env(safe-area-inset-bottom)); }
+  .control-row { max-width: 100%; overflow-x: auto; flex-shrink: 0; }
+  .control-row > * { flex-shrink: 0; }
+  .control-row .chips button { padding-inline: 6px; }
+}
 @media (max-width: 820px) {
   .sheet { top: auto; bottom: calc(150px + env(safe-area-inset-bottom)); left: calc(8px + env(safe-area-inset-left)); right: calc(8px + env(safe-area-inset-right)); width: auto; max-height: 55dvh; }
   .panel { top: calc(8px + env(safe-area-inset-top)); left: calc(8px + env(safe-area-inset-left)); right: calc(8px + env(safe-area-inset-right)); width: auto; bottom: auto; max-height: 46dvh; }
-  .controls { top: auto; bottom: calc(168px + env(safe-area-inset-bottom)); right: calc(8px + env(safe-area-inset-right)); }
+  .controls { max-width: calc(100vw - 16px); top: auto; bottom: calc(168px + env(safe-area-inset-bottom)); right: calc(8px + env(safe-area-inset-right)); }
   .legend { display: none; }
   .timeline { bottom: calc(8px + env(safe-area-inset-bottom)); width: calc(100vw - 16px - env(safe-area-inset-left) - env(safe-area-inset-right)); }
   .toast { top: calc(16px + env(safe-area-inset-top)); }
@@ -403,15 +419,14 @@ body.replay #panel, body.replay #locate, body.replay #live, body.replay #zoom, b
 .sky-link-row { display: flex; align-items: center; justify-content: space-between; }
 .sky-link { min-height: 32px; padding: 6px 0; background: none; border: 0; color: var(--accent, #3f6fe0); font: inherit; font-size: 13px; cursor: pointer; }
 
-/* Snow at your spot: fixed height, so the skeleton, the card and every missing line take the same room */
-.snow-card { box-sizing: border-box; height: 196px; overflow: hidden; padding: 12px; border-radius: 14px; background: var(--surface-solid); border: 1px solid var(--border); }
+/* Snow at your spot */
+.snow-card { box-sizing: border-box; min-height: 214px; overflow: hidden; padding: 12px; border-radius: 14px; background: var(--surface-solid); border: 1px solid var(--border); }
 .snow-head { font-family: var(--display); font-size: 18px; line-height: 24px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.snow-window { font-size: 13px; line-height: 18px; color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.snow-window { font-size: 13px; line-height: 18px; color: var(--ink-2); }
 .snow-bars { display: flex; align-items: flex-end; gap: 1px; height: 44px; margin: 10px 0; }
 .snow-bars span { flex: 1; min-width: 1px; border-radius: 1px; background: var(--border); }
 .snow-bars span.on { background: var(--accent, #3f6fe0); }
-.snow-lines { display: grid; grid-template-columns: 1fr 1fr; grid-template-rows: 20px 20px; gap: 2px 8px; font-size: 13px; line-height: 20px; }
-.snow-lines span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.snow-lines { display: grid; grid-template-columns: 1fr 1fr; grid-auto-rows: minmax(20px, auto); gap: 2px 8px; font-size: 13px; line-height: 20px; }
 .snow-card small { display: block; margin-top: 8px; font-size: 12px; line-height: 16px; color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .snow-skeleton i { display: block; height: 14px; margin: 6px 0 14px; border-radius: 6px; background: var(--border); animation: snow-pulse 1.2s ease-in-out infinite alternate; }
 .snow-skeleton i:first-child { width: 60%; height: 20px; }
