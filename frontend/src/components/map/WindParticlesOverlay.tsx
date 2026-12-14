@@ -248,6 +248,15 @@ function ActiveWindParticles({ camera }: { camera: SharedCamera }) {
   );
 }
 
+// Worklets capture their helpers at initialization, so projectLngLat must precede seedBox.
+function projectLngLat(lon: number, lat: number, scale: number) {
+  "worklet";
+  const x = ((lon * Math.PI) / 180) * scale;
+  const latRad = Math.max(-1.4844, Math.min(1.4844, (lat * Math.PI) / 180));
+  const y = -Math.log(Math.tan(Math.PI / 4 + latRad / 2)) * scale;
+  return { x, y };
+}
+
 /** Lon/lat box around the visible map (a circle, so any bearing fits), clipped to the field. */
 function seedBox(field: WindField, camera: SharedCamera, width: number, height: number) {
   "worklet";
@@ -262,14 +271,6 @@ function seedBox(field: WindField, camera: SharedCamera, width: number, height: 
     latMin: Math.max(field.lat_min, latAt(center.y + r)),
     latMax: Math.min(field.lat_max, latAt(center.y - r)),
   };
-}
-
-function projectLngLat(lon: number, lat: number, scale: number) {
-  "worklet";
-  const x = ((lon * Math.PI) / 180) * scale;
-  const latRad = Math.max(-1.4844, Math.min(1.4844, (lat * Math.PI) / 180));
-  const y = -Math.log(Math.tan(Math.PI / 4 + latRad / 2)) * scale;
-  return { x, y };
 }
 
 const styles = StyleSheet.create({
