@@ -68,6 +68,9 @@
       [
         "expo-build-properties",
         {
+          "android": {
+            "extraProguardRules": "-keep class androidx.work.impl.WorkDatabase_Impl { <init>(); }"
+          },
           "ios": {
             "deploymentTarget": "26.0"
           }
