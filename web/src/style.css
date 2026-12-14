@@ -217,6 +217,7 @@ button { font: inherit; color: inherit; cursor: pointer; }
 #slider::-webkit-slider-thumb { -webkit-appearance: none; width: 34px; height: 22px; border-radius: 11px; background: #fff; box-shadow: 0 1px 4px rgba(0,0,0,0.3); margin-top: 1px; cursor: grab; }
 #slider::-moz-range-thumb { width: 34px; height: 22px; border-radius: 11px; background: #fff; border: none; box-shadow: 0 1px 4px rgba(0,0,0,0.3); cursor: grab; }
 .axis { display: flex; justify-content: space-between; font-size: 11px; color: var(--ink-2); margin-top: 4px; font-variant-numeric: tabular-nums; }
+.axis button { background: var(--accent-soft); color: var(--ink); border: 0; border-radius: 8px; padding: 5px 9px; font: inherit; font-weight: 700; }
 .axis .now-label { color: var(--ok-text); font-weight: 700; }
 
 .retry, .notify { margin-top: 10px; padding: 8px 14px; border-radius: 10px; border: none; background: var(--accent); color: #fff; font-weight: 600; }
@@ -245,6 +246,7 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .frame-title-row { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .live { font-size: 10px; font-weight: 700; letter-spacing: 0.14em; padding: 3px 8px 3px 19px; border-radius: 8px; background: rgba(0,0,0,0.88); color: #fff; position: relative; white-space: nowrap; }
 .live::before { content: ""; position: absolute; left: 8px; top: 50%; width: 6px; height: 6px; margin-top: -3px; border-radius: 3px; background: #9a958c; }
+.live.forecast-frame[data-tone="live"] { display: none; }
 .live[data-tone="live"]::before { background: #3cc274; animation: live-blink 1.8s ease-in-out infinite; }
 .live[data-tone="stale"]::before { background: #f0a330; }
 .live[data-tone="offline"]::before { background: #ff6b6b; }
@@ -330,7 +332,7 @@ kbd { font: 11px var(--ui); padding: 1px 5px; border-radius: 5px; border: 1px so
   .timeline-title { flex-basis: calc(100% - 50px); }
   .frame-time { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .timeline .track { margin-top: 4px; }
-  body .controls { bottom: calc(180px + env(safe-area-inset-bottom)); }
+  body .controls { bottom: calc(192px + env(safe-area-inset-bottom)); }
   .control-row { max-width: 100%; overflow-x: auto; flex-shrink: 0; }
   .control-row > * { flex-shrink: 0; }
   .control-row .chips button { padding-inline: 6px; }

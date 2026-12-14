@@ -30,16 +30,16 @@ describe("GFS long range", () => {
     },
   };
 
-  it("plays GFS only after HRRR's last frame and stops at +72h", () => {
+  it("plays GFS only after HRRR's last frame and stops at +84h", () => {
     const frames = buildFrames(withGfs, "radar", NOW);
     const gfs = frames.filter((f) => f.source === "radar-gfs");
     expect(gfs[0].time).toBe(NOW + 48 * 3600);
-    expect(gfs[gfs.length - 1].time).toBe(NOW + 72 * 3600);
-    expect(gfs).toHaveLength(25);
+    expect(gfs[gfs.length - 1].time).toBe(NOW + 84 * 3600);
+    expect(gfs).toHaveLength(37);
     expect(gfs.every((f) => f.maxZoom === 6)).toBe(true);
     expect(frames.filter((f) => f.source === "radar-hrrr")).toHaveLength(46);
-    expect(longZoomLabel(frames, NOW)).toBe("72h");
-    expect(longZoomLabel(buildFrames(manifest, "radar", NOW), NOW)).toBe("48h");
+    expect(longZoomLabel(frames, NOW)).toBe("84h");
+    expect(longZoomLabel(buildFrames(manifest, "radar", NOW), NOW)).toBe("47h");
   });
 
   it("fills from +1h when HRRR is missing, and is never the live frame", () => {
@@ -50,7 +50,7 @@ describe("GFS long range", () => {
     expect(frames[nowIndex(frames, NOW)].source).toBe("radar");
   });
 
-  it("extends temperature past HRRR with temperature-gfs out to +72h", () => {
+  it("extends temperature past HRRR with temperature-gfs out to +84h", () => {
     const tempManifest: Manifest = {
       layers: {
         temperature: { frames: Array.from({ length: 48 }, (_, i) => ({ timestamp: iso(NOW + i * 3600), path: `t${i}` })) },
@@ -60,11 +60,11 @@ describe("GFS long range", () => {
     const frames = buildFrames(tempManifest, "temperature", NOW);
     const gfs = frames.filter((f) => f.source === "temperature-gfs");
     expect(gfs[0].time).toBe(NOW + 48 * 3600);
-    expect(gfs[gfs.length - 1].time).toBe(NOW + 72 * 3600);
-    expect(gfs).toHaveLength(25);
+    expect(gfs[gfs.length - 1].time).toBe(NOW + 84 * 3600);
+    expect(gfs).toHaveLength(37);
     expect(gfs.every((f) => f.maxZoom === 6)).toBe(true);
     expect(isForecastSource("temperature-gfs")).toBe(true);
-    expect(longZoomLabel(frames, NOW)).toBe("72h");
+    expect(longZoomLabel(frames, NOW)).toBe("84h");
   });
 });
 

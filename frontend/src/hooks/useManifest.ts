@@ -4,7 +4,7 @@ import { fetchSelfHostedManifest } from "../lib/api";
 import { useWeatherStore } from "../stores/useWeatherStore";
 import { DEFAULTS } from "../lib/constants";
 import { cacheManifestIfChanged, readCachedManifest } from "../lib/manifestCache";
-import { longRangeFrames } from "../lib/playbackSequence";
+import { longRangeFrames, recentRadar } from "../lib/playbackSequence";
 import { isReplaySource } from "../lib/replaySource";
 import { closeUpRadarFrames } from "../lib/level2";
 import { liveFramesReady, replayRadarFrames } from "../lib/replayState";
@@ -15,7 +15,7 @@ import type { RadarFrame, SelfHostedManifest } from "../types/weather";
  * Builds the frame list for the active layer.
  *
  * Radar/radar-hrrr: past MRMS (last hour) + nowcast (0..+60min) + HRRR (+1h..+48h)
- * + GFS (after the last HRRR frame, to +72h).
+ * + GFS (all available hours after HRRR).
  *
  * Non-radar layers (temperature/wind/cape/precip-type) always source from
  * their own HRRR series since we don't observe them in real time.
@@ -45,7 +45,7 @@ function buildSelfHostedFrames(manifest: SelfHostedManifest, layer: string): Rad
   const nowSec = Math.floor(Date.now() / 1000);
 
   if (layer === "radar" || layer === "radar-hrrr") {
-    const past = toFrames("radar", "radar").filter((f) => f.time <= nowSec);
+    const past = recentRadar(toFrames("radar", "radar"), nowSec);
     const nowcast = toFrames("nowcast", "nowcast").filter((f) => f.time > nowSec && f.time <= nowSec + 60 * 60);
     const hrrr = toFrames("radar-hrrr", "radar-hrrr").filter((f) => f.time > nowSec + 60 * 60);
     const gfs = longRangeFrames(toFrames("radar-gfs", "radar-gfs"), hrrr, nowSec);

@@ -5,12 +5,14 @@
  */
 export { offsetLabel } from "./shared/offsetLabel";
 export { forecastLine, forecastTitle, forecastWords } from "./shared/frameWords";
+import { recentRadar } from "./shared/forecastRange";
 import type { Level2Frame } from "./shared/level2";
 
 export interface ManifestFrame {
   timestamp: string;
   path: string;
   max_zoom?: number;
+  spatial_resolution_km?: number;
 }
 
 export interface Manifest {
@@ -23,9 +25,6 @@ export type FrameSource = "radar" | "nowcast" | "radar-hrrr" | "radar-gfs" | "te
 const FORECAST_SOURCES = new Set(["nowcast", "radar-hrrr", "radar-gfs", "temperature-gfs"]);
 export const isForecastSource = (source: string) => FORECAST_SOURCES.has(source);
 
-/** Future radar ends here: GFS fills from the last HRRR frame out to 72 h. */
-export const RADAR_HORIZON_S = 72 * 3600;
-
 export interface Frame {
   /** Epoch seconds. */
   time: number;
@@ -34,6 +33,7 @@ export interface Frame {
   /** The tile subtree the frame lives in. */
   source: FrameSource;
   maxZoom: number;
+  spatialResolutionKm?: number;
   /** Replay only: no layer frame within the staleness cap, so draw nothing. */
   gap?: boolean;
   /** Close-up timeline only: the Level II sweep drawn over this MRMS frame. */
@@ -58,12 +58,13 @@ function layerFrames(manifest: Manifest, key: string): Frame[] {
     timestamp: f.timestamp,
     path: f.path,
     source: key,
+    spatialResolutionKm: f.spatial_resolution_km,
     maxZoom: f.max_zoom ?? DEFAULT_MAX_ZOOM[key] ?? 6,
   }));
 }
 
 /**
- * Radar merges observed MRMS, the 0–60 min nowcast, HRRR beyond, and GFS from HRRR's last frame to 72 h;
+ * Radar merges observed MRMS, the 0–60 min nowcast, HRRR beyond, and GFS from HRRR's last frame onward;
  * other layers are their own series.
  * `observed` picks the MRMS product for the past frames (base or composite reflectivity).
  */
@@ -72,7 +73,7 @@ export function buildFrames(manifest: Manifest, layer: string, nowSec: number, o
     const hrrr = layerFrames(manifest, "temperature");
     const hrrrEnd = hrrr.reduce((t, f) => Math.max(t, f.time), nowSec);
     const gfs = layerFrames(manifest, "temperature-gfs").filter(
-      (f) => f.time > hrrrEnd && f.time <= nowSec + RADAR_HORIZON_S,
+      (f) => f.time > hrrrEnd,
     );
     const seen = new Set<number>();
     return [...hrrr, ...gfs]
@@ -81,11 +82,11 @@ export function buildFrames(manifest: Manifest, layer: string, nowSec: number, o
   }
   if (layer !== "radar") return layerFrames(manifest, layer);
   const source = manifest.layers[observed] ? observed : "radar";
-  const past = layerFrames(manifest, source).filter((f) => f.time <= nowSec);
+  const past = recentRadar(layerFrames(manifest, source), nowSec);
   const nowcast = layerFrames(manifest, "nowcast").filter((f) => f.time > nowSec && f.time <= nowSec + 3600);
   const hrrr = layerFrames(manifest, "radar-hrrr").filter((f) => f.time > nowSec + 3600);
   const hrrrEnd = hrrr.reduce((t, f) => Math.max(t, f.time), nowSec + 3600);
-  const gfs = layerFrames(manifest, "radar-gfs").filter((f) => f.time > hrrrEnd && f.time <= nowSec + RADAR_HORIZON_S);
+  const gfs = layerFrames(manifest, "radar-gfs").filter((f) => f.time > hrrrEnd);
   const seen = new Set<number>();
   return [...past, ...nowcast, ...hrrr, ...gfs]
     .sort((a, b) => a.time - b.time)
@@ -100,18 +101,14 @@ export function sameFrames(a: readonly Frame[], b: readonly Frame[]): boolean {
   if (a === b) return true;
   if (a.length !== b.length) return false;
   for (let i = 0; i < a.length; i++) {
-    if (a[i].time !== b[i].time || a[i].path !== b[i].path || a[i].source !== b[i].source || a[i].maxZoom !== b[i].maxZoom || a[i].level2?.path !== b[i].level2?.path) return false;
+    if (a[i].time !== b[i].time || a[i].path !== b[i].path || a[i].source !== b[i].source || a[i].maxZoom !== b[i].maxZoom || a[i].spatialResolutionKm !== b[i].spatialResolutionKm || a[i].level2?.path !== b[i].level2?.path) return false;
   }
   return true;
 }
 
 export type Zoom = "1h" | "48h";
 
-/** Label of the long zoom (key "48h"): "72h" once GFS frames reach past two days. */
-export function longZoomLabel(frames: readonly Frame[], nowSec: number): string {
-  const last = frames.length ? frames[frames.length - 1].time : nowSec;
-  return last - nowSec > 54 * 3600 ? "72h" : "48h";
-}
+export { longZoomLabel, forecastJumps, lessCertain, modelDetail } from "./shared/forecastRange";
 const HOUR = 3600;
 const PAST_STEP_48H = 15 * 60;
 
