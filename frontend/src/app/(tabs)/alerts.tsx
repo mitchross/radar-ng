@@ -10,7 +10,7 @@ import { useRouter } from "expo-router";
 import { useAlerts } from "../../hooks/useAlerts";
 import { useWeatherStore } from "../../stores/useWeatherStore";
 import { conditionGradient } from "../../lib/cumulusTheme";
-import { getAlertEndTime } from "../../lib/alertLifecycle";
+import { getAlertDisplayEnd } from "../../lib/alertLifecycle";
 import { runOnlineRefresh } from "../../lib/queryLifecycle";
 import { getAlertsScreenState } from "../../lib/weatherPresentation";
 import { ScreenState } from "../../components/ui/WeatherClearUI";
@@ -152,9 +152,9 @@ export default function AlertsScreen() {
 function AlertCard({ alert, onPress }: { alert: NWSAlert; onPress: () => void }) {
   const { theme, styles } = useStyles();
   const color = severityColor(alert.properties.severity, theme);
-  const endTime = getAlertEndTime(alert);
+  const endTime = getAlertDisplayEnd(alert);
   if (endTime === null) return null;
-  const expiresLabel = new Date(endTime).toLocaleString([], {
+  const endLabel = new Date(endTime.time).toLocaleString([], {
     month: "short",
     day: "numeric",
     hour: "numeric",
@@ -163,7 +163,7 @@ function AlertCard({ alert, onPress }: { alert: NWSAlert; onPress: () => void })
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={`${alert.properties.severity} ${alert.properties.event}. ${alert.properties.areaDesc}. Until ${expiresLabel}`}
+      accessibilityLabel={`${alert.properties.severity} ${alert.properties.event}. ${alert.properties.areaDesc}. ${endTime.label} ${endLabel}`}
       onPress={onPress}
       style={[
         styles.card,
@@ -187,7 +187,7 @@ function AlertCard({ alert, onPress }: { alert: NWSAlert; onPress: () => void })
         ) : null}
         <View style={styles.metaRow}>
           <Text style={styles.area} numberOfLines={1}>{alert.properties.areaDesc}</Text>
-          <Text style={styles.expires}>•  Until {expiresLabel}</Text>
+          <Text style={styles.expires}>•  {endTime.label} {endLabel}</Text>
         </View>
       </View>
     </Pressable>
