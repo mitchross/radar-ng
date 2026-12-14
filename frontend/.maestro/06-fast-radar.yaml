@@ -36,11 +36,27 @@ onFlowComplete:
 - runFlow: common/open-radar-status.yaml
 - runFlow: common/check-fast-radar.yaml
 - takeScreenshot: fast-radar-status
+# Scrolling to the diagnostic minimizes the native iOS tab bar. Return to
+# a known control near the top of Settings before asking for another tab.
+- runFlow:
+    when:
+      platform: iOS
+      notVisible: "Radar"
+    commands:
+      - scrollUntilVisible:
+          element: "Search city"
+          direction: UP
+          timeout: 15000
+      - waitForAnimationToEnd:
+          timeout: 3000
 # Air Quality and Wind: no crash. A crash shows up as a failed assert on the next screen.
 - runFlow:
     file: common/open-tab.yaml
     env:
       TAB: Radar
+- extendedWaitUntil:
+    visible: "Choose radar layer"
+    timeout: 15000
 - tapOn: "Choose radar layer"
 - scrollUntilVisible:
     element: "Air Quality radar layer"
