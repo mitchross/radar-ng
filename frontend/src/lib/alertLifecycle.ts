@@ -87,8 +87,14 @@ export function getAlertWindow(alert: NWSAlert): AlertWindow | null {
   return endsAt > startsAt ? { startsAt, endsAt } : null;
 }
 
-export function getAlertEndTime(alert: NWSAlert): number | null {
-  return getAlertWindow(alert)?.endsAt ?? null;
+/** The bulletin can expire before the forecast event ends. Only the window controls visibility. */
+export function getAlertDisplayEnd(alert: NWSAlert) {
+  const window = getAlertWindow(alert);
+  if (!window) return null;
+  const ends = parseNwsTimestamp(alert.properties.ends);
+  return ends === null
+    ? { label: "Bulletin expires", time: window.endsAt }
+    : { label: "Until", time: ends };
 }
 
 /** Derive visible alerts from cached source data at a specific wall-clock time. */

@@ -9,7 +9,7 @@ import { Canvas, Path as SkPath, Rect as SkRect, Circle as SkCircle, Skia } from
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { useAlerts } from "../../hooks/useAlerts";
 import { useWeatherStore } from "../../stores/useWeatherStore";
-import { getAlertEndTime } from "../../lib/alertLifecycle";
+import { getAlertDisplayEnd } from "../../lib/alertLifecycle";
 import { ScreenState } from "../../components/ui/WeatherClearUI";
 import { useWeatherClearTheme } from "../../theme/WeatherClearThemeProvider";
 import { createThemedStyles } from "../../theme/themedStyles";
@@ -60,8 +60,8 @@ export default function AlertDetailScreen() {
   const sev = severityStyle(alert.properties.severity, theme);
   const onset = formatStamp(alert.properties.onset);
   const effective = formatStamp(alert.properties.effective);
-  const endTime = getAlertEndTime(alert);
-  const activeUntil = formatStamp(endTime === null ? null : new Date(endTime).toISOString());
+  const endTime = getAlertDisplayEnd(alert);
+  const activeUntil = formatStamp(endTime === null ? null : new Date(endTime.time).toISOString());
 
   return (
     <LinearGradient
@@ -144,7 +144,7 @@ export default function AlertDetailScreen() {
             <View style={styles.timeRow}>
               <TimeCell label="ONSET" value={onset} />
               <TimeCell label="EFFECTIVE" value={effective} />
-              <TimeCell label="ACTIVE UNTIL" value={activeUntil} accent={sev.color} />
+              <TimeCell label={endTime?.label.toUpperCase() ?? "UNTIL"} value={activeUntil} accent={sev.color} />
             </View>
             <View style={styles.timeFooter}>
               <Text style={styles.timeFooterText}>

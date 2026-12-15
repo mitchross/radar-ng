@@ -2,7 +2,7 @@ import { QueryClient, QueryObserver, onlineManager } from "@tanstack/react-query
 import {
   ALERT_ALL_CLEAR_MAX_AGE_MS,
   getAlertCollectionSnapshot,
-  getAlertEndTime,
+  getAlertDisplayEnd,
   getAlertFreshnessStatus,
   isAlertDataRecent,
   scheduleAlertTransition,
@@ -60,7 +60,7 @@ describe("NWS alert lifecycle", () => {
 
     expect(snapshot.collection.features).toEqual([alert]);
     expect(snapshot.nextTransitionAt).toBe(Date.parse("2026-09-02T17:00:00Z"));
-    expect(getAlertEndTime(alert)).toBe(Date.parse("2026-09-02T17:00:00Z"));
+    expect(getAlertDisplayEnd(alert)).toEqual({ label: "Until", time: Date.parse("2026-09-02T17:00:00Z") });
   });
 
   it("falls back to onset only when effective is absent", () => {
@@ -86,7 +86,16 @@ describe("NWS alert lifecycle", () => {
       ends: "2026-09-02T17:30:00Z",
     });
 
-    expect(getAlertEndTime(alert)).toBe(Date.parse("2026-09-02T16:30:00Z"));
+    const expiry = Date.parse("2026-09-02T16:30:00Z");
+    expect(getAlertCollectionSnapshot(collection(alert), NOW).nextTransitionAt).toBe(expiry);
+    expect(getAlertCollectionSnapshot(collection(alert), expiry).collection.features).toHaveLength(0);
+    expect(getAlertDisplayEnd(alert)).toEqual({ label: "Until", time: Date.parse("2026-09-02T17:30:00Z") });
+  });
+
+  it("labels bulletin expiry when the event has no end time", () => {
+    expect(getAlertDisplayEnd(makeAlert("open"))).toEqual({
+      label: "Bulletin expires", time: Date.parse("2026-09-02T17:00:00Z"),
+    });
   });
 
   it("removes an alert at expiration even when the cached response does not change", () => {

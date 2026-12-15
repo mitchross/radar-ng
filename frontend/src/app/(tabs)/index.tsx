@@ -34,7 +34,7 @@ import {
 import { useAlerts } from "../../hooks/useAlerts";
 import { useRadarNowcast } from "../../hooks/useRadarNowcast";
 import { useActiveLocation } from "../../hooks/useActiveLocation";
-import { getAlertEndTime } from "../../lib/alertLifecycle";
+import { getAlertDisplayEnd } from "../../lib/alertLifecycle";
 import { runOnlineRefresh } from "../../lib/queryLifecycle";
 import { DEFAULT_PLACE, useWeatherStore } from "../../stores/useWeatherStore";
 import { CONDITION_HEADLINES, conditionGradient, getCumulusCondition, getIconKind } from "../../lib/cumulusTheme";
@@ -117,7 +117,12 @@ export default function HomeScreen() {
   // Lower 48 only; hidden until the server has built the normals.
   const { data: normals } = useNormals(serverUrl, forecast?.latitude ?? 0, forecast?.longitude ?? 0, forecast?.daily.time[0]);
   const firstAlert = alertData?.features[0];
-  const firstAlertEndAt = firstAlert ? getAlertEndTime(firstAlert) : null;
+  const firstAlertEnd = firstAlert ? getAlertDisplayEnd(firstAlert) : null;
+  const firstAlertEndLabel = firstAlertEnd
+    ? `${firstAlertEnd.label} ${new Date(firstAlertEnd.time).toLocaleString([], {
+        weekday: "short", hour: "numeric", minute: "2-digit",
+      })}`
+    : "";
   const queryClient = useQueryClient();
   const [refreshing, setRefreshing] = useState(false);
 
@@ -396,10 +401,10 @@ export default function HomeScreen() {
           ) : null}
 
           {/* Active alerts */}
-          {firstAlert && firstAlertEndAt !== null ? (
+          {firstAlert && firstAlertEnd !== null ? (
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel={`${firstAlert.properties.event}. ${
+              accessibilityLabel={`${firstAlert.properties.event}. ${firstAlertEndLabel}. ${
                 alertStatus.kind === "current" ? "" : `${alertStatus.accessibilityLabel} `
               }Open alert details`}
               style={styles.alertCard}
@@ -414,11 +419,7 @@ export default function HomeScreen() {
               <View style={{ flex: 1 }}>
                 <Text style={styles.alertTitle}>{firstAlert.properties.event}</Text>
                 <Text style={styles.alertSub} numberOfLines={1}>
-                  Until{" "}
-                  {new Date(firstAlertEndAt).toLocaleTimeString([], {
-                    hour: "numeric",
-                    minute: "2-digit",
-                  })}
+                  {firstAlertEndLabel}
                   {alertStatus.kind === "current" ? "" : ` · ${alertStatus.label}`}
                 </Text>
               </View>
