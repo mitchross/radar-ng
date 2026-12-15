@@ -458,16 +458,33 @@ async fn pool_wide_caps_hold_across_services_and_decodes() {
             .reserve("sweep", "fill", room - used + 1, HOT_LIMIT as i64)
             .await
             .unwrap(),
-        Reservation::Granted
+        Reservation::Full,
+        "the sweep cache may not grow past the room one decode needs"
     );
-    assert!(direct.decode().await.unwrap().is_none());
     assert_eq!(
         direct
-            .reserve("sweep", "fill", 1, HOT_LIMIT as i64)
+            .reserve("sweep", "fill", room - used, HOT_LIMIT as i64)
             .await
             .unwrap(),
-        Reservation::Duplicate
+        Reservation::Granted
     );
+    let one = direct
+        .decode()
+        .await
+        .unwrap()
+        .expect("a full sweep cache still admits one decode");
+    assert!(direct.decode().await.unwrap().is_none());
+    direct.release_decode(&one).await.unwrap();
+    direct.release("fill").await.unwrap();
+    for expected in [Reservation::Granted, Reservation::Duplicate] {
+        assert_eq!(
+            direct
+                .reserve("sweep", "fill", 1, HOT_LIMIT as i64)
+                .await
+                .unwrap(),
+            expected
+        );
+    }
     direct.release("fill").await.unwrap();
     let one = direct.decode().await.unwrap().unwrap();
     assert!(

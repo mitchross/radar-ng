@@ -367,24 +367,26 @@ async fn acquire(
     health: &mut Health,
     after: Option<chrono::DateTime<Utc>>,
 ) -> Result<Option<crate::feed::Acquisition>> {
-    let hint = health
-        .volume_hint
-        .or_else(|| {
-            health
-                .advancing_key
-                .as_deref()
-                .and_then(|key| key.split('/').nth(1))
-                .and_then(|n| n.parse::<u16>().ok())
-        })
-        .filter(|n| (1..=999).contains(n));
+    let now = Utc::now();
     let mut archives = None;
-    let mut volume = if let Some(volume) = hint {
-        volume
-    } else {
-        let (candidates, volume) = archive_seed(feed, station).await?;
-        archives = Some(candidates);
-        health.volume_hint = Some(volume);
-        volume
+    let mut pending_seed = None;
+    let mut volume = match resume_hint(health, now) {
+        Some(volume) => volume,
+        None => match archive_seed(feed, station).await {
+            Ok((candidates, seeded)) => {
+                let ahead = stored_hint(health).filter(|_| !archive_is_newer(&candidates, health));
+                archives = Some(candidates);
+                if let Some(hint) = ahead {
+                    // The stored position is past the archive; keep it and use the seed only if it is empty.
+                    pending_seed = Some(seeded);
+                    hint
+                } else {
+                    health.volume_hint = Some(seeded);
+                    seeded
+                }
+            }
+            Err(e) => stored_hint(health).ok_or(e)?,
+        },
     };
     let mut acquired = None;
     for attempt in 0..3 {
@@ -409,6 +411,11 @@ async fn acquire(
         }
         if acquired.is_some() {
             break;
+        }
+        if let Some(seeded) = pending_seed.take() {
+            health.volume_hint = Some(seeded);
+            volume = seeded;
+            continue;
         }
         if archives.is_none() {
             let (candidates, fresh_volume) = archive_seed(feed, station).await?;
@@ -437,6 +444,37 @@ async fn acquire(
         }
     }
     Ok(acquired)
+}
+
+/// Newest-chunk age past which the stored volume hint is dropped and the volume reseeded.
+const RESUME_STALE_S: i64 = 600;
+
+fn stored_hint(health: &Health) -> Option<u16> {
+    health
+        .volume_hint
+        .or_else(|| {
+            health
+                .advancing_key
+                .as_deref()
+                .and_then(|key| key.split('/').nth(1))
+                .and_then(|n| n.parse::<u16>().ok())
+        })
+        .filter(|n| (1..=999).contains(n))
+}
+
+/// The live listing only looks three volumes past the hint, so an hours-old hint would walk old chunks.
+fn resume_hint(health: &Health, now: chrono::DateTime<Utc>) -> Option<u16> {
+    health
+        .newest_chunk_modified
+        .is_some_and(|t| now - t <= chrono::TimeDelta::seconds(RESUME_STALE_S))
+        .then(|| stored_hint(health))
+        .flatten()
+}
+
+fn archive_is_newer(candidates: &[crate::feed::Object], health: &Health) -> bool {
+    candidates
+        .first()
+        .is_some_and(|o| health.newest_chunk_modified.is_none_or(|t| o.modified > t))
 }
 
 async fn archive_seed(feed: &Feed, station: &str) -> Result<(Vec<crate::feed::Object>, u16)> {
@@ -476,6 +514,26 @@ fn peak_rss_kib() -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn stale_volume_hint_is_reseeded_not_walked() {
+        let now = Utc::now();
+        let mut health = Health {
+            volume_hint: Some(42),
+            newest_chunk_modified: Some(now - chrono::TimeDelta::seconds(RESUME_STALE_S)),
+            ..Health::default()
+        };
+        assert_eq!(resume_hint(&health, now), Some(42));
+        // A station left idle (or a starved pool) for hours must not resume from its old volume.
+        health.newest_chunk_modified = Some(now - chrono::TimeDelta::hours(5));
+        assert_eq!(resume_hint(&health, now), None);
+        assert_eq!(stored_hint(&health), Some(42));
+        health.newest_chunk_modified = None;
+        assert_eq!(resume_hint(&health, now), None);
+        health.volume_hint = None;
+        health.advancing_key = Some("KDTX/7/20261215-075100-001-S".into());
+        health.newest_chunk_modified = Some(now);
+        assert_eq!(resume_hint(&health, now), Some(7));
+    }
     #[tokio::test]
     async fn artifact_age_is_checked_independently_after_readback() -> Result<()> {
         let now = Utc::now();
@@ -694,6 +752,7 @@ mod tests {
             active: true,
             volume_hint: Some(100),
             advancing_key: Some("KGRR/100/old".into()),
+            newest_chunk_modified: Some(Utc::now()),
             ..Health::default()
         };
         let acquired = acquire(&feed, "KGRR", &mut health, None)
@@ -711,6 +770,34 @@ mod tests {
                 .unwrap();
             let fresh = requests.iter().position(|v| v.contains("500%2F")).unwrap();
             assert!(old < seed && seed < fresh);
+        }
+        // A stale hint behind the archive reseeds before any live listing; one ahead keeps its place first.
+        for (seen, hint_first) in [
+            ("2026-11-08T00:00:00Z", false),
+            ("2026-11-10T00:00:00Z", true),
+        ] {
+            requests.lock().unwrap().clear();
+            let mut stale = Health {
+                active: true,
+                volume_hint: Some(100),
+                newest_chunk_modified: Some(seen.parse()?),
+                ..Health::default()
+            };
+            let acquired = acquire(&feed, "KGRR", &mut stale, None)
+                .await?
+                .context("stale hint recovers")?;
+            assert_eq!(acquired.sources[0].bucket, "unidata-nexrad-level2-chunks");
+            assert_eq!(stale.volume_hint, Some(500));
+            let requests = requests.lock().unwrap();
+            let seed = requests
+                .iter()
+                .position(|v| v.starts_with("/archive?"))
+                .unwrap();
+            let old = requests.iter().position(|v| v.contains("100%2F"));
+            let fresh = requests.iter().position(|v| v.contains("500%2F")).unwrap();
+            assert!(seed < fresh);
+            assert_eq!(old.is_some_and(|o| seed < o && o < fresh), hint_first);
+            assert!(hint_first || old.is_none());
         }
         if let Ok(url) = std::env::var("LEVEL2_TEST_PG") {
             live.store(false, std::sync::atomic::Ordering::SeqCst);
