@@ -333,13 +333,14 @@ function packedRef(f: Frame): PackedFrameRef | null {
 }
 
 function ensurePackedLayer() {
-  if (packed && !packed.failed && !map.getLayer(packed.id)) map.addLayer(packed, radarBeforeId());
+  if (!state.globe3d && packed && !packed.failed && !map.getLayer(packed.id)) map.addLayer(packed, radarBeforeId());
 }
 
 /** Hands the manifest and the playback order to the packed layer. */
 function syncPacked() {
   if (!packed) return;
-  packed.setManifest(replaying() ? null : state.manifest);
+  // The packed shader only projects Mercator. Let MapLibre draw raster tiles on the globe.
+  packed.setManifest(state.globe3d || replaying() ? null : state.manifest);
   packed.setSequence(state.seq.flatMap((i) => packedRef(state.frames[i]) ?? []));
 }
 
@@ -767,7 +768,7 @@ function severeNote(layer: string): string {
  * draws it. Server PNG rasters (replay, `?raster=1`, Level II, layers without packed tiles) are stepped.
  */
 function smoothLegend(): boolean {
-  if (state.steppedBands || !packed || packed.failed || replaying()) return false;
+  if (state.globe3d || state.steppedBands || !packed || packed.failed || replaying()) return false;
   if (state.layer === "radar" && closeUpOn) return false;
   const layer = state.layer === "radar" ? (state.product === "radar-composite" ? "radar-composite" : "radar") : state.layer;
   return Boolean(parsePackedMeta(activeManifest()?.layers[layer]?.packed));
@@ -1863,6 +1864,9 @@ $("globe-toggle").addEventListener("click", () => {
   state.globe3d = !state.globe3d;
   store("rng.globe3d", state.globe3d);
   applyGlobeProjection();
+  syncPacked();
+  renderLegend();
+  showCurrentFrame();
 });
 
 $("isobars-toggle").addEventListener("click", () => {
