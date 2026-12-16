@@ -130,9 +130,22 @@ impl Poller {
         count_reaped(&reaped);
         self.evict_idle(&mut pool).await?;
         let stations = pool.demanded().await?;
+        let now = chrono::Utc::now();
+        let (mut feed, mut sweep) = (vec![], vec![]);
         for station in &stations {
             self.prune(&mut pool, station).await?;
+            let health = pool.health(station).await.unwrap_or_default();
+            let age = |t: chrono::DateTime<chrono::Utc>| (now - t).num_seconds().max(0) as f64;
+            feed.extend(
+                health
+                    .newest_chunk_modified
+                    .map(|t| (station.clone(), age(t))),
+            );
+            sweep.extend(health.low_sweep_end.map(|t| (station.clone(), age(t))));
         }
+        // Every demanded station each tick, so ages keep growing while polls are skipped.
+        metrics::gauge_family("radar_level2_feed_age_seconds", "station", &feed);
+        metrics::gauge_family("radar_level2_sweep_age_seconds", "station", &sweep);
         let usage = pool.usage().await?;
         metrics::gauge("radar_level2_active_stations", usage.active_stations as f64);
         metrics::gauge("radar_level2_busy_stations", usage.busy_stations as f64);
@@ -177,25 +190,7 @@ impl Poller {
         .await;
         metrics::observe("radar_level2_poll_seconds", started.elapsed());
         pool.release_decode(&permit).await?;
-        let health = pool.health(station).await.unwrap_or_default();
         pool.release_station(station).await?;
-        let now = chrono::Utc::now();
-        if let Some(t) = health.newest_chunk_modified {
-            let age = (now - t).num_seconds().max(0) as f64;
-            metrics::gauge_family(
-                "radar_level2_feed_age_seconds",
-                "station",
-                &[(station.to_owned(), age)],
-            );
-        }
-        if let Some(t) = health.low_sweep_end {
-            let age = (now - t).num_seconds().max(0) as f64;
-            metrics::gauge_family(
-                "radar_level2_sweep_age_seconds",
-                "station",
-                &[(station.to_owned(), age)],
-            );
-        }
         Ok(match result {
             Ok(v) if v["status"] == "numeric_ready" => {
                 metrics::incr("radar_level2_poll_total", &[("status", "numeric_ready")]);

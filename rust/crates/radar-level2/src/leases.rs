@@ -208,6 +208,10 @@ impl Pool {
         tx.query_one("SELECT pg_advisory_xact_lock(288,4)", &[])
             .await?;
         let used = if kind == "sweep" {
+            let cached: i64 = tx.query_one(&format!("SELECT COALESCE(sum(bytes),0)::bigint FROM {s}.reservations WHERE kind='sweep'"), &[]).await?.get(0);
+            if !sweep_cache_admits(cached, bytes) {
+                return Ok(Reservation::Full);
+            }
             hot_used(&tx, s).await?
         } else {
             tx.query_one(&format!("SELECT COALESCE(sum(bytes),0)::bigint FROM {s}.reservations WHERE kind='render'"), &[]).await?.get(0)
@@ -409,9 +413,26 @@ async fn hot_used(tx: &tokio_postgres::Transaction<'_>, s: &str) -> Result<i64> 
     Ok(tx.query_one(&format!("SELECT ((SELECT COALESCE(sum(bytes),0) FROM {s}.decodes)+(SELECT COALESCE(sum(bytes),0) FROM {s}.reservations WHERE kind='sweep'))::bigint"), &[]).await?.get(0))
 }
 
+/// An idle cache above `SWEEP_CACHE_LIMIT` would refuse every decode, so no new sweep could ever evict it.
+fn sweep_cache_admits(cached: i64, bytes: i64) -> bool {
+    cached
+        .checked_add(bytes)
+        .is_some_and(|n| n <= crate::SWEEP_CACHE_LIMIT as i64)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn full_sweep_cache_still_leaves_room_for_one_decode() {
+        let limit = crate::SWEEP_CACHE_LIMIT as i64;
+        assert!(sweep_cache_admits(0, limit));
+        assert!(!sweep_cache_admits(limit, 1));
+        assert!(!sweep_cache_admits(i64::MAX, 1));
+        // The 08:45Z wedge: 537,300,324 cached bytes blocked every 512 MiB decode for five hours.
+        assert!(!sweep_cache_admits(0, 537_300_324));
+        assert!(limit + JOB_RESERVATION as i64 <= HOT_LIMIT as i64);
+    }
     #[tokio::test]
     async fn pool_caps_survive_replicas_and_detached_blocking_jobs() -> Result<()> {
         let Ok(url) = std::env::var("LEVEL2_TEST_PG") else {
