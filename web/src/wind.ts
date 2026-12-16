@@ -17,10 +17,10 @@ const SPEED_COLORS: [number, string][] = [
   [35, "rgba(255,150,60,0.95)"],
   [50, "rgba(255,70,120,1)"],
 ];
-const colorFor = (mph: number) => {
-  let c = SPEED_COLORS[0][1];
-  for (const [min, col] of SPEED_COLORS) if (mph >= min) c = col;
-  return c;
+const colorIdxFor = (mph: number): number => {
+  let idx = 0;
+  for (let i = 1; i < SPEED_COLORS.length; i++) if (mph >= SPEED_COLORS[i][0]) idx = i;
+  return idx;
 };
 
 interface Particle {
@@ -33,6 +33,8 @@ export class WindLayer {
   private canvas: HTMLCanvasElement;
   private ctx: CanvasRenderingContext2D;
   private particles: Particle[] = [];
+  private buckets: number[][] = SPEED_COLORS.map(() => []);
+  private readonly pt: [number, number] = [0, 0];
   private field: WindField | null = null;
   private fieldKey = "";
   private raf = 0;
@@ -54,6 +56,14 @@ export class WindLayer {
       this.seed();
     });
     map.on("resize", () => this.resize());
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "hidden") {
+        cancelAnimationFrame(this.raf);
+        this.raf = 0;
+      } else if (this.enabled && !this.raf) {
+        this.raf = requestAnimationFrame(() => this.frame());
+      }
+    });
     this.resize();
   }
 
@@ -94,12 +104,16 @@ export class WindLayer {
     this.enabled = on;
     this.canvas.hidden = !on;
     cancelAnimationFrame(this.raf);
-    if (on) this.raf = requestAnimationFrame(() => this.frame());
-    else this.ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
+    this.raf = 0;
+    if (on && document.visibilityState !== "hidden") this.raf = requestAnimationFrame(() => this.frame());
+    else if (!on) this.ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
   }
 
   private frame() {
-    if (!this.enabled) return;
+    if (!this.enabled || document.visibilityState === "hidden") {
+      this.raf = 0;
+      return;
+    }
     this.raf = requestAnimationFrame(() => this.frame());
     const f = this.field;
     if (!f || this.moving) return;
@@ -112,9 +126,11 @@ export class WindLayer {
     ctx.lineWidth = 1.3;
     // A 20 mph wind moves ~1.3 px per frame regardless of zoom, like a screen-space flow.
     const scale = 0.065;
-    const buckets = new Map<string, number[]>();
+    for (const seg of this.buckets) seg.length = 0;
     for (const p of this.particles) {
-      const ll = this.map.unproject([p.x, p.y]);
+      this.pt[0] = p.x;
+      this.pt[1] = p.y;
+      const ll = this.map.unproject(this.pt);
       const wind = sampleWind(f, ll.lat, ll.lng);
       if (!wind || ++p.age > 90) {
         p.x = Math.random() * w;
@@ -125,20 +141,19 @@ export class WindLayer {
       const [u, v] = wind;
       const nx = p.x + u * scale;
       const ny = p.y - v * scale;
-      const color = colorFor(Math.hypot(u, v));
-      let seg = buckets.get(color);
-      if (!seg) buckets.set(color, (seg = []));
-      seg.push(p.x, p.y, nx, ny);
+      this.buckets[colorIdxFor(Math.hypot(u, v))].push(p.x, p.y, nx, ny);
       p.x = nx;
       p.y = ny;
       if (nx < 0 || ny < 0 || nx > w || ny > h) p.age = 999;
     }
-    for (const [color, seg] of buckets) {
-      ctx.strokeStyle = color;
+    for (let i = 0; i < SPEED_COLORS.length; i++) {
+      const seg = this.buckets[i];
+      if (!seg.length) continue;
+      ctx.strokeStyle = SPEED_COLORS[i][1];
       ctx.beginPath();
-      for (let i = 0; i < seg.length; i += 4) {
-        ctx.moveTo(seg[i], seg[i + 1]);
-        ctx.lineTo(seg[i + 2], seg[i + 3]);
+      for (let j = 0; j < seg.length; j += 4) {
+        ctx.moveTo(seg[j], seg[j + 1]);
+        ctx.lineTo(seg[j + 2], seg[j + 3]);
       }
       ctx.stroke();
     }

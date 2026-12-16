@@ -210,7 +210,11 @@ export class PackedRadarLayer implements CustomLayerInterface {
   private queue: Request[] = [];
   private inflight = new Map<string, AbortController>();
   private uploads: { req: Request; bitmap: ImageBitmap }[] = [];
+  private matrix = new Float32Array(16);
   private moveTimer: number | undefined;
+  private onVisibility = () => {
+    if (document.visibilityState === "visible") this.schedule();
+  };
 
   constructor(
     private palette: PaletteId,
@@ -329,12 +333,14 @@ export class PackedRadarLayer implements CustomLayerInterface {
     gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
     gl.bindVertexArray(null);
     map.on("move", this.onMove);
+    document.addEventListener("visibilitychange", this.onVisibility);
     // After the caller's setFrame in the same task, so the current bucket is fetched first.
     queueMicrotask(() => this.schedule());
   }
 
   onRemove(map: MLMap, gl: WebGL2RenderingContext) {
     map.off("move", this.onMove);
+    document.removeEventListener("visibilitychange", this.onVisibility);
     window.clearTimeout(this.moveTimer);
     this.moveTimer = undefined;
     if (this.program) gl.deleteProgram(this.program);
@@ -376,7 +382,7 @@ export class PackedRadarLayer implements CustomLayerInterface {
       if (!hit) continue;
       const d = 2 ** (t.z - hit.tile.z);
       gl.bindTexture(gl.TEXTURE_2D, hit.tex);
-      gl.uniformMatrix4fv(this.uniforms.u_matrix, false, tileMatrix(main, t));
+      gl.uniformMatrix4fv(this.uniforms.u_matrix, false, tileMatrix(main, t, this.matrix));
       gl.uniform4f(this.uniforms.u_uv, (t.x - hit.tile.x * d) / d, (t.y - hit.tile.y * d) / d, 1 / d, 1 / d);
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
     }
@@ -428,7 +434,16 @@ export class PackedRadarLayer implements CustomLayerInterface {
     const map = this.map;
     if (!map) return [];
     const b = map.getBounds();
-    return tileCover({ west: b.getWest(), south: b.getSouth(), east: b.getEast(), north: b.getNorth() }, map.getZoom(), meta.min_zoom, meta.max_zoom, MAX_COVER_TILES);
+    const tiles = tileCover({ west: b.getWest(), south: b.getSouth(), east: b.getEast(), north: b.getNorth() }, map.getZoom(), meta.min_zoom, meta.max_zoom, MAX_COVER_TILES);
+    if (tiles.length > 1) {
+      let cx = 0;
+      let cy = 0;
+      for (const t of tiles) { cx += t.x; cy += t.y; }
+      cx /= tiles.length;
+      cy /= tiles.length;
+      tiles.sort((a, b) => ((a.x - cx) ** 2 + (a.y - cy) ** 2) - ((b.x - cx) ** 2 + (b.y - cy) ** 2));
+    }
+    return tiles;
   }
 
   private locate(layer: string, timestamp: string): FrameLocation | null {
@@ -472,7 +487,7 @@ export class PackedRadarLayer implements CustomLayerInterface {
 
   /** Recomputes which atlases the view and loop need, aborts the rest, and starts fetches. */
   private schedule() {
-    if (!this.map || this.failed) return;
+    if (!this.map || this.failed || document.visibilityState === "hidden") return;
     const now = Date.now();
     this.wanted = new Set();
     this.queue = [];
@@ -489,6 +504,7 @@ export class PackedRadarLayer implements CustomLayerInterface {
         const e = this.entries.get(key);
         if (e && (e.retryAt === undefined ? e.slots >= loc.slots : e.retryAt > now)) continue;
         if (this.inflight.has(key)) continue;
+        if (this.uploads.some((u) => u.req.key === key && u.req.slots >= loc.slots)) continue;
         this.queue.push({ key, url: packedTileUrl(meta.url_template, layer, loc.bucket, t, loc.v), slots: loc.slots });
       }
     }
@@ -533,8 +549,14 @@ export class PackedRadarLayer implements CustomLayerInterface {
 
   /** GL work happens only inside render, where MapLibre resets its cached GL state afterwards. */
   private uploadPending(gl: WebGL2RenderingContext) {
-    const batch = this.uploads.splice(0, UPLOADS_PER_FRAME);
-    for (const { req, bitmap } of batch) {
+    let uploaded = 0;
+    while (uploaded < UPLOADS_PER_FRAME && this.uploads.length) {
+      const { req, bitmap } = this.uploads.shift()!;
+      const cur = this.entries.get(req.key);
+      if (!this.wanted.has(req.key) || (cur && cur.retryAt === undefined && cur.slots >= req.slots)) {
+        bitmap.close();
+        continue;
+      }
       const tex = gl.createTexture();
       gl.bindTexture(gl.TEXTURE_2D, tex);
       // RGB8 keeps all three slots; ImageBitmap uploads ignore the UNPACK_* premultiply/flip flags.
@@ -542,9 +564,10 @@ export class PackedRadarLayer implements CustomLayerInterface {
       setNearest(gl);
       this.store(req, tex, undefined, bitmap.width * bitmap.height * 4);
       bitmap.close();
+      uploaded++;
     }
     if (this.uploads.length) this.repaint();
-    if (batch.length) this.evict(gl);
+    if (uploaded) this.evict(gl);
   }
 
   private store(req: Request, tex: WebGLTexture | null, retryAt?: number, bytes = 0) {

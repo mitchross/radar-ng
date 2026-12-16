@@ -219,3 +219,89 @@ describe("tile cache retry", () => {
     expect(t.cache.get("a")?.state).toBe("empty");
   });
 });
+
+describe("tile cache abort and eviction disposal", () => {
+  it("aborts obsolete in-flight requests when wanted changes and notifies onEvict", async () => {
+    const aborted: string[] = [];
+    const evicted: string[] = [];
+    const signals = new Map<string, AbortSignal | undefined>();
+    const pending = new Map<string, (r: LoadResult<Handle>) => void>();
+    const cache = createTileCache<Handle>({
+      budgetBytes: 50,
+      maxInFlight: 6,
+      errorRetryMs: 30_000,
+      maxEntries: 2000,
+      now: () => 1_000,
+      load: (url, signal) => {
+        signals.set(url, signal);
+        signal?.addEventListener("abort", () => aborted.push(url));
+        return new Promise((resolve) => pending.set(url, resolve));
+      },
+      onEvict: (h) => evicted.push(h.id),
+    });
+
+    cache.setWanted(["a"], new Map([["a", "k:a"]]));
+    expect(signals.get("a")?.aborted).toBe(false);
+
+    // Changing wanted aborts "a" immediately and drops its loading entry so it can be re-wanted later.
+    cache.setWanted(["b"], new Map([["b", "k:b"]]));
+    expect(aborted).toEqual(["a"]);
+    expect(cache.get("a")).toBeUndefined();
+
+    pending.get("a")?.({ kind: "ready", handle: { id: "a" }, height: 512, bytes: 40 });
+    pending.get("b")?.({ kind: "ready", handle: { id: "b" }, height: 512, bytes: 40 });
+    for (let i = 0; i < 5; i++) await Promise.resolve();
+
+    expect(cache.get("a")).toBeUndefined();
+    expect(cache.get("b")?.state).toBe("ready");
+
+    cache.setWanted(["c"], new Map([["c", "k:c"]]));
+    pending.get("c")?.({ kind: "ready", handle: { id: "c" }, height: 512, bytes: 40 });
+    for (let i = 0; i < 5; i++) await Promise.resolve();
+    expect(evicted).toEqual(["a", "b"]);
+  });
+
+  it("keeps a re-wanted tile's load when the aborted one settles late (A -> B -> A)", async () => {
+    const disposed: string[] = [];
+    const loads: { url: string; resolve: (r: LoadResult<Handle>) => void }[] = [];
+    let n = 0;
+    const cache = createTileCache<Handle>({
+      budgetBytes: 100,
+      maxInFlight: 6,
+      errorRetryMs: 30_000,
+      maxEntries: 2000,
+      now: () => 1_000,
+      load: (url) => new Promise((resolve) => loads.push({ url, resolve })),
+      onEvict: (h) => disposed.push(h.id),
+    });
+    const want = (url: string) => cache.setWanted([url], new Map([[url, `k:${url}`]]));
+    const flush = async () => {
+      for (let i = 0; i < 5; i++) await Promise.resolve();
+    };
+    const ready = (url: string): LoadResult<Handle> => ({ kind: "ready", handle: { id: `${url}#${++n}` }, height: 512, bytes: 10 });
+
+    want("a");
+    want("b");
+    want("a");
+    expect(loads.map((l) => l.url)).toEqual(["a", "b", "a"]);
+
+    // The first, aborted load of "a" settles after "a" is wanted again.
+    loads[0].resolve(ready("a"));
+    await flush();
+    expect(cache.get("a")?.state).toBe("loading");
+    expect(loads).toHaveLength(3);
+    expect(disposed).toEqual(["a#1"]);
+
+    loads[2].resolve(ready("a"));
+    await flush();
+    expect(cache.get("a")?.state).toBe("ready");
+    expect(cache.stats().bytes).toBe(10);
+    expect(loads).toHaveLength(3);
+
+    loads[1].resolve(ready("b"));
+    await flush();
+    expect(cache.get("b")).toBeUndefined();
+    expect(disposed).toEqual(["a#1", "b#3"]);
+    expect(cache.stats().bytes).toBe(10);
+  });
+});

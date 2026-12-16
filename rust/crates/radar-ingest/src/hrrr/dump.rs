@@ -1,9 +1,12 @@
 //! HRRR grid dumps (spec §7.5): resample a projected field onto a regular 0.03 degree grid, and rotate
 //! grid-relative winds to earth-relative (spec §5.5). Pure except for the final `write_grid` call.
 
+use std::sync::{Arc, LazyLock, Mutex};
+
 use radar_core::grid_dump::{self, GridInput};
 use radar_geo::{Crs, Grid, GridGeo};
 use radar_tiler::geometry::AxisMap;
+use rayon::prelude::*;
 
 use crate::config::IngestConfig;
 
@@ -48,10 +51,79 @@ pub struct Resampler {
     src_w: usize,
     rows: Vec<f64>,
     cols: Vec<f64>,
-    theta: Vec<f64>,
+    theta_sin: Vec<f64>,
+    theta_cos: Vec<f64>,
 }
 
+type ResamplerCache = Mutex<Vec<(ResamplerKey, Arc<Resampler>)>>;
+
+struct ResamplerRow {
+    rows: Vec<f64>,
+    cols: Vec<f64>,
+    theta_sin: Vec<f64>,
+    theta_cos: Vec<f64>,
+}
+
+#[derive(Clone, PartialEq)]
+struct ResamplerKey {
+    crs: Crs,
+    source_x: Vec<f64>,
+    source_y: Vec<f64>,
+    src_h: usize,
+    src_w: usize,
+    lats: Vec<f64>,
+    lons: Vec<f64>,
+}
+
+static RESAMPLER_CACHE: LazyLock<ResamplerCache> = LazyLock::new(|| Mutex::new(Vec::new()));
+const RESAMPLER_CACHE_MAX: usize = 4;
+
 impl Resampler {
+    /// Return a cached `Resampler` matching this exact CRS and axes across forecast hours.
+    pub fn cached(
+        crs: &Crs,
+        source_x: &[f64],
+        source_y: &[f64],
+        src_h: usize,
+        src_w: usize,
+        lats: &[f64],
+        lons: &[f64],
+    ) -> anyhow::Result<Arc<Self>> {
+        let key = ResamplerKey {
+            crs: crs.clone(),
+            source_x: source_x.to_vec(),
+            source_y: source_y.to_vec(),
+            src_h,
+            src_w,
+            lats: lats.to_vec(),
+            lons: lons.to_vec(),
+        };
+        {
+            let mut cache = RESAMPLER_CACHE.lock().expect("resampler cache mutex");
+            if let Some(pos) = cache.iter().position(|(k, _)| k == &key) {
+                let entry = cache.remove(pos);
+                let r = Arc::clone(&entry.1);
+                cache.push(entry);
+                return Ok(r);
+            }
+        }
+        let built = Arc::new(Self::new(
+            crs, source_x, source_y, src_h, src_w, lats, lons,
+        )?);
+        let mut cache = RESAMPLER_CACHE.lock().expect("resampler cache mutex");
+        if let Some(pos) = cache.iter().position(|(k, _)| k == &key) {
+            let entry = cache.remove(pos);
+            let existing = Arc::clone(&entry.1);
+            cache.push(entry);
+            return Ok(existing);
+        }
+        if cache.len() >= RESAMPLER_CACHE_MAX {
+            cache.remove(0);
+        }
+        cache.push((key, Arc::clone(&built)));
+        Ok(built)
+    }
+
     /// Build the resampler for target axes `lats` x `lons` over a source with axes `source_x`/`source_y`.
     pub fn new(
         crs: &Crs,
@@ -65,16 +137,39 @@ impl Resampler {
         let map_x = AxisMap::new(source_x)?;
         let map_y = AxisMap::new(source_y)?;
         let (out_h, out_w) = (lats.len(), lons.len());
-        let mut rows = Vec::with_capacity(out_h * out_w);
-        let mut cols = Vec::with_capacity(out_h * out_w);
-        let mut theta = Vec::with_capacity(out_h * out_w);
-        for &lat in lats {
-            for &lon in lons {
-                let (x, y) = crs.forward(lon, lat);
-                rows.push(map_y.map(y));
-                cols.push(map_x.map(x));
-                theta.push(grid_x_angle(crs, lon, lat));
-            }
+        let row_blocks: Vec<ResamplerRow> = lats
+            .par_iter()
+            .map(|&lat| {
+                let mut r_row = Vec::with_capacity(out_w);
+                let mut c_row = Vec::with_capacity(out_w);
+                let mut ts_row = Vec::with_capacity(out_w);
+                let mut tc_row = Vec::with_capacity(out_w);
+                for &lon in lons {
+                    let (x, y) = crs.forward(lon, lat);
+                    r_row.push(map_y.map(y));
+                    c_row.push(map_x.map(x));
+                    let (s, c) = grid_x_angle(crs, lon, lat).sin_cos();
+                    ts_row.push(s);
+                    tc_row.push(c);
+                }
+                ResamplerRow {
+                    rows: r_row,
+                    cols: c_row,
+                    theta_sin: ts_row,
+                    theta_cos: tc_row,
+                }
+            })
+            .collect();
+        let total = out_h * out_w;
+        let mut rows = Vec::with_capacity(total);
+        let mut cols = Vec::with_capacity(total);
+        let mut theta_sin = Vec::with_capacity(total);
+        let mut theta_cos = Vec::with_capacity(total);
+        for block in row_blocks {
+            rows.extend(block.rows);
+            cols.extend(block.cols);
+            theta_sin.extend(block.theta_sin);
+            theta_cos.extend(block.theta_cos);
         }
         Ok(Self {
             out_h,
@@ -83,7 +178,8 @@ impl Resampler {
             src_w,
             rows,
             cols,
-            theta,
+            theta_sin,
+            theta_cos,
         })
     }
 
@@ -98,6 +194,7 @@ impl Resampler {
         debug_assert_eq!(src.len(), self.src_h * self.src_w);
         let (h, w) = (self.src_h, self.src_w);
         (0..self.out_h * self.out_w)
+            .into_par_iter()
             .map(|k| {
                 let (r, c) = (self.rows[k], self.cols[k]);
                 if !r.is_finite()
@@ -159,7 +256,7 @@ impl Resampler {
         let mut ou = Vec::with_capacity(u.len());
         let mut ov = Vec::with_capacity(v.len());
         for k in 0..u.len() {
-            let (s, c) = self.theta[k].sin_cos();
+            let (s, c) = (self.theta_sin[k], self.theta_cos[k]);
             let (uu, vv) = (u[k] as f64, v[k] as f64);
             ou.push((uu * c - vv * s) as f32);
             ov.push((uu * s + vv * c) as f32);

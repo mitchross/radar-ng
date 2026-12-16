@@ -13,10 +13,12 @@
 use std::fs::File;
 use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use axum::extract::{Path as AxPath, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
+use moka::sync::Cache;
 use radar_core::grid_read::{GridMeta, read_meta};
 use serde_json::{Value, json};
 
@@ -80,6 +82,22 @@ fn reason(reason: &str, layer: &str, timestamp: &str) -> Value {
     json!({ "ok": false, "reason": reason, "layer": layer, "timestamp": timestamp })
 }
 
+fn read_meta_maybe_cached(
+    cache: Option<&Cache<PathBuf, Arc<GridMeta>>>,
+    path: &Path,
+) -> Result<Arc<GridMeta>, radar_core::grid_read::GridReadError> {
+    if let Some(c) = cache
+        && let Some(hit) = c.get(path)
+    {
+        return Ok(hit);
+    }
+    let meta = Arc::new(read_meta(path)?);
+    if let Some(c) = cache {
+        c.insert(path.to_path_buf(), Arc::clone(&meta));
+    }
+    Ok(meta)
+}
+
 /// Bilinear sample of one point, in the JSON shape clients already parse.
 #[must_use]
 pub fn sample_point(
@@ -90,10 +108,44 @@ pub fn sample_point(
     lon: f64,
     grid_key: Option<&str>,
 ) -> Value {
+    sample_point_impl(None, grid_dir, layer, timestamp, lat, lon, grid_key)
+}
+
+/// Like [`sample_point`], reusing cached [`GridMeta`] descriptors across S3 point lookups.
+#[must_use]
+pub fn sample_point_cached(
+    meta_cache: &Cache<PathBuf, Arc<GridMeta>>,
+    grid_dir: &Path,
+    layer: &str,
+    timestamp: &str,
+    lat: f64,
+    lon: f64,
+    grid_key: Option<&str>,
+) -> Value {
+    sample_point_impl(
+        Some(meta_cache),
+        grid_dir,
+        layer,
+        timestamp,
+        lat,
+        lon,
+        grid_key,
+    )
+}
+
+fn sample_point_impl(
+    meta_cache: Option<&Cache<PathBuf, Arc<GridMeta>>>,
+    grid_dir: &Path,
+    layer: &str,
+    timestamp: &str,
+    lat: f64,
+    lon: f64,
+    grid_key: Option<&str>,
+) -> Value {
     let Ok(meta_path) = metadata_path(grid_dir, layer, timestamp, grid_key) else {
         return reason("grid_missing", layer, timestamp);
     };
-    let meta = match read_meta(&meta_path) {
+    let meta = match read_meta_maybe_cached(meta_cache, &meta_path) {
         Ok(m) => m,
         Err(radar_core::grid_read::GridReadError::MetaMissing(_)) => {
             return reason("grid_missing", layer, timestamp);

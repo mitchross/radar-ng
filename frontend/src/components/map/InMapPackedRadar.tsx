@@ -74,12 +74,17 @@ export function InMapPackedRadar({ packed, camera, opacity: layerOpacity, onFall
   const zoomBounds = useMemo(() => packedZoomBounds(packed.locations), [packed.locations]);
   const view = usePackedCoverView(camera, size, zoomBounds);
   const [settled, setSettled] = useState<CoverView | null>(null);
+  const hasSettledRef = useRef(false);
   useEffect(() => {
     if (!view) return;
     // The first view goes straight through; later ones wait for the pan or pinch to stop.
-    const id = setTimeout(() => setSettled(view), settled ? SETTLE_MS : 0);
+    const delay = hasSettledRef.current ? SETTLE_MS : 0;
+    const id = setTimeout(() => {
+      hasSettledRef.current = true;
+      setSettled(view);
+    }, delay);
     return () => clearTimeout(id);
-  }, [view, settled]);
+  }, [view]);
 
   const effect = useMemo(() => Skia.RuntimeEffect.Make(PACKED_SKSL), []);
   const lutShaders = useMemo(() => makeLutShaders(packed.luts), [packed.luts]);

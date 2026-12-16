@@ -11,7 +11,7 @@
 //! Frequency radius uses the signed-index convention (`|i|` folded at `h/2`), so the
 //! Nyquist row is treated like pysteps' `np.roll` layout. Arithmetic is `f64` (DEC-6).
 
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock, Mutex};
 
 use rayon::prelude::*;
 use realfft::{ComplexToReal, RealFftPlanner, RealToComplex};
@@ -41,7 +41,41 @@ pub struct Fft2 {
     inv: Arc<dyn Fft<f64>>,
 }
 
+type FftCache = Mutex<Vec<(usize, usize, Arc<Fft2>)>>;
+type BandpassCache = Mutex<Vec<((usize, usize, usize, u64), Arc<BandpassFilter>)>>;
+
+static FFT_CACHE: LazyLock<FftCache> = LazyLock::new(|| Mutex::new(Vec::new()));
+static BANDPASS_CACHE: LazyLock<BandpassCache> = LazyLock::new(|| Mutex::new(Vec::new()));
+
+const PLAN_CACHE_MAX: usize = 4;
+
 impl Fft2 {
+    /// Return a cached `Fft2` plan for `(h, w)` (bounded small LRU), planning only on miss.
+    pub fn cached(h: usize, w: usize) -> Arc<Self> {
+        {
+            let mut cache = FFT_CACHE.lock().expect("fft cache mutex");
+            if let Some(pos) = cache.iter().position(|(ch, cw, _)| *ch == h && *cw == w) {
+                let entry = cache.remove(pos);
+                let plan = Arc::clone(&entry.2);
+                cache.push(entry);
+                return plan;
+            }
+        }
+        let plan = Arc::new(Self::new(h, w));
+        let mut cache = FFT_CACHE.lock().expect("fft cache mutex");
+        if let Some(pos) = cache.iter().position(|(ch, cw, _)| *ch == h && *cw == w) {
+            let entry = cache.remove(pos);
+            let existing = Arc::clone(&entry.2);
+            cache.push(entry);
+            return existing;
+        }
+        if cache.len() >= PLAN_CACHE_MAX {
+            cache.remove(0);
+        }
+        cache.push((h, w, Arc::clone(&plan)));
+        plan
+    }
+
     /// Create plans for `h x w` real fields.
     pub fn new(h: usize, w: usize) -> Self {
         let mut rp = RealFftPlanner::<f64>::new();
@@ -196,6 +230,38 @@ impl BandpassFilter {
     }
 }
 
+/// Return a cached Gaussian bandpass filter for `(h, w, n_levels, gauss_scale)`.
+pub fn cached_gaussian_bandpass(
+    h: usize,
+    w: usize,
+    n_levels: usize,
+    gauss_scale: f64,
+) -> Result<Arc<BandpassFilter>, NowcastError> {
+    let key = (h, w, n_levels, gauss_scale.to_bits());
+    {
+        let mut cache = BANDPASS_CACHE.lock().expect("bandpass cache mutex");
+        if let Some(pos) = cache.iter().position(|(k, _)| *k == key) {
+            let entry = cache.remove(pos);
+            let bp = Arc::clone(&entry.1);
+            cache.push(entry);
+            return Ok(bp);
+        }
+    }
+    let bp = Arc::new(gaussian_bandpass(h, w, n_levels, gauss_scale)?);
+    let mut cache = BANDPASS_CACHE.lock().expect("bandpass cache mutex");
+    if let Some(pos) = cache.iter().position(|(k, _)| *k == key) {
+        let entry = cache.remove(pos);
+        let existing = Arc::clone(&entry.1);
+        cache.push(entry);
+        return Ok(existing);
+    }
+    if cache.len() >= PLAN_CACHE_MAX {
+        cache.remove(0);
+    }
+    cache.push((key, Arc::clone(&bp)));
+    Ok(bp)
+}
+
 /// Build the Gaussian bandpass for `h x w` fields with `n` levels and width `s` (`gauss_scale`).
 ///
 /// `q = (L/2)^(1/n)` with `L = max(h, w)`, `r_k = (q^(k-1) + q^k)/2`, and in log-`q` space a
@@ -217,30 +283,43 @@ pub fn gaussian_bandpass(
     }
     let l = h.max(w) as f64;
     let q = (0.5 * l).powf(1.0 / n_levels as f64);
-    let log_q = |x: f64| if x == 0.0 { 0.0 } else { x.ln() / q.ln() };
+    let ln_q = q.ln();
+    let log_q = |x: f64| if x == 0.0 { 0.0 } else { x.ln() / ln_q };
     let r: Vec<f64> = (1..=n_levels)
         .map(|k| 0.5 * (q.powi(k as i32 - 1) + q.powi(k as i32)))
         .collect();
     let centres: Vec<f64> = r.iter().map(|&rk| log_q(rk)).collect();
     let wh = w / 2 + 1;
     let s2 = 2.0 * gauss_scale * gauss_scale;
+    let cols: Vec<Vec<f64>> = (0..wh)
+        .into_par_iter()
+        .map(|j| {
+            let j2 = (j * j) as f64;
+            let mut col = vec![0.0f64; n_levels * h];
+            for i in 0..h {
+                let fi = i.min(h - i) as f64;
+                let radius = (j2 + fi * fi).sqrt();
+                let lr = log_q(radius);
+                let mut sum = 0.0;
+                for k in 0..n_levels {
+                    let d = lr - centres[k];
+                    let wk = (-(d * d) / s2).exp();
+                    col[k * h + i] = wk;
+                    sum += wk;
+                }
+                for k in 0..n_levels {
+                    col[k * h + i] /= sum;
+                }
+            }
+            col
+        })
+        .collect();
     let mut weights = vec![vec![0.0f64; h * wh]; n_levels];
-    for j in 0..wh {
-        for i in 0..h {
-            let fi = i.min(h - i) as f64;
-            let radius = ((j * j) as f64 + fi * fi).sqrt();
-            let lr = log_q(radius);
-            let idx = j * h + i;
-            let mut sum = 0.0;
-            for k in 0..n_levels {
-                let d = lr - centres[k];
-                let wk = (-(d * d) / s2).exp();
-                weights[k][idx] = wk;
-                sum += wk;
-            }
-            for wk in weights.iter_mut() {
-                wk[idx] /= sum;
-            }
+    for (j, col) in cols.iter().enumerate() {
+        let dst_off = j * h;
+        for (k, wk) in weights.iter_mut().enumerate() {
+            let src_off = k * h;
+            wk[dst_off..dst_off + h].copy_from_slice(&col[src_off..src_off + h]);
         }
     }
     for (k, wk) in weights.iter_mut().enumerate() {

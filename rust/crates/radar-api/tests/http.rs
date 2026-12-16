@@ -292,7 +292,10 @@ async fn manifest_is_etagged_and_304s_on_a_match() {
         etag.starts_with('"') && etag.ends_with('"') && etag.len() == 26,
         "{etag}"
     );
-    assert_eq!(header_str(&headers, "cache-control"), "public, max-age=15");
+    assert_eq!(
+        header_str(&headers, "cache-control"),
+        "public, max-age=15, stale-while-revalidate=30"
+    );
     let req = Request::builder()
         .uri("/api/manifest.json")
         .header(header::IF_NONE_MATCH, format!("W/{etag}"))
@@ -1402,6 +1405,7 @@ async fn alerts_match_points_from_one_shared_feed_and_fail_closed() {
         body["title"],
         json!("Current watches, warnings, and advisories for 42.963 N, 85.668 W")
     );
+    // Warnings are never served stale: no stale-while-revalidate.
     assert_eq!(header_str(&headers, "cache-control"), "public, max-age=60");
     // Same zones, outside the polygon: the polygon warning is left out, as NWS's ?point= does.
     let (_, _, outside) = get_json(&app, "/api/alerts?lat=43.5&lon=-85.5").await;
@@ -1426,8 +1430,13 @@ async fn alerts_match_points_from_one_shared_feed_and_fail_closed() {
     assert_eq!(point_calls.load(Ordering::SeqCst), 1);
 
     // The map comes from the same feed: polygons only, nine properties.
-    let (map, _, map_body) = get_json(&app, "/api/alerts/map").await;
+    let (map, map_headers, map_body) = get_json(&app, "/api/alerts/map").await;
     assert_eq!(map, StatusCode::OK);
+    let map_cc = header_str(&map_headers, "cache-control");
+    assert!(
+        map_cc.starts_with("public, max-age=") && !map_cc.contains("stale"),
+        "{map_cc}"
+    );
     let features = map_body["features"].as_array().expect("features");
     assert_eq!(features.len(), 1, "zone-only alerts are dropped");
     let props = features[0]["properties"].as_object().expect("props");
@@ -1490,7 +1499,10 @@ async fn outlooks_proxy_spc_by_day_cache_and_fail_closed() {
     for _ in 0..2 {
         let (status, headers, body) = get_json(&app, "/api/outlooks?day=2").await;
         assert_eq!(status, StatusCode::OK);
-        assert_eq!(header_str(&headers, "cache-control"), "public, max-age=600");
+        assert_eq!(
+            header_str(&headers, "cache-control"),
+            "public, max-age=600, stale-while-revalidate=300"
+        );
         assert_eq!(body["features"][0]["properties"]["label"], json!("ENH"));
     }
     assert_eq!(
@@ -1806,12 +1818,15 @@ async fn expired_nowcast_is_unavailable_even_when_its_point_is_cached() {
         &json!({"status": "ok", "updated_at": run}),
     );
     let state = AppState::new(env.config(|_| {})).unwrap();
-    state.nowcast_cache.insert(
-        (run.into(), "42.9".into(), "-85.6".into()),
-        serde_json::to_vec(&json!({"status": "ok", "points": [{"precipitation_mm_h": 0.0}]}))
-            .expect("json")
-            .into(),
-    );
+    state
+        .nowcast_cache
+        .insert(
+            (run.into(), "42.9".into(), "-85.6".into()),
+            serde_json::to_vec(&json!({"status": "ok", "points": [{"precipitation_mm_h": 0.0}]}))
+                .expect("json")
+                .into(),
+        )
+        .await;
     let app = router(state);
     let (status, _, body) = get_json(&app, "/api/nowcast/42.9/-85.6").await;
     assert_eq!(status, StatusCode::OK);
@@ -1833,12 +1848,15 @@ async fn unexpired_nowcast_keeps_its_cached_point_and_healthy_status() {
         &manifest(Some(&run), Some((&run, &valid))),
     );
     let state = AppState::new(env.config(|_| {})).unwrap();
-    state.nowcast_cache.insert(
-        (run, "42.9".into(), "-85.6".into()),
-        serde_json::to_vec(&json!({"status": "ok", "points": [{"precipitation_mm_h": 1.0}]}))
-            .expect("json")
-            .into(),
-    );
+    state
+        .nowcast_cache
+        .insert(
+            (run, "42.9".into(), "-85.6".into()),
+            serde_json::to_vec(&json!({"status": "ok", "points": [{"precipitation_mm_h": 1.0}]}))
+                .expect("json")
+                .into(),
+        )
+        .await;
     let app = router(state);
     let (_, _, body) = get_json(&app, "/api/nowcast/42.9/-85.6").await;
     assert_eq!(body["status"], "ok");

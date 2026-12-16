@@ -111,10 +111,7 @@ fn cleanup_aqm_layer_s3(
             let Some(rel) = obj.key.strip_prefix(&packed_prefix) else {
                 continue;
             };
-            let stem = rel
-                .strip_suffix(".rtb")
-                .or_else(|| rel.strip_suffix(".bucket.json"))
-                .unwrap_or("");
+            let stem = packed_object_stem(rel);
             if packed_bucket_expired(stem, current_run, cutoff) {
                 let _ = s3.delete_blocking(&obj.key);
                 removed += 1;
@@ -122,6 +119,26 @@ fn cleanup_aqm_layer_s3(
         }
     }
     removed
+}
+
+fn packed_object_stem(rel: &str) -> &str {
+    if rel.contains('/') {
+        return "";
+    }
+    if let Some(stem) = rel
+        .strip_suffix(".rtb")
+        .or_else(|| rel.strip_suffix(".bucket.json"))
+    {
+        return stem;
+    }
+    if let Some(before_rts) = rel.strip_suffix(".rts")
+        && let Some((stem, slot)) = before_rts.rsplit_once(".s")
+        && !slot.is_empty()
+        && slot.bytes().all(|b| b.is_ascii_digit())
+    {
+        return stem;
+    }
+    ""
 }
 
 /// Whether packed bucket `id` (a run id, or a run's part `<run>.p<k>`) is past `cutoff` and not the current run.
@@ -189,6 +206,15 @@ mod tests {
                 "{id}"
             );
         }
+        assert_eq!(
+            packed_object_stem("20261129_06.p1.s04.rts"),
+            "20261129_06.p1"
+        );
+        assert_eq!(
+            packed_object_stem("20261129_06.p1.bucket.json"),
+            "20261129_06.p1"
+        );
+        assert_eq!(packed_object_stem("20261129_06.p1.rtb"), "20261129_06.p1");
         assert!(!packed_bucket_expired(
             "20261129_06.p2",
             Some("20261129_06"),

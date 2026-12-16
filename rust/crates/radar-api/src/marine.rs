@@ -97,10 +97,12 @@ pub async fn get_marine(
         .try_get_with(key, fetch_marine(&state, glat, glon))
         .await
     {
-        Ok(bytes) => {
-            respond::json_bytes(StatusCode::OK, bytes, Some(&respond::public_max_age(TTL_S)))
-                .into_response()
-        }
+        Ok(bytes) => respond::json_bytes(
+            StatusCode::OK,
+            bytes,
+            Some(&respond::public_max_age_swr(TTL_S, 600)),
+        )
+        .into_response(),
         Err(_) => respond::upstream_unavailable().into_response(),
     }
 }

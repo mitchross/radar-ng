@@ -129,7 +129,7 @@ pub async fn get_manifest(State(state): State<AppState>, headers: HeaderMap) -> 
     let inm = headers
         .get(header::IF_NONE_MATCH)
         .and_then(|v| v.to_str().ok());
-    let cc = respond::public_max_age(15);
+    let cc = respond::public_max_age_swr(15, 30);
     if if_none_match_matches(inm, &snap.etag) {
         let mut h = HeaderMap::new();
         h.insert(

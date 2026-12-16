@@ -254,21 +254,21 @@ pub async fn get_geocode(State(state): State<AppState>, uri: Uri) -> Response {
     }
     let query = q.split_whitespace().collect::<Vec<_>>().join(" ");
     let key = format!("{}|{}", query.to_lowercase(), limit);
-    if let Some(hit) = state.geocode_cache.get(&key) {
-        return ok_json(hit, 3600);
-    }
-    let found = if state.config.geocoder_url.is_empty() {
-        photon_search(&state, &query, limit).await
-    } else {
-        geocoder_search(&state, &query, limit).await
-    };
-    match found {
-        Some(body) => {
-            let body = respond::encode(&body);
-            state.geocode_cache.insert(key, body.clone());
-            ok_json(body, 3600)
-        }
-        None => respond::upstream_unavailable_no_store(),
+    let state_cl = state.clone();
+    match state
+        .geocode_cache
+        .try_get_with(key, async move {
+            let found = if state_cl.config.geocoder_url.is_empty() {
+                photon_search(&state_cl, &query, limit).await
+            } else {
+                geocoder_search(&state_cl, &query, limit).await
+            };
+            found.map(|b| respond::encode(&b)).ok_or(())
+        })
+        .await
+    {
+        Ok(body) => ok_json(body, 3600),
+        Err(_) => respond::upstream_unavailable_no_store(),
     }
 }
 
@@ -343,22 +343,22 @@ pub async fn get_reverse_geocode(State(state): State<AppState>, uri: Uri) -> Res
         return respond::detail(StatusCode::UNPROCESSABLE_ENTITY, "lat/lon out of range");
     }
     let key = point_key(lat, lon);
-    if let Some(hit) = state.reverse_cache.get(&key) {
-        return ok_json(hit, 3600);
-    }
     let (rlat, rlon) = (round_digits(lat, 3), round_digits(lon, 3));
-    let found = if state.config.geocoder_url.is_empty() {
-        photon_reverse(&state, rlat, rlon).await
-    } else {
-        geocoder_reverse(&state, rlat, rlon).await
-    };
-    match found {
-        Ok(place) => {
-            let body = respond::encode(&json!({ "place": place }));
-            state.reverse_cache.insert(key, body.clone());
-            ok_json(body, 3600)
-        }
-        Err(()) => respond::upstream_unavailable_no_store(),
+    let state_cl = state.clone();
+    match state
+        .reverse_cache
+        .try_get_with(key, async move {
+            let found = if state_cl.config.geocoder_url.is_empty() {
+                photon_reverse(&state_cl, rlat, rlon).await
+            } else {
+                geocoder_reverse(&state_cl, rlat, rlon).await
+            };
+            found.map(|place| respond::encode(&json!({ "place": place })))
+        })
+        .await
+    {
+        Ok(body) => ok_json(body, 3600),
+        Err(_) => respond::upstream_unavailable_no_store(),
     }
 }
 

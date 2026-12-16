@@ -65,9 +65,10 @@ describe("InMapPackedRadar contracts", () => {
 describe("radar screen engine wiring", () => {
   const screen = read("app/(tabs)/radar.tsx");
 
-  it("mounts the in-map frames before the anchor whenever fast radar has packed frames", () => {
-    expect(screen.indexOf("{packed ? <InMapPackedRadar")).toBeGreaterThan(0);
-    expect(screen.indexOf("<InMapPackedRadar")).toBeLessThan(screen.indexOf("<WeatherAnchor />"));
+  it("mounts the packed GPU layer before the anchor whenever fast radar has packed frames", () => {
+    expect(screen.indexOf("{packed ? <NativeGpuPackedRadar")).toBeGreaterThan(0);
+    expect(screen.indexOf("<NativeGpuPackedRadar")).toBeLessThan(screen.indexOf("<WeatherAnchor />"));
+    expect(read("components/map/NativeGpuPackedRadar.tsx")).toContain("<InMapPackedRadar");
     expect(screen).not.toContain("radarEngine");
   });
 

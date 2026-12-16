@@ -27,6 +27,7 @@ impl<'a> BitReader<'a> {
     }
 
     /// Reads `n` bits (n <= 57) as an unsigned integer.
+    #[inline]
     pub(crate) fn read(&mut self, n: u32) -> Result<u64> {
         if n == 0 {
             return Ok(0);
@@ -35,21 +36,21 @@ impl<'a> BitReader<'a> {
         if end > self.data.len() * 8 {
             return Err(GribError::Decode("packed data ends early".into()));
         }
-        // Fast path for whole bytes at a byte boundary.
-        if n.is_multiple_of(8) && self.pos.is_multiple_of(8) {
-            let start = self.pos / 8;
-            let bytes = &self.data[start..start + (n as usize / 8)];
-            let v = bytes.iter().fold(0u64, |acc, b| (acc << 8) | u64::from(*b));
-            self.pos = end;
-            return Ok(v);
-        }
-        let mut v = 0u64;
-        for _ in 0..n {
-            let byte = self.data[self.pos >> 3];
-            let bit = (byte >> (7 - (self.pos & 7))) & 1;
-            v = (v << 1) | u64::from(bit);
-            self.pos += 1;
-        }
+        let byte_idx = self.pos >> 3;
+        let bit_off = (self.pos & 7) as u32;
+        let v = if byte_idx + 8 <= self.data.len() && bit_off + n <= 64 {
+            let word = u64::from_be_bytes(self.data[byte_idx..byte_idx + 8].try_into().unwrap());
+            (word << bit_off) >> (64 - n)
+        } else {
+            let mut acc = 0u64;
+            for p in self.pos..end {
+                let byte = self.data[p >> 3];
+                let bit = (byte >> (7 - (p & 7))) & 1;
+                acc = (acc << 1) | u64::from(bit);
+            }
+            acc
+        };
+        self.pos = end;
         Ok(v)
     }
 }
@@ -98,9 +99,10 @@ impl Scale {
     }
 
     /// Scales one packed integer: `(R + X * 2^E) * 10^-D`, in f64, using the factors from [`Scale::factors`].
+    /// Scales one packed integer and casts once to `f32`, bit-identical to `(apply(...) as f32)`.
     #[inline]
-    pub(crate) fn apply(&self, x: i64, binary: f64, decimal: f64) -> f64 {
-        (self.r + x as f64 * binary) * decimal
+    pub(crate) fn apply_f32(&self, x: i64, binary: f64, decimal: f64) -> f32 {
+        ((self.r + x as f64 * binary) * decimal) as f32
     }
 
     /// `2^E` and `10^-D` as eccodes computes them (libm `pow`).
@@ -171,24 +173,203 @@ impl Complex {
     }
 }
 
-/// Unpacks a simple-packing (5.0) or PNG (5.41) field: `n` integers from `payload`.
-pub(crate) fn unpack_simple(payload: &[u8], nbits: u32, n: usize) -> Result<Vec<i64>> {
-    if nbits == 0 {
-        return Ok(vec![0; n]);
+fn count_bitmap_ones(bm: &[u8], n: usize) -> usize {
+    let full_bytes = (n / 8).min(bm.len());
+    let mut ones = 0usize;
+    let (chunks, rem) = bm[..full_bytes].as_chunks::<8>();
+    for c in chunks {
+        ones += u64::from_ne_bytes(*c).count_ones() as usize;
     }
-    let mut bits = BitReader::new(payload);
-    (0..n).map(|_| bits.read(nbits).map(|v| v as i64)).collect()
+    for &b in rem {
+        ones += b.count_ones() as usize;
+    }
+    let rem_bits = n.saturating_sub(full_bytes * 8).min(8);
+    if rem_bits > 0 && full_bytes < bm.len() {
+        let last = bm[full_bytes] & (!0u8 << (8 - rem_bits));
+        ones += last.count_ones() as usize;
+    }
+    ones
 }
 
-/// Unpacks a complex-packing field (5.2 or 5.3) into integers. `None` marks a missing value.
+/// Streams scaled `f32` values directly into a bitmap-expanded `Vec<f32>` without intermediate buffers.
+pub(crate) struct BitmapSink<'a> {
+    bm: Option<&'a [u8]>,
+    pos: usize,
+    n: usize,
+    out: Vec<f32>,
+}
+
+impl<'a> BitmapSink<'a> {
+    pub(crate) fn new(s6: Option<&'a [u8]>, n: usize, n_encoded: usize) -> Result<Self> {
+        let indicator = s6.map(|s| s[5]).unwrap_or(255);
+        match indicator {
+            255 => {
+                if n_encoded != n {
+                    return Err(GribError::Decode(format!(
+                        "{n_encoded} values for {n} points"
+                    )));
+                }
+                Ok(Self {
+                    bm: None,
+                    pos: 0,
+                    n,
+                    out: Vec::with_capacity(n),
+                })
+            }
+            0 => {
+                let bm = &s6.unwrap()[6..];
+                let set_bits = count_bitmap_ones(bm, n);
+                if set_bits > n_encoded {
+                    return Err(GribError::Decode(
+                        "bitmap has more set bits than values".into(),
+                    ));
+                }
+                if set_bits < n_encoded {
+                    return Err(GribError::Decode(
+                        "bitmap has fewer set bits than values".into(),
+                    ));
+                }
+                Ok(Self {
+                    bm: Some(bm),
+                    pos: 0,
+                    n,
+                    out: Vec::with_capacity(n),
+                })
+            }
+            other => Err(GribError::Unsupported(format!(
+                "bitmap indicator {other} (predefined bitmap)"
+            ))),
+        }
+    }
+
+    #[inline]
+    pub(crate) fn push(&mut self, v: f32) {
+        if let Some(bm) = self.bm {
+            while self.pos < self.n {
+                let byte = bm.get(self.pos >> 3).copied().unwrap_or(0);
+                let bit = (byte >> (7 - (self.pos & 7))) & 1;
+                self.pos += 1;
+                if bit == 1 {
+                    self.out.push(v);
+                    return;
+                }
+                self.out.push(f32::NAN);
+            }
+        } else {
+            self.out.push(v);
+        }
+    }
+
+    #[inline]
+    pub(crate) fn push_repeat(&mut self, v: f32, count: usize) {
+        if self.bm.is_none() {
+            self.out.resize(self.out.len() + count, v);
+        } else {
+            for _ in 0..count {
+                self.push(v);
+            }
+        }
+    }
+
+    pub(crate) fn finish(mut self) -> Vec<f32> {
+        if self.bm.is_some() && self.out.len() < self.n {
+            self.out.resize(self.n, f32::NAN);
+        }
+        self.out
+    }
+}
+
+struct SpatialRecon {
+    order: u8,
+    first: [i64; 2],
+    count: usize,
+    prev1: i64,
+    prev2: i64,
+}
+
+impl SpatialRecon {
+    #[inline]
+    fn new(order: u8, first: &[i64]) -> Self {
+        let mut f = [0i64; 2];
+        for (dst, &src) in f.iter_mut().zip(first.iter()) {
+            *dst = src;
+        }
+        Self {
+            order,
+            first: f,
+            count: 0,
+            prev1: 0,
+            prev2: 0,
+        }
+    }
+
+    #[inline]
+    fn step(&mut self, d: i64) -> i64 {
+        let value = if self.order == 1 {
+            if self.count == 0 {
+                self.prev1 = self.first[0];
+                self.prev1
+            } else {
+                self.prev1 += d;
+                self.prev1
+            }
+        } else {
+            match self.count {
+                0 => {
+                    self.prev2 = self.first[0];
+                    self.prev2
+                }
+                1 => {
+                    self.prev1 = self.first[1];
+                    self.prev1
+                }
+                _ => {
+                    let v = d + 2 * self.prev1 - self.prev2;
+                    self.prev2 = self.prev1;
+                    self.prev1 = v;
+                    v
+                }
+            }
+        };
+        self.count += 1;
+        value
+    }
+}
+
+/// Unpacks a simple-packing (5.0) field directly into `f32` values (bitmap applied).
+pub(crate) fn unpack_simple_f32(
+    payload: &[u8],
+    scale: &Scale,
+    n_encoded: usize,
+    s6: Option<&[u8]>,
+    n: usize,
+) -> Result<Vec<f32>> {
+    let mut sink = BitmapSink::new(s6, n, n_encoded)?;
+    let (binary, decimal) = scale.factors();
+    if scale.nbits == 0 {
+        let zero = scale.apply_f32(0, binary, decimal);
+        sink.push_repeat(zero, n_encoded);
+        return Ok(sink.finish());
+    }
+    let mut bits = BitReader::new(payload);
+    for _ in 0..n_encoded {
+        let v = bits.read(scale.nbits)? as i64;
+        sink.push(scale.apply_f32(v, binary, decimal));
+    }
+    Ok(sink.finish())
+}
+
+/// Unpacks a complex-packing field (5.2 or 5.3) directly into `f32` values (bitmap applied).
 ///
-/// `payload` is section 7 without its 5-byte header. Output length is `n_encoded`.
-pub(crate) fn unpack_complex(
+/// `payload` is section 7 without its 5-byte header.
+pub(crate) fn unpack_complex_f32(
     c: &Complex,
-    nbits: u32,
+    scale: &Scale,
     payload: &[u8],
     n_encoded: usize,
-) -> Result<Vec<Option<i64>>> {
+    s6: Option<&[u8]>,
+    n: usize,
+) -> Result<Vec<f32>> {
     let ng = c.ng;
     if ng == 0 {
         return Err(GribError::Decode("complex packing with zero groups".into()));
@@ -218,8 +399,8 @@ pub(crate) fn unpack_complex(
     }
 
     // Group references (NG values of nbits), padded to octets.
-    let ref_len = (ng * nbits as usize).div_ceil(8);
-    let refs = read_fixed(payload, off, ref_len, ng, nbits)?;
+    let ref_len = (ng * scale.nbits as usize).div_ceil(8);
+    let refs = read_fixed(payload, off, ref_len, ng, scale.nbits)?;
     off += ref_len;
 
     // Group widths (NG values of width_bits, plus width_ref), padded to octets.
@@ -251,22 +432,32 @@ pub(crate) fn unpack_complex(
     let data = payload
         .get(off..)
         .ok_or_else(|| GribError::Decode("section 7 ends before group values".into()))?;
+    let mut sink = BitmapSink::new(s6, n, n_encoded)?;
+    let (binary, decimal) = scale.factors();
+    let mut recon =
+        (c.spatial_order != 0).then(|| SpatialRecon::new(c.spatial_order, &first_values));
     let mut bits = BitReader::new(data);
-    let missing1_ref = (1u64 << nbits) - 1;
+    let missing1_ref = (1u64 << scale.nbits) - 1;
     let missing2_ref = missing1_ref.saturating_sub(1);
-    let mut out: Vec<Option<i64>> = Vec::with_capacity(n_encoded);
     for g in 0..ng {
         let r = refs[g];
         let w = widths[g] as u32;
         let len = lengths[g];
         if w == 0 {
             let missing = (c.mvm > 0 && r == missing1_ref) || (c.mvm == 2 && r == missing2_ref);
-            let v = if missing {
-                None
+            if missing {
+                sink.push_repeat(f32::NAN, len);
             } else {
-                Some(r as i64 + z_min)
-            };
-            out.extend(std::iter::repeat_n(v, len));
+                let raw = r as i64 + z_min;
+                if let Some(rc) = recon.as_mut() {
+                    for _ in 0..len {
+                        let val = rc.step(raw);
+                        sink.push(scale.apply_f32(val, binary, decimal));
+                    }
+                } else {
+                    sink.push_repeat(scale.apply_f32(raw, binary, decimal), len);
+                }
+            }
             continue;
         }
         let m1 = (1u64 << w) - 1;
@@ -274,59 +465,16 @@ pub(crate) fn unpack_complex(
         for _ in 0..len {
             let v = bits.read(w)?;
             if (c.mvm > 0 && v == m1) || (c.mvm == 2 && v == m2) {
-                out.push(None);
+                sink.push(f32::NAN);
             } else {
-                out.push(Some((v + r) as i64 + z_min));
+                let raw = (v + r) as i64 + z_min;
+                let val = recon.as_mut().map_or(raw, |rc| rc.step(raw));
+                sink.push(scale.apply_f32(val, binary, decimal));
             }
         }
     }
 
-    if c.spatial_order != 0 {
-        out = reconstruct(out, &first_values, c.spatial_order);
-    }
-    Ok(out)
-}
-
-/// Undoes spatial differencing over the non-missing values, as the `grib` crate does.
-fn reconstruct(vals: Vec<Option<i64>>, first: &[i64], order: u8) -> Vec<Option<i64>> {
-    let mut out = Vec::with_capacity(vals.len());
-    let mut count = 0usize;
-    let (mut prev1, mut prev2) = (0i64, 0i64);
-    for v in vals {
-        let Some(d) = v else {
-            out.push(None);
-            continue;
-        };
-        let value = if order == 1 {
-            if count == 0 {
-                prev1 = first[0];
-                prev1
-            } else {
-                prev1 += d;
-                prev1
-            }
-        } else {
-            match count {
-                0 => {
-                    prev2 = first[0];
-                    prev2
-                }
-                1 => {
-                    prev1 = first[1];
-                    prev1
-                }
-                _ => {
-                    let v = d + 2 * prev1 - prev2;
-                    prev2 = prev1;
-                    prev1 = v;
-                    v
-                }
-            }
-        };
-        count += 1;
-        out.push(Some(value));
-    }
-    out
+    Ok(sink.finish())
 }
 
 /// Reads `count` fixed-width unsigned values from `payload[off..off+len]`.
@@ -344,54 +492,14 @@ fn read_fixed(
     (0..count).map(|_| bits.read(width)).collect()
 }
 
-/// Expands the packed values through the section 6 bitmap (or none) into `n` f32 values.
-///
-/// `indicator` is section 6 octet 6: 255 means no bitmap, 0 means a bitmap follows.
-/// Missing (in-line or bitmap) values become NaN.
-pub(crate) fn expand_bitmap(packed: Vec<f64>, s6: Option<&[u8]>, n: usize) -> Result<Vec<f32>> {
-    let indicator = s6.map(|s| s[5]).unwrap_or(255);
-    match indicator {
-        255 => {
-            if packed.len() != n {
-                return Err(GribError::Decode(format!(
-                    "{} values for {n} points",
-                    packed.len()
-                )));
-            }
-            Ok(packed.into_iter().map(|v| v as f32).collect())
-        }
-        0 => {
-            let bm = &s6.unwrap()[6..];
-            let mut it = packed.into_iter();
-            let mut out = Vec::with_capacity(n);
-            for i in 0..n {
-                let bit = bm.get(i / 8).map(|b| (b >> (7 - (i % 8))) & 1).unwrap_or(0);
-                if bit == 1 {
-                    let v = it.next().ok_or_else(|| {
-                        GribError::Decode("bitmap has more set bits than values".into())
-                    })?;
-                    out.push(v as f32);
-                } else {
-                    out.push(f32::NAN);
-                }
-            }
-            if it.next().is_some() {
-                return Err(GribError::Decode(
-                    "bitmap has fewer set bits than values".into(),
-                ));
-            }
-            Ok(out)
-        }
-        other => Err(GribError::Unsupported(format!(
-            "bitmap indicator {other} (predefined bitmap)"
-        ))),
-    }
-}
-
-/// Reads the pixel integers of a PNG-packed field (template 5.41).
-///
-/// Each row starts on a byte boundary; `nbits` must equal the PNG bit depth.
-pub(crate) fn unpack_png(payload: &[u8], nbits: u32, n: usize) -> Result<Vec<i64>> {
+/// Reads and scales the pixels of a PNG-packed field (template 5.41) directly into `f32`s.
+pub(crate) fn unpack_png_f32(
+    payload: &[u8],
+    scale: &Scale,
+    n_encoded: usize,
+    s6: Option<&[u8]>,
+    n: usize,
+) -> Result<Vec<f32>> {
     let mut decoder = png::Decoder::new(std::io::Cursor::new(payload));
     decoder.set_transformations(png::Transformations::IDENTITY);
     let mut reader = decoder
@@ -409,14 +517,15 @@ pub(crate) fn unpack_png(payload: &[u8], nbits: u32, n: usize) -> Result<Vec<i64
     if color != png::ColorType::Grayscale {
         return Err(GribError::Unsupported(format!("PNG color type {color:?}")));
     }
-    if u32::from(depth) != nbits {
+    if u32::from(depth) != scale.nbits {
         return Err(GribError::Decode(format!(
-            "PNG depth {depth} differs from nbits {nbits}"
+            "PNG depth {depth} differs from nbits {}",
+            scale.nbits
         )));
     }
-    if width * height != n {
+    if width * height != n_encoded {
         return Err(GribError::Decode(format!(
-            "PNG holds {} pixels, grid has {n}",
+            "PNG holds {} pixels, grid has {n_encoded}",
             width * height
         )));
     }
@@ -427,16 +536,29 @@ pub(crate) fn unpack_png(payload: &[u8], nbits: u32, n: usize) -> Result<Vec<i64
     reader
         .next_frame(&mut buf)
         .map_err(|e| GribError::Decode(format!("PNG decode: {e}")))?;
+    let mut sink = BitmapSink::new(s6, n, n_encoded)?;
+    let (binary, decimal) = scale.factors();
     let row_bytes = (width * depth as usize).div_ceil(8);
-    let mut out = Vec::with_capacity(n);
     for r in 0..height {
         let row = &buf[r * row_bytes..(r + 1) * row_bytes];
-        let mut br = BitReader::new(row);
-        for _ in 0..width {
-            out.push(br.read(nbits)? as i64);
+        if depth == 8 {
+            for &px in &row[..width] {
+                sink.push(scale.apply_f32(i64::from(px), binary, decimal));
+            }
+        } else if depth == 16 {
+            for px in row[..width * 2].as_chunks::<2>().0 {
+                let v = i64::from(u16::from_be_bytes(*px));
+                sink.push(scale.apply_f32(v, binary, decimal));
+            }
+        } else {
+            let mut br = BitReader::new(row);
+            for _ in 0..width {
+                let v = br.read(scale.nbits)? as i64;
+                sink.push(scale.apply_f32(v, binary, decimal));
+            }
         }
     }
-    Ok(out)
+    Ok(sink.finish())
 }
 
 #[cfg(test)]
@@ -464,7 +586,10 @@ mod tests {
     fn bitmap_expansion_places_nan() {
         // indicator 0, bitmap 1010_0000 -> positions 0 and 2 present
         let s6 = [0u8, 0, 0, 0, 0, 0, 0b1010_0000];
-        let out = expand_bitmap(vec![1.0, 2.0], Some(&s6), 4).unwrap();
+        let mut sink = BitmapSink::new(Some(&s6), 4, 2).unwrap();
+        sink.push(1.0);
+        sink.push(2.0);
+        let out = sink.finish();
         assert_eq!(out[0], 1.0);
         assert!(out[1].is_nan());
         assert_eq!(out[2], 2.0);
@@ -473,8 +598,9 @@ mod tests {
 
     #[test]
     fn spatial_first_order_reconstruction_skips_missing() {
-        let vals = vec![Some(0), None, Some(2), Some(3)];
-        let out = reconstruct(vals, &[10], 1);
+        let mut recon = SpatialRecon::new(1, &[10]);
+        let vals = [Some(0), None, Some(2), Some(3)];
+        let out: Vec<Option<i64>> = vals.into_iter().map(|v| v.map(|d| recon.step(d))).collect();
         assert_eq!(out, vec![Some(10), None, Some(12), Some(15)]);
     }
 }

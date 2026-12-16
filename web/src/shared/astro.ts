@@ -40,19 +40,39 @@ function riseSetFrom(body: Body, lat: number, lon: number, startMs: number): Ris
   return { rise: ms(SearchRiseSet(body, obs, +1, start, 1)), set: ms(SearchRiseSet(body, obs, -1, start, 1)) };
 }
 
+const RISE_SET_CACHE = new Map<string, RiseSet>();
+const RISE_SET_CACHE_MAX = 64;
+const CLOCK_FMT_CACHE = new Map<string, Intl.DateTimeFormat>();
+
+function getMemoRiseSet(key: string, compute: () => RiseSet): RiseSet {
+  const hit = RISE_SET_CACHE.get(key);
+  if (hit) return { ...hit };
+  const val = compute();
+  if (RISE_SET_CACHE.size >= RISE_SET_CACHE_MAX) {
+    const oldest = RISE_SET_CACHE.keys().next().value;
+    if (oldest !== undefined) RISE_SET_CACHE.delete(oldest);
+  }
+  RISE_SET_CACHE.set(key, val);
+  return { ...val };
+}
+
 /** Sunrise and sunset on the location's calendar day `dateKey` ("2026-12-25"). */
 export function sunTimes(dateKey: string, lat: number, lon: number): RiseSet {
-  return riseSetFrom(Body.Sun, lat, lon, solarDayStartMs(dateKey, lon));
+  const key = `sun|${dateKey}|${lat.toFixed(3)}|${lon.toFixed(3)}`;
+  return getMemoRiseSet(key, () => riseSetFrom(Body.Sun, lat, lon, solarDayStartMs(dateKey, lon)));
 }
 
 /** Morning twilight start (`rise`) and evening twilight end (`set`) on `dateKey`. */
 export function twilight(dateKey: string, lat: number, lon: number, kind: Twilight = "civil"): RiseSet {
-  const startMs = solarDayStartMs(dateKey, lon);
-  if (!Number.isFinite(startMs)) return { rise: null, set: null };
-  const obs = new Observer(lat, lon, 0);
-  const start = new Date(startMs);
-  const deg = TWILIGHT_DEG[kind];
-  return { rise: ms(SearchAltitude(Body.Sun, obs, +1, start, 1, deg)), set: ms(SearchAltitude(Body.Sun, obs, -1, start, 1, deg)) };
+  const key = `tw|${kind}|${dateKey}|${lat.toFixed(3)}|${lon.toFixed(3)}`;
+  return getMemoRiseSet(key, () => {
+    const startMs = solarDayStartMs(dateKey, lon);
+    if (!Number.isFinite(startMs)) return { rise: null, set: null };
+    const obs = new Observer(lat, lon, 0);
+    const start = new Date(startMs);
+    const deg = TWILIGHT_DEG[kind];
+    return { rise: ms(SearchAltitude(Body.Sun, obs, +1, start, 1, deg)), set: ms(SearchAltitude(Body.Sun, obs, -1, start, 1, deg)) };
+  });
 }
 
 /** Next rise and next set of a planet or the moon in the 24 h after `fromMs`. */
@@ -104,7 +124,16 @@ export function moonPhase(atMs: number): { angle: number; illuminated: number; n
 export function clockLabel(atMs: number, timeZone?: string, utcOffsetSeconds?: number): string {
   if (timeZone) {
     try {
-      return new Intl.DateTimeFormat("en-US", { timeZone, hour: "numeric", minute: "2-digit" }).format(new Date(atMs));
+      let fmt = CLOCK_FMT_CACHE.get(timeZone);
+      if (!fmt) {
+        fmt = new Intl.DateTimeFormat("en-US", { timeZone, hour: "numeric", minute: "2-digit" });
+        if (CLOCK_FMT_CACHE.size >= 16) {
+          const oldest = CLOCK_FMT_CACHE.keys().next().value;
+          if (oldest !== undefined) CLOCK_FMT_CACHE.delete(oldest);
+        }
+        CLOCK_FMT_CACHE.set(timeZone, fmt);
+      }
+      return fmt.format(new Date(atMs));
     } catch {
       // Unknown zone name: fall through to the offset.
     }

@@ -128,6 +128,7 @@ describe("Overlays lightning pulse lifecycle", () => {
     });
     const caf = vi.fn();
     vi.stubGlobal("window", globalThis);
+    vi.stubGlobal("document", { visibilityState: "visible", addEventListener: vi.fn() });
     vi.stubGlobal("requestAnimationFrame", raf);
     vi.stubGlobal("cancelAnimationFrame", caf);
     vi.stubGlobal("fetch", vi.fn(async (url: string) => ({
@@ -164,5 +165,56 @@ describe("Overlays lightning pulse lifecycle", () => {
     setPaintProperty.mockClear();
     vi.advanceTimersByTime(500);
     expect(setPaintProperty).not.toHaveBeenCalled();
+  });
+});
+
+describe("Overlays visibility catch-up", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it("expires stale warnings and refreshes overdue overlays when the tab shows again", async () => {
+    vi.useFakeTimers();
+    const listeners: (() => void)[] = [];
+    const doc = { visibilityState: "visible", addEventListener: (_: string, fn: () => void) => listeners.push(fn) };
+    vi.stubGlobal("window", globalThis);
+    vi.stubGlobal("document", doc);
+    vi.stubGlobal("requestAnimationFrame", vi.fn());
+    vi.stubGlobal("cancelAnimationFrame", vi.fn());
+    const ends = new Date(Date.now() + 60_000).toISOString();
+    const fetchMock = vi.fn(async (url: string) => ({
+      ok: true,
+      json: async () => ({
+        type: "FeatureCollection",
+        features: url === "/api/alerts/map" ? [{ type: "Feature", geometry: null, properties: { event: "Tornado Warning", ends } }] : [],
+      }),
+    }));
+    vi.stubGlobal("fetch", fetchMock);
+    const warningData: number[] = [];
+    const map = {
+      getLayer: vi.fn(() => undefined),
+      getSource: vi.fn((id: string) => ({ setData: (fc: { features: unknown[] }) => id === "ov-warnings" && warningData.push(fc.features.length) })),
+      getStyle: vi.fn(() => ({ layers: [] })),
+      setLayoutProperty: vi.fn(),
+      setPaintProperty: vi.fn(),
+    } as unknown as MLMap;
+
+    const overlays = new Overlays(map, new Set(["warnings"]));
+    overlays.start(true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(warningData).toEqual([1]);
+    const warningFetches = () => fetchMock.mock.calls.filter(([u]) => u === "/api/alerts/map").length;
+    expect(warningFetches()).toBe(1);
+
+    doc.visibilityState = "hidden";
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    expect(warningFetches()).toBe(1);
+
+    doc.visibilityState = "visible";
+    fetchMock.mockImplementation(async () => new Promise(() => {}));
+    listeners.forEach((fn) => fn());
+    expect(warningData.at(-1)).toBe(0);
+    expect(warningFetches()).toBe(2);
   });
 });

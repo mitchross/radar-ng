@@ -386,6 +386,11 @@ export function createInMapEngine(onChange: () => void) {
     /** New frames or a new viewport; starts coloring whatever is missing. */
     update(next: EngineInput) {
       const viewportMoved = input?.covers !== next.covers;
+      const dirsSame = input != null && input.allDirs.size === next.allDirs.size;
+      if (!viewportMoved && dirsSame && !running && !nextJob(next)) {
+        input = next;
+        return;
+      }
       input = next;
       if (viewportMoved) noRoom.clear();
       kick();

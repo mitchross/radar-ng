@@ -13,6 +13,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use anyhow::Context;
+use futures_util::stream::{self, StreamExt};
 use radar_core::env::var;
 use radar_core::pycompat::{is_falsy, py_str};
 use radar_types::payloads::alerts::{
@@ -230,20 +231,24 @@ pub async fn signal_matching_storm_watches(
         .await
         .context("listing running storm watches")?;
     let mut matched = 0i64;
-    for workflow_id in &watches {
+    let geometry = &input.geometry;
+    let alert_id = input.alert_id.as_str();
+    let mut outcomes = stream::iter(watches.into_iter().map(|workflow_id| async move {
         let outcome: anyhow::Result<bool> = async {
-            let Some(center) = signaler.watch_center(workflow_id).await? else {
+            let Some(center) = signaler.watch_center(&workflow_id).await? else {
                 return Ok(false);
             };
-            if !point_in_geojson(center.lng, center.lat, &input.geometry) {
+            if !point_in_geojson(center.lng, center.lat, geometry) {
                 return Ok(false);
             }
-            signaler
-                .signal_alert_match(workflow_id, &input.alert_id)
-                .await?;
+            signaler.signal_alert_match(&workflow_id, alert_id).await?;
             Ok(true)
         }
         .await;
+        (workflow_id, outcome)
+    }))
+    .buffer_unordered(16);
+    while let Some((workflow_id, outcome)) = outcomes.next().await {
         match outcome {
             Ok(true) => matched += 1,
             Ok(false) => {}

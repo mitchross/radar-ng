@@ -541,10 +541,19 @@ function rebuildFrames(keepTime?: number) {
   showCurrentFrame();
 }
 
+function setBounded<K, V>(map: Map<K, V>, key: K, val: V, max = 64) {
+  if (!map.has(key) && map.size >= max) {
+    const oldest = map.keys().next().value;
+    if (oldest !== undefined) map.delete(oldest);
+  }
+  map.set(key, val);
+}
+
 function scheduleTick(delay: number, waited = 0) {
   window.clearTimeout(state.timer);
+  if (!state.playing || document.visibilityState === "hidden") return;
   state.timer = window.setTimeout(() => {
-    if (!state.playing) return;
+    if (!state.playing || document.visibilityState === "hidden") return;
     // Hold on a frame whose tiles are still loading (up to ~1.5 s) instead of flashing an empty map.
     if (!nextFrameReady() && waited < 1500) return scheduleTick(100, waited + 100);
     state.pos = (state.pos + 1) % state.seq.length;
@@ -553,6 +562,14 @@ function scheduleTick(delay: number, waited = 0) {
     scheduleTick(atEnd ? LOOP_DWELL_MS : BASE_TICK_MS / state.speed);
   }, delay);
 }
+
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "hidden") {
+    window.clearTimeout(state.timer);
+  } else if (state.playing) {
+    scheduleTick(BASE_TICK_MS / state.speed);
+  }
+});
 
 function setPlaying(on: boolean) {
   state.playing = on && state.seq.length > 1;
@@ -1243,15 +1260,17 @@ async function renderForecast(refresh = false) {
   const body = $("panel-body");
   const { latitude: lat, longitude: lon } = state.place;
   const activeModel = state.forecastModel;
+  const aqPromise = airQualityNow(lat, lon);
   let fc: Forecast;
   try {
     fc = await fetchForecast(lat, lon, activeModel);
   } catch {
+    void aqPromise.catch(() => {});
     if (refresh || lat !== state.place.latitude || lon !== state.place.longitude || activeModel !== state.forecastModel) return;
     body.innerHTML = `<p class="muted">Can't reach the forecast API.</p><button id="forecast-retry" class="retry">Retry</button>`;
     return;
   }
-  const aq = await airQualityNow(lat, lon);
+  const aq = await aqPromise;
   // A place or model chosen while this was in flight owns the panel now.
   if (lat !== state.place.latitude || lon !== state.place.longitude || activeModel !== state.forecastModel) return;
   state.forecast = fc;
@@ -1392,8 +1411,8 @@ async function renderNormals(fc: Forecast, lat: number, lon: number) {
   // 503 (not built yet) and errors are not cached; 404 (no normal here) is.
   try {
     const res = await fetch(key);
-    if (res.ok) normalsCache.set(key, parseNormals(await res.json()));
-    else if (res.status === 404) normalsCache.set(key, null);
+    if (res.ok) setBounded(normalsCache, key, parseNormals(await res.json()));
+    else if (res.status === 404) setBounded(normalsCache, key, null);
   } catch {
     return;
   }
@@ -1452,7 +1471,7 @@ async function renderWhiteChristmas(fc: Forecast, lat: number, lon: number) {
   try {
     const res = await fetch(path);
     if (!res.ok) return;
-    wxmasNearest.set(path, parseNearestStation(await res.json()));
+    setBounded(wxmasNearest, path, parseNearestStation(await res.json()));
   } catch {
     return;
   }
@@ -1526,9 +1545,9 @@ async function renderSkyTonight(fc: Forecast, lat: number, lon: number) {
   if (!skyReports.has(key)) {
     try {
       const res = await fetch(skyShared.skyTonightPath(lat, lon));
-      skyReports.set(key, res.ok ? skyShared.parseSkyTonight(await res.json()) : null);
+      setBounded(skyReports, key, res.ok ? skyShared.parseSkyTonight(await res.json()) : null);
     } catch {
-      skyReports.set(key, null);
+      setBounded(skyReports, key, null);
     }
   }
   const el = document.getElementById("sky-tonight");

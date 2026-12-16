@@ -1,0 +1,8 @@
+{
+  "name": "radar-gpu-layer",
+  "version": "1.0.0",
+  "description": "Native Metal (iOS) and GLES 3.0 (Android) packed data-tile shader renderer for Radar NG.",
+  "main": "index.ts",
+  "license": "MIT",
+  "private": true
+}

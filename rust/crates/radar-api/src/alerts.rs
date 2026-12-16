@@ -16,7 +16,7 @@
 //! empty body. An empty alert list must only ever mean that NWS said there are none.
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use axum::extract::State;
 use axum::http::{StatusCode, Uri};
@@ -90,6 +90,7 @@ pub struct AlertFeed {
     updated: Option<Bytes>,
     alerts: Vec<FeedAlert>,
     map: Bytes,
+    loaded_at: Instant,
 }
 
 impl AlertFeed {
@@ -133,6 +134,7 @@ impl AlertFeed {
             updated: obj.get("updated").map(respond::encode),
             alerts,
             map: respond::encode(&map_features(body)),
+            loaded_at: Instant::now(),
         })
     }
 
@@ -275,15 +277,17 @@ async fn point_zones(state: &AppState, key: &str) -> Result<Arc<PointZones>, ()>
         .map_err(|_| ())
 }
 
-/// NWS's own `?point=` answer for a 3-dp key, from the cache or NWS.
-async fn direct_point(state: &AppState, key: &str) -> Result<Bytes, ()> {
+/// NWS's own `?point=` answer for a 3-dp key and when it was fetched, from the cache or NWS.
+async fn direct_point(state: &AppState, key: &str) -> Result<(Bytes, Instant), ()> {
     state
         .alerts_cache
         .try_get_with_by_ref(key, async {
             let query = [("point", key.to_string())];
             let url = &state.config.nws_point_alerts_url;
             match fetch_nws(state, url, &query, upstream_timeout(state, 1.0)).await? {
-                Some(body) if has_features(&body) => Ok::<_, ()>(respond::encode(&body)),
+                Some(body) if has_features(&body) => {
+                    Ok::<_, ()>((respond::encode(&body), Instant::now()))
+                }
                 _ => Err(()),
             }
         })
@@ -296,12 +300,18 @@ async fn direct_point(state: &AppState, key: &str) -> Result<Bytes, ()> {
 /// # Errors
 /// Returns `Err(())` when neither the feed path nor the direct point query produced a body.
 pub async fn alerts_body(state: &AppState, lat: f64, lon: f64) -> Result<Bytes, ()> {
+    alerts_body_at(state, lat, lon).await.map(|(body, _)| body)
+}
+
+/// [`alerts_body`] and when its upstream data was fetched.
+async fn alerts_body_at(state: &AppState, lat: f64, lon: f64) -> Result<(Bytes, Instant), ()> {
     let key = point_key(lat, lon);
     let (zones, feed) = tokio::join!(point_zones(state, &key), alert_feed(state));
     if let (Ok(zones), Ok(feed)) = (zones, feed)
         && let PointZones::Zones(zones) = zones.as_ref()
     {
-        return Ok(feed.point_body(round_digits(lat, 3), round_digits(lon, 3), zones));
+        let body = feed.point_body(round_digits(lat, 3), round_digits(lon, 3), zones);
+        return Ok((body, feed.loaded_at));
     }
     direct_point(state, &key).await
 }
@@ -316,12 +326,21 @@ pub async fn alerts_for(state: &AppState, lat: f64, lon: f64) -> Result<Value, (
     serde_json::from_slice(&body).map_err(|_| ())
 }
 
-fn ok_json(body: Bytes, max_age: u64) -> Response {
+/// Warnings are never served stale: no `stale-while-revalidate`, and the HTTP lifetime is what is
+/// left of the upstream data's cache lifetime.
+fn ok_json(body: Bytes, ttl_s: u64, loaded_at: Instant) -> Response {
     respond::json_bytes(
         StatusCode::OK,
         body,
-        Some(&respond::public_max_age(max_age)),
+        Some(&respond::public_max_age(remaining_max_age(
+            ttl_s, loaded_at,
+        ))),
     )
+}
+
+/// Seconds of `ttl_s` left since `loaded_at`.
+fn remaining_max_age(ttl_s: u64, loaded_at: Instant) -> u64 {
+    ttl_s.saturating_sub(loaded_at.elapsed().as_secs())
 }
 
 /// `GET /api/alerts?lat=&lon=`.
@@ -339,8 +358,8 @@ pub async fn get_alerts(State(state): State<AppState>, uri: Uri) -> Response {
     if !in_range(lat, lon) {
         return respond::detail(StatusCode::UNPROCESSABLE_ENTITY, "lat/lon out of range");
     }
-    match alerts_body(&state, lat, lon).await {
-        Ok(body) => ok_json(body, state.config.alerts_ttl_s),
+    match alerts_body_at(&state, lat, lon).await {
+        Ok((body, loaded_at)) => ok_json(body, state.config.alerts_ttl_s, loaded_at),
         Err(()) => respond::upstream_unavailable_no_store(),
     }
 }
@@ -375,7 +394,7 @@ pub fn map_features(body: &Value) -> Value {
 /// `GET /api/alerts/map`.
 pub async fn get_alerts_map(State(state): State<AppState>) -> Response {
     match alert_feed(&state).await {
-        Ok(feed) => ok_json(feed.map.clone(), state.config.alerts_ttl_s),
+        Ok(feed) => ok_json(feed.map.clone(), state.config.alerts_ttl_s, feed.loaded_at),
         Err(()) => respond::upstream_unavailable_no_store(),
     }
     .into_response()
@@ -417,6 +436,19 @@ mod tests {
             .iter()
             .map(|f| f["id"].as_str().expect("id").to_string())
             .collect()
+    }
+
+    #[test]
+    fn alert_http_lifetime_counts_down_from_the_upstream_fetch() {
+        let now = Instant::now();
+        assert_eq!(remaining_max_age(60, now), 60);
+        let old = now.checked_sub(Duration::from_secs(45)).unwrap();
+        assert_eq!(remaining_max_age(60, old), 15);
+        let expired = now.checked_sub(Duration::from_secs(90)).unwrap();
+        assert_eq!(remaining_max_age(60, expired), 0);
+        let resp = ok_json(Bytes::from_static(b"{}"), 60, old);
+        let cc = resp.headers()["cache-control"].to_str().unwrap();
+        assert_eq!(cc, "public, max-age=15");
     }
 
     #[test]

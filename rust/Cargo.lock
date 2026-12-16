@@ -2470,6 +2470,7 @@ dependencies = [
  "fast_hilbert",
  "flate2",
  "futures-util",
+ "moka",
  "thiserror",
  "tokio",
  "twox-hash",
@@ -2956,6 +2957,7 @@ dependencies = [
  "chrono",
  "flate2",
  "futures",
+ "futures-util",
  "hex",
  "hmac 0.12.1",
  "http-body-util",
@@ -3041,6 +3043,7 @@ dependencies = [
  "anyhow",
  "bytes",
  "chrono",
+ "flate2",
  "futures-util",
  "hex",
  "hmac 0.12.1",
@@ -3243,6 +3246,7 @@ dependencies = [
  "sha2 0.10.9",
  "tempfile",
  "thiserror",
+ "tracing",
  "uuid",
 ]
 

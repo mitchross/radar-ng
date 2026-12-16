@@ -3,7 +3,6 @@
 //! Upstream is `{SPC_OUTLOOK_BASE}/day{N}otlk_cat.lyr.geojson` (a few KB, issued a few times a day).
 //! Each feature keeps `label` (TSTM, MRGL, ...), `name`, SPC's `fill`/`stroke`, and the valid window.
 
-use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::{StatusCode, Uri};
 use axum::response::Response;
@@ -70,27 +69,31 @@ pub async fn get_outlooks(State(state): State<AppState>, uri: Uri) -> Response {
     let Some(day) = day else {
         return respond::internal_error();
     };
-    let cache_control = respond::public_max_age(OUTLOOK_TTL_S);
-    if let Some(hit) = state.outlook_cache.get(&day) {
-        return respond::json_bytes(StatusCode::OK, hit, Some(&cache_control));
-    }
+    let cache_control = respond::public_max_age_swr(OUTLOOK_TTL_S, 300);
     let url = format!(
         "{}/day{day}otlk_cat.lyr.geojson",
         state.config.spc_outlook_base
     );
     let headers = [("User-Agent", state.config.nws_user_agent.as_str())];
     let timeout = std::time::Duration::from_secs(8);
-    let fetched = upstream::get(&state.http, &url, &[], &headers, timeout).await;
-    let Some(body) = fetched
-        .ok()
-        .filter(upstream::Fetched::is_success)
-        .and_then(|f| f.json())
-    else {
-        return respond::upstream_unavailable_no_store();
-    };
-    let encoded: Bytes = respond::encode(&slim(&body));
-    state.outlook_cache.insert(day, encoded.clone());
-    respond::json_bytes(StatusCode::OK, encoded, Some(&cache_control))
+    let http = state.http.clone();
+    match state
+        .outlook_cache
+        .try_get_with(day, async move {
+            let fetched = upstream::get(&http, &url, &[], &headers, timeout)
+                .await
+                .map_err(|_| ())?;
+            if !fetched.is_success() {
+                return Err(());
+            }
+            let body = fetched.json().ok_or(())?;
+            Ok::<_, ()>(respond::encode(&slim(&body)))
+        })
+        .await
+    {
+        Ok(encoded) => respond::json_bytes(StatusCode::OK, encoded, Some(&cache_control)),
+        Err(_) => respond::upstream_unavailable_no_store(),
+    }
 }
 
 #[cfg(test)]

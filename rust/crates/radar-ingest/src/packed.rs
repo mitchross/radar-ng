@@ -118,12 +118,13 @@ pub fn pack_observation(
 }
 
 /// Remove observation buckets whose whole window is older than `cutoff`: manifest entries first,
-/// then the directories. Returns the number of directories removed.
+/// then each directory once its grace period has run out. Returns the number of directories removed.
 pub fn cleanup_observation_buckets(
     state_dir: &Path,
     paths: &Paths,
     layer: &str,
     cutoff: DateTime<Utc>,
+    delisted: &mut radar_core::manifest::delisted::Delisted,
 ) -> anyhow::Result<u64> {
     remove_packed_buckets(state_dir, layer, |id| {
         observation_bucket_expired(id, cutoff)
@@ -140,7 +141,10 @@ pub fn cleanup_observation_buckets(
         let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
             continue;
         };
-        if path.is_dir() && observation_bucket_expired(name, cutoff) {
+        if path.is_dir()
+            && observation_bucket_expired(name, cutoff)
+            && delisted.grace_over(&format!("packed/{layer}/{name}"))
+        {
             std::fs::remove_dir_all(&path)?;
             removed += 1;
         }
@@ -199,8 +203,24 @@ mod tests {
         let cutoff = chrono::DateTime::parse_from_rfc3339("2026-10-15T19:00:00Z")
             .unwrap()
             .with_timezone(&Utc);
+        let clock = |now: f64| {
+            radar_core::manifest::delisted::Delisted::load(&paths.state_dir, "test", now).unwrap()
+        };
+        let mut first = clock(0.0);
         let removed =
-            cleanup_observation_buckets(&paths.state_dir, &paths, "radar", cutoff).unwrap();
+            cleanup_observation_buckets(&paths.state_dir, &paths, "radar", cutoff, &mut first)
+                .unwrap();
+        assert_eq!(removed, 0, "de-listed now, deleted after the grace period");
+        assert!(layer_dir.join("2026-10-15T18:30:00Z").exists());
+        first.save().unwrap();
+        let removed = cleanup_observation_buckets(
+            &paths.state_dir,
+            &paths,
+            "radar",
+            cutoff,
+            &mut clock(radar_core::manifest::delisted::DELETE_GRACE_SECS),
+        )
+        .unwrap();
         assert_eq!(removed, 1);
         assert!(!layer_dir.join("2026-10-15T18:30:00Z").exists());
         assert!(layer_dir.join("2026-10-15T19:00:00Z").exists());

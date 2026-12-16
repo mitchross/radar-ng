@@ -16,7 +16,7 @@ use crate::s3::S3Client;
 
 /// Gunzips a complete `.grib2.gz` (multi-member gzip is accepted).
 pub fn gunzip(gz: &[u8]) -> Result<Vec<u8>> {
-    let mut out = Vec::with_capacity(gz.len() * 4);
+    let mut out = Vec::with_capacity(gz.len().saturating_mul(16).min(128 * 1024 * 1024));
     flate2::read::MultiGzDecoder::new(gz).read_to_end(&mut out)?;
     Ok(out)
 }

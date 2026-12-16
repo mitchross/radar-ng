@@ -39,7 +39,7 @@ pub mod units;
 pub mod uvi;
 
 pub use decode::{
-    DecodedMessage, MessageInfo, MessageSelector, decode_first_message, decode_message,
-    find_message, list_messages,
+    DecodedMessage, DecodedValues, MessageInfo, MessageSelector, decode_first_message,
+    decode_message, find_message, find_message_values, list_messages,
 };
 pub use error::{GribError, Result};

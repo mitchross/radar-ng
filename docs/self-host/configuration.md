@@ -132,6 +132,7 @@ EXPO_PUBLIC_BASEMAP_DARK_STYLE_URL=https://maps.vanillax.me/styles/dark.json
 | `UV_LAST_HOUR` | `96` | Last UV forecast hour rendered (from f01). 96 keeps 72 h ahead until the next run lands. |
 | `TEMP_ANOMALY_ENABLED` | `1` | Render `temp-anomaly`: each day's GFS high (max of the four 6-hour `TMAX` records, 06Z to 06Z) minus the 1991-2020 normal high, degrees F, days 1 to 7, one frame a day at 18Z. Lower 48 only. Does nothing until the normals store exists. A run waits until f186 is posted; measured, one run took about 14 s and wrote 0.7 MB of tiles and 1.6 MB of grids. Raster tiles only. Read by the hrrr worker. |
 | `NORMALS_BASE_URL` | NCEI archive | Where the aux worker's `ensure-static-data` schedule fetches the nClimGrid normals (`tmax-` and `tmin-1991_2020-daily-normals-v1.0.nc`, 1.2 GB each, read by byte range). Built once into `STATE_DIR/static/normals/` (1,208,473,738 bytes measured, not under `GRID_DIR`); later runs only check the `normals.json` marker. Delete the folder to rebuild. |
+| `RADAR_PACKED_RTS_WRITE` | `0` | With `RADAR_TILES_READ_S3=1`, write new packed buckets as per-slot `.rts` objects instead of one `.rtb`. Turn it on only after every API pod and every packed writer runs a release that reads RTS. An existing bucket keeps its format. |
 
 ### Nowcast (Lucas-Kanade motion + S-PROG)
 | Var | Default | Notes |
@@ -177,6 +178,7 @@ EXPO_PUBLIC_BASEMAP_DARK_STYLE_URL=https://maps.vanillax.me/styles/dark.json
 | `FORECAST_CACHE_MAX_BYTES` | `67108864` (64 MiB) | Byte budget for cached forecast bodies (replaces `FORECAST_CACHE_MAX_ENTRIES`). |
 | `WIND_CACHE_MAX_BYTES` | `33554432` (32 MiB) | Byte budget for cached wind-field bodies (replaces `WIND_CACHE_MAX_ENTRIES`). |
 | `NOWCAST_POINT_CACHE_MAX_BYTES` | `16777216` (16 MiB) | Byte budget for cached nowcast point bodies. |
+| `NOWCAST_POINT_COLD_CONCURRENCY` | `4` | Uncached nowcast points sampled at once, across all requests. |
 | `SNOW_CACHE_MAX_BYTES` | `8388608` (8 MiB) | Byte budget for cached `/api/snow` bodies (15 min per 0.1° cell). |
 | `ALERTS_CACHE_MAX_BYTES` | `16777216` (16 MiB) | Byte budget for point-to-zone lookups and direct point alert bodies. |
 | `GEOCODE_CACHE_MAX_BYTES` | `8388608` (8 MiB) | Byte budget for each geocode cache (forward, reverse). |

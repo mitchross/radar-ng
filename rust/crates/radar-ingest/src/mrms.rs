@@ -16,7 +16,7 @@ use radar_types::payloads::mrms::{
     ProcessFrameResult,
 };
 
-use crate::common::{self, child_dirs, elapsed_s, processed_set, remove_timestamp_dir};
+use crate::common::{self, child_dirs, elapsed_s, processed_set};
 use crate::ctx::{self, IngestCtx};
 use crate::heartbeat::{self, Heartbeat};
 use crate::scratch::{ActivityInfo, ScratchDir};
@@ -452,13 +452,19 @@ pub async fn mark_processed(ctx: &IngestCtx, input: &MarkProcessedInput) -> anyh
     .await?
 }
 
-/// `mrms_cleanup` (spec §12.1). Removes timestamp directories older than the retention window, with
-/// their manifest frames, then expired packed buckets (manifest first), then sweeps grids.
+/// `mrms_cleanup` (spec §12.1). De-lists timestamp directories older than the retention window and
+/// deletes them after the grace period, then expired packed buckets the same way, then sweeps grids.
 pub async fn cleanup(ctx: &IngestCtx, input: &CleanupInput) -> anyhow::Result<CleanupResult> {
     let cfg = ctx.cfg.clone();
     let layer = input.layer_name.clone();
-    let cutoff = Utc::now() - ChronoDuration::hours(input.retention_hours);
+    let now = Utc::now();
+    let cutoff = now - ChronoDuration::hours(input.retention_hours);
     tokio::task::spawn_blocking(move || -> anyhow::Result<CleanupResult> {
+        let mut delisted = radar_core::manifest::delisted::Delisted::load(
+            &cfg.paths.state_dir,
+            &format!("mrms-{layer}"),
+            now.timestamp() as f64,
+        )?;
         let layer_dir = cfg.paths.tile_layer_dir(&layer);
         let mut tile_dirs_removed = 0u64;
         if layer_dir.exists() {
@@ -475,14 +481,28 @@ pub async fn cleanup(ctx: &IngestCtx, input: &CleanupInput) -> anyhow::Result<Cl
                     candidates.extend(child_dirs(&entry, |_| true)?);
                 }
             }
+            let mut expired: Vec<(PathBuf, String)> = Vec::new();
             for dir in candidates {
                 let name = dir
                     .file_name()
                     .and_then(|n| n.to_str())
                     .unwrap_or_default()
                     .to_string();
-                tile_dirs_removed +=
-                    remove_timestamp_dir(&cfg.paths.state_dir, &layer, &dir, &name, cutoff)?;
+                if let Some(ts) = radar_core::time::parse_iso_as_utc(&name)
+                    && ts < cutoff
+                {
+                    expired.push((dir, name));
+                }
+            }
+            if !expired.is_empty() {
+                let timestamps: Vec<&str> = expired.iter().map(|(_, n)| n.as_str()).collect();
+                radar_core::manifest::remove_frames(&cfg.paths.state_dir, &layer, &timestamps)?;
+                for (dir, name) in expired {
+                    if delisted.grace_over(&format!("{layer}/{name}")) {
+                        std::fs::remove_dir_all(dir)?;
+                        tile_dirs_removed += 1;
+                    }
+                }
             }
         }
         let packed_removed = crate::packed::cleanup_observation_buckets(
@@ -490,7 +510,9 @@ pub async fn cleanup(ctx: &IngestCtx, input: &CleanupInput) -> anyhow::Result<Cl
             &cfg.paths,
             &layer,
             cutoff,
+            &mut delisted,
         )?;
+        delisted.save()?;
         if packed_removed > 0 {
             tracing::info!(layer = %layer, packed_removed, "packed_buckets_removed");
         }

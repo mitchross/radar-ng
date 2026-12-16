@@ -238,16 +238,17 @@ pub fn footprint_edges(edge_coords: &[f64], axis: &AxisMap) -> Vec<(usize, usize
         .collect()
 }
 
-/// Column reduction for overviews: for each row of `values` (`h x w`) and each
-/// `[start, stop)` range, the NaN-ignoring maximum (`fmax`). Empty ranges give NaN.
-/// Output is row-major `h x ranges.len()`.
-pub fn reduce_column_ranges(
+/// Column reduction into `out`: for each row of `values` (`h x w`) and each `[start, stop)` range,
+/// the NaN-ignoring maximum (`fmax`), reusing `out`'s allocation.
+pub fn reduce_column_ranges_into(
     values: &[f32],
     h: usize,
     w: usize,
     ranges: &[(usize, usize)],
-) -> Vec<f32> {
-    let mut out = vec![f32::NAN; h * ranges.len()];
+    out: &mut Vec<f32>,
+) {
+    out.clear();
+    out.resize(h * ranges.len(), f32::NAN);
     for r in 0..h {
         let row = &values[r * w..(r + 1) * w];
         for (j, &(start, stop)) in ranges.iter().enumerate() {
@@ -260,13 +261,18 @@ pub fn reduce_column_ranges(
             out[r * ranges.len() + j] = acc;
         }
     }
-    out
 }
 
-/// Row reduction for overviews: for each `[start, stop)` row range and each of `t` columns of
-/// `cols` (`h x t`), the NaN-ignoring maximum. Output is `ranges.len() x t`.
-pub fn reduce_row_ranges(cols: &[f32], t: usize, ranges: &[(usize, usize)]) -> Vec<f32> {
-    let mut out = vec![f32::NAN; ranges.len() * t];
+/// Row reduction into `out`: for each `[start, stop)` row range and each of `t` columns of `cols`
+/// (`h x t`), the NaN-ignoring maximum, reusing `out`'s allocation.
+pub fn reduce_row_ranges_into(
+    cols: &[f32],
+    t: usize,
+    ranges: &[(usize, usize)],
+    out: &mut Vec<f32>,
+) {
+    out.clear();
+    out.resize(ranges.len() * t, f32::NAN);
     for (i, &(start, stop)) in ranges.iter().enumerate() {
         let dst = &mut out[i * t..(i + 1) * t];
         for r in start..stop {
@@ -275,7 +281,67 @@ pub fn reduce_row_ranges(cols: &[f32], t: usize, ranges: &[(usize, usize)]) -> V
             }
         }
     }
+}
+
+/// Column reduction for overviews: for each row of `values` (`h x w`) and each
+/// `[start, stop)` range, the NaN-ignoring maximum (`fmax`). Empty ranges give NaN.
+/// Output is row-major `h x ranges.len()`.
+pub fn reduce_column_ranges(
+    values: &[f32],
+    h: usize,
+    w: usize,
+    ranges: &[(usize, usize)],
+) -> Vec<f32> {
+    let mut out = Vec::new();
+    reduce_column_ranges_into(values, h, w, ranges, &mut out);
     out
+}
+
+/// Row reduction for overviews: for each `[start, stop)` row range and each of `t` columns of
+/// `cols` (`h x t`), the NaN-ignoring maximum. Output is `ranges.len() x t`.
+pub fn reduce_row_ranges(cols: &[f32], t: usize, ranges: &[(usize, usize)]) -> Vec<f32> {
+    let mut out = Vec::new();
+    reduce_row_ranges_into(cols, t, ranges, &mut out);
+    out
+}
+
+/// [`reduce_column_ranges_into`] for class planes: the largest class per range, 0 for empty.
+pub fn reduce_column_ranges_u8_into(
+    values: &[u8],
+    h: usize,
+    w: usize,
+    ranges: &[(usize, usize)],
+    out: &mut Vec<u8>,
+) {
+    out.clear();
+    out.resize(h * ranges.len(), 0);
+    for r in 0..h {
+        let row = &values[r * w..(r + 1) * w];
+        for (j, &(start, stop)) in ranges.iter().enumerate() {
+            if stop > start {
+                out[r * ranges.len() + j] = row[start..stop].iter().copied().max().unwrap_or(0);
+            }
+        }
+    }
+}
+
+/// [`reduce_row_ranges_into`] for class planes: the largest class per range, 0 for empty.
+pub fn reduce_row_ranges_u8_into(
+    cols: &[u8],
+    t: usize,
+    ranges: &[(usize, usize)],
+    out: &mut Vec<u8>,
+) {
+    out.clear();
+    out.resize(ranges.len() * t, 0);
+    for (i, &(start, stop)) in ranges.iter().enumerate() {
+        let dst = &mut out[i * t..(i + 1) * t];
+        for r in start..stop {
+            for (d, &v) in dst.iter_mut().zip(&cols[r * t..(r + 1) * t]) {
+                *d = (*d).max(v);
+            }
+        }
+    }
 }
 
 /// [`reduce_column_ranges`] for class planes: the largest class per range, 0 for an empty range.
@@ -285,29 +351,15 @@ pub fn reduce_column_ranges_u8(
     w: usize,
     ranges: &[(usize, usize)],
 ) -> Vec<u8> {
-    let mut out = vec![0u8; h * ranges.len()];
-    for r in 0..h {
-        let row = &values[r * w..(r + 1) * w];
-        for (j, &(start, stop)) in ranges.iter().enumerate() {
-            if stop > start {
-                out[r * ranges.len() + j] = row[start..stop].iter().copied().max().unwrap_or(0);
-            }
-        }
-    }
+    let mut out = Vec::new();
+    reduce_column_ranges_u8_into(values, h, w, ranges, &mut out);
     out
 }
 
 /// [`reduce_row_ranges`] for class planes: the largest class per range, 0 for an empty range.
 pub fn reduce_row_ranges_u8(cols: &[u8], t: usize, ranges: &[(usize, usize)]) -> Vec<u8> {
-    let mut out = vec![0u8; ranges.len() * t];
-    for (i, &(start, stop)) in ranges.iter().enumerate() {
-        let dst = &mut out[i * t..(i + 1) * t];
-        for r in start..stop {
-            for (d, &v) in dst.iter_mut().zip(&cols[r * t..(r + 1) * t]) {
-                *d = (*d).max(v);
-            }
-        }
-    }
+    let mut out = Vec::new();
+    reduce_row_ranges_u8_into(cols, t, ranges, &mut out);
     out
 }
 

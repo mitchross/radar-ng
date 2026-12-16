@@ -7,7 +7,7 @@ import type { Feature, FeatureCollection } from "geojson";
 import type { GeoJSONSource, Map as MLMap, MapGeoJSONFeature } from "maplibre-gl";
 import { escapeHtml as esc } from "./html";
 import { activeSpc, SPC_OVERLAYS, spcColorExpression, spcTagExpression, spcProduct, spcStyle } from "./shared/spc";
-import { warningTagExpression } from "./shared/warningTags";
+import { isLiveWarning, warningTagExpression } from "./shared/warningTags";
 import { stationLabel, whiteChristmasColorExpression } from "./shared/whiteChristmas";
 import {
   advance,
@@ -152,6 +152,7 @@ const STORM_FADE: Record<string, [string, number][]> = {
 export class Overlays {
   private data: Record<string, FC> = {};
   private timers = new Map<OverlayId, number>();
+  private fetchedAt = new Map<OverlayId, number>();
   private pulse = 0;
   private pulseTimer: number | null = null;
   private pulseRaf: number | null = null;
@@ -290,7 +291,22 @@ export class Overlays {
     }
     this.started = true;
     this.syncPulse();
-    window.setInterval(() => this.expireSpc(), 15_000);
+    window.setInterval(() => {
+      if (document.visibilityState !== "hidden") this.expireStale();
+    }, 15_000);
+    // Hidden tabs skip refreshes, so catch up as soon as the map shows again.
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState !== "hidden") this.catchUp();
+    });
+  }
+
+  private catchUp() {
+    if (this.replay) return;
+    this.expireStale();
+    const now = Date.now();
+    for (const o of OVERLAYS) {
+      if (this.timers.has(o.id) && now - (this.fetchedAt.get(o.id) ?? 0) >= o.refreshMs) this.schedule(o.id);
+    }
   }
 
   private schedule(id: OverlayId) {
@@ -301,7 +317,12 @@ export class Overlays {
     if (!this.enabled.has(id) && id !== "storms") return;
     const spec = OVERLAYS.find((o) => o.id === id)!;
     void this.refresh(id);
-    this.timers.set(id, window.setInterval(() => void this.refresh(id), spec.refreshMs));
+    this.timers.set(
+      id,
+      window.setInterval(() => {
+        if (document.visibilityState !== "hidden") void this.refresh(id);
+      }, spec.refreshMs),
+    );
   }
 
   /** Tell the storm layers which radar frame is on screen; they fade when it is far from the track time. */
@@ -324,16 +345,26 @@ export class Overlays {
     if (id === "ov-lightning") this.syncPulse();
   }
 
-  private expireSpc() {
+  private expireStale() {
+    const now = Date.now();
+    const warnings = this.data["ov-warnings"];
+    if (!this.replay && warnings?.features.length) {
+      const live = warnings.features.filter((f) => isLiveWarning(f.properties, now));
+      if (live.length !== warnings.features.length) this.set("ov-warnings", { ...warnings, features: live });
+    }
     for (const { id } of SPC_OVERLAYS) {
       const key = `ov-${id}`;
-      if (this.data[key]) this.set(key, activeSpc(this.data[key], Date.now()));
+      const cur = this.data[key];
+      if (!cur?.features.length) continue;
+      const next = activeSpc(cur, now);
+      if (next.features.length !== cur.features.length) this.set(key, next);
     }
   }
 
   async refresh(id: OverlayId) {
     if (this.replay) return;
-    this.expireSpc();
+    this.fetchedAt.set(id, Date.now());
+    this.expireStale();
     const url = { watches: "/api/spc/watches", discussions: "/api/spc/discussions", outlook: "/api/outlooks?day=1", warnings: "/api/alerts/map", storms: "/api/storms", lightning: "/api/lightning", tropical: "/api/tropical" }[id];
     let fc: FC;
     try {

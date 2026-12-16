@@ -80,6 +80,18 @@ fn manifest_has(state: &Path, layer: &str, ts: &str) -> bool {
         .is_some_and(|l| l.timestamps.iter().any(|t| t == ts))
 }
 
+/// Sweep now, then again once the grace period after de-listing has run out.
+fn sweep_after_grace(cfg: &TileCleanupConfig) -> radar_types::payloads::cleanup::TileCleanupResult {
+    let now = SystemTime::now();
+    let first = tile_cleanup_sweep_at(cfg, now).unwrap();
+    assert_eq!(
+        first.tile_dirs_removed, 0,
+        "nothing is deleted when first de-listed"
+    );
+    let grace = Duration::from_secs_f64(radar_core::manifest::delisted::DELETE_GRACE_SECS);
+    tile_cleanup_sweep_at(cfg, now + grace).unwrap()
+}
+
 #[test]
 fn legacy_layout_expired_frames_are_removed_and_fresh_ones_kept() {
     let e = env();
@@ -90,7 +102,7 @@ fn legacy_layout_expired_frames_are_removed_and_fresh_ones_kept() {
     }
     list_frames(&e.state, "radar", &[old.clone(), fresh.clone()], None);
 
-    let res = tile_cleanup_sweep_at(&e.cfg, SystemTime::now()).unwrap();
+    let res = sweep_after_grace(&e.cfg);
     assert!(
         !e.tile.join("radar").join(&old).exists(),
         "expired frame directory removed"
@@ -131,7 +143,7 @@ fn each_layer_uses_its_own_retention_window() {
         None,
     );
 
-    tile_cleanup_sweep_at(&e.cfg, SystemTime::now()).unwrap();
+    sweep_after_grace(&e.cfg);
     assert!(
         !e.tile.join("nowcast").join(&nowcast_old).exists(),
         "60 min window: 2 h old is expired"
@@ -151,7 +163,7 @@ fn palette_layout_timestamps_are_swept_the_same_way() {
     mkdir(&e.tile.join("temperature/classic").join(&fresh));
     list_frames(&e.state, "temperature", &[old.clone(), fresh.clone()], None);
 
-    tile_cleanup_sweep_at(&e.cfg, SystemTime::now()).unwrap();
+    sweep_after_grace(&e.cfg);
     assert!(!e.tile.join("temperature/classic").join(&old).exists());
     assert!(e.tile.join("temperature/classic").join(&fresh).exists());
     assert!(!manifest_has(&e.state, "temperature", &old));
@@ -256,9 +268,18 @@ fn successful_removal_de_lists_before_deleting() {
     let dir = e.tile.join("radar").join(&old);
     mkdir(&dir);
     list_frames(&e.state, "radar", std::slice::from_ref(&old), None);
-    tile_cleanup_sweep_at(&e.cfg, SystemTime::now()).unwrap();
-    assert!(!dir.exists());
+    let now = SystemTime::now();
+    tile_cleanup_sweep_at(&e.cfg, now).unwrap();
     assert!(!manifest_has(&e.state, "radar", &old));
+    assert!(
+        dir.exists(),
+        "a client holding the last manifest still finds its tiles"
+    );
+    // A retry right after the first sweep still waits: grace counts from de-listing.
+    tile_cleanup_sweep_at(&e.cfg, now + Duration::from_secs(5)).unwrap();
+    assert!(dir.exists());
+    tile_cleanup_sweep_at(&e.cfg, now + Duration::from_secs(120)).unwrap();
+    assert!(!dir.exists());
 }
 
 #[test]

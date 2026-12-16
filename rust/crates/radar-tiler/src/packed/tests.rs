@@ -434,3 +434,281 @@ fn dry_frame_removes_orphan_tile_from_crashed_first_pack() {
     assert_eq!(tiles_written, 1);
     assert!(existing_tiles(&bucket_dir).unwrap().is_empty());
 }
+
+type Objects = std::sync::Arc<std::sync::Mutex<std::collections::BTreeMap<String, Vec<u8>>>>;
+
+/// Path-style mock S3 (GET, PUT, ListObjectsV2) that holds every tile PUT for `put_delay`,
+/// widening the window in which two unserialized writers would both read the same metadata.
+fn mock_s3(put_delay: std::time::Duration) -> (String, Objects) {
+    use std::io::{BufRead, BufReader, Read, Write};
+    let objects: Objects = Default::default();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let store = std::sync::Arc::clone(&objects);
+    std::thread::spawn(move || {
+        for sock in listener.incoming().flatten() {
+            let store = std::sync::Arc::clone(&store);
+            std::thread::spawn(move || {
+                let mut reader = BufReader::new(sock.try_clone().unwrap());
+                let mut first = String::new();
+                reader.read_line(&mut first).unwrap();
+                let mut len = 0usize;
+                loop {
+                    let mut line = String::new();
+                    reader.read_line(&mut line).unwrap();
+                    if line.trim_end().is_empty() {
+                        break;
+                    }
+                    if let Some((k, v)) = line.split_once(':')
+                        && k.eq_ignore_ascii_case("content-length")
+                    {
+                        len = v.trim().parse().unwrap();
+                    }
+                }
+                let mut body = vec![0u8; len];
+                reader.read_exact(&mut body).unwrap();
+                let target = first.split_whitespace().nth(1).unwrap_or_default();
+                let (path, query) = target.split_once('?').unwrap_or((target, ""));
+                let key = path.trim_start_matches("/radar/").replace("%3A", ":");
+                let (status, out) = if first.starts_with("PUT") {
+                    if !key.ends_with(".json") {
+                        std::thread::sleep(put_delay);
+                    }
+                    store.lock().unwrap().insert(key, body);
+                    ("200 OK", Vec::new())
+                } else if query.contains("list-type=2") {
+                    let prefix = query
+                        .split('&')
+                        .find_map(|p| p.strip_prefix("prefix="))
+                        .unwrap_or_default()
+                        .replace("%2F", "/");
+                    let mut xml =
+                        String::from("<ListBucketResult><IsTruncated>false</IsTruncated>");
+                    for (k, v) in store.lock().unwrap().iter() {
+                        if k.starts_with(&prefix) {
+                            xml.push_str(&format!(
+                                "<Contents><Key>{k}</Key><Size>{}</Size></Contents>",
+                                v.len()
+                            ));
+                        }
+                    }
+                    ("200 OK", (xml + "</ListBucketResult>").into_bytes())
+                } else {
+                    match store.lock().unwrap().get(&key) {
+                        Some(b) => ("200 OK", b.clone()),
+                        None => ("404 Not Found", Vec::new()),
+                    }
+                };
+                let mut sock = sock;
+                let head = format!(
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    out.len()
+                );
+                let _ = sock.write_all(head.as_bytes());
+                let _ = sock.write_all(&out);
+            });
+        }
+    });
+    (format!("http://{addr}"), objects)
+}
+
+fn mock_store(endpoint: String, tile_dir: &Path) -> radar_core::object_store::S3Store {
+    radar_core::object_store::S3Store::new(radar_core::object_store::S3Config {
+        endpoint,
+        bucket: "radar".into(),
+        access_key_id: "ak".into(),
+        secret_access_key: "sk".into(),
+        region: "us-east-1".into(),
+        prefix: String::new(),
+        read_grids_s3: true,
+        read_tiles_s3: true,
+        grid_dir: tile_dir.join("grids"),
+        tile_dir: tile_dir.to_path_buf(),
+    })
+    .unwrap()
+}
+
+/// One locked S3 pack of a single frame, as [`pack_frames`] runs it.
+fn pack_s3(
+    s3: &radar_core::object_store::S3Store,
+    layer_dir: &Path,
+    id: &str,
+    ts: &str,
+    grid: &Grid,
+    write_rts: bool,
+) -> Result<PackOutcome> {
+    let sampler = ValueSampler::new(grid, None, &[3], 512, None).unwrap();
+    let frames = [PackFrame {
+        timestamp: ts,
+        sampler: &sampler,
+    }];
+    with_bucket_lock(&layer_dir.join(id), || {
+        pack_frames_s3(s3, layer_dir, id, &frames, REFL, 512, write_rts)
+    })
+}
+
+/// Code of slot `slot` at the inside pixel of tile (3, 1, 3), read back from S3.
+fn s3_code(objects: &Objects, bucket_rel: &str, slot: usize, rts: bool) -> u8 {
+    let (px, py) = inside_pixel();
+    let map = objects.lock().unwrap();
+    if rts {
+        let raw = map
+            .get(&radar_core::object_store::packed_slot_key_for_rel(
+                bucket_rel, slot,
+            ))
+            .expect("slot object");
+        let bundle = radar_core::tile_bundle::SlotBundle::parse_vec(raw.clone()).unwrap();
+        let plane = bundle.get_plane(3, 1, 3).unwrap().expect("plane");
+        plane[py * 512 + px]
+    } else {
+        let raw = map
+            .get(&radar_core::object_store::tile_bundle_key_for_rel(
+                bucket_rel,
+            ))
+            .expect("bundle");
+        let bundle = radar_core::tile_bundle::TileBundle::parse_vec(raw.clone()).unwrap();
+        let (w, _, atlas) = decode_rgb8(&bundle.get(3, 1, 3).expect("tile")).unwrap();
+        let pos = slot_position(slot, 512);
+        texel(&atlas, w, pos.x0 + px, pos.y0 + py, pos.channel)
+    }
+}
+
+#[test]
+fn concurrent_s3_appends_keep_both_slots_with_their_own_pixels() {
+    for rts in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let (endpoint, objects) = mock_s3(std::time::Duration::from_millis(150));
+        let s3 = mock_store(endpoint, dir.path());
+        let layer_dir = dir.path().join("packed").join("radar");
+        let (a, b) = (grid_filled(25.0), grid_filled(50.0));
+        let (ta, tb) = ("2026-10-15T18:30:00+00:00", "2026-10-15T18:32:00+00:00");
+        std::thread::scope(|scope| {
+            let one = scope.spawn(|| pack_s3(&s3, &layer_dir, "b1", ta, &a, rts).unwrap());
+            let two = scope.spawn(|| pack_s3(&s3, &layer_dir, "b1", tb, &b, rts).unwrap());
+            one.join().unwrap();
+            two.join().unwrap();
+        });
+        let meta = objects.lock().unwrap()["tiles/packed/radar/b1.bucket.json"].clone();
+        let (state, format) = parse_bucket_bytes(&meta).unwrap();
+        assert_eq!(
+            state.v, 2,
+            "rts={rts}: each writer published its own generation"
+        );
+        assert_eq!(state.slots.len(), 2, "rts={rts}: {:?}", state.slots);
+        assert_eq!(format.as_deref(), rts.then_some(RTS_FORMAT));
+        for (slot, ts) in state.slots.iter().enumerate() {
+            let want = if ts == ta { 10 } else { 20 };
+            assert_eq!(
+                s3_code(&objects, "packed/radar/b1", slot, rts),
+                want,
+                "rts={rts}: slot {slot} ({ts}) holds the other frame's pixels"
+            );
+        }
+    }
+}
+
+#[test]
+fn new_s3_buckets_stay_legacy_unless_rts_writes_are_enabled() {
+    let dir = tempfile::tempdir().unwrap();
+    let (endpoint, objects) = mock_s3(std::time::Duration::ZERO);
+    let s3 = mock_store(endpoint, dir.path());
+    let layer_dir = dir.path().join("packed").join("radar");
+    let g = grid_filled(25.0);
+    pack_s3(
+        &s3,
+        &layer_dir,
+        "legacy",
+        "2026-10-15T18:30:00+00:00",
+        &g,
+        false,
+    )
+    .unwrap();
+    pack_s3(
+        &s3,
+        &layer_dir,
+        "rts",
+        "2026-10-15T18:30:00+00:00",
+        &g,
+        true,
+    )
+    .unwrap();
+    // An RTS bucket stays RTS for a writer with the flag off: it never falls back to an empty .rtb.
+    pack_s3(
+        &s3,
+        &layer_dir,
+        "rts",
+        "2026-10-15T18:32:00+00:00",
+        &g,
+        false,
+    )
+    .unwrap();
+    let keys: Vec<String> = objects.lock().unwrap().keys().cloned().collect();
+    assert_eq!(
+        keys,
+        [
+            "tiles/packed/radar/legacy.bucket.json",
+            "tiles/packed/radar/legacy.rtb",
+            "tiles/packed/radar/rts.bucket.json",
+            "tiles/packed/radar/rts.s00.rts",
+            "tiles/packed/radar/rts.s01.rts",
+        ]
+    );
+    let listed = list_buckets_s3(&s3, "tiles/packed/radar/").unwrap();
+    let ids: Vec<(&str, usize)> = listed
+        .iter()
+        .map(|(id, b)| (id.as_str(), b.slots.len()))
+        .collect();
+    assert_eq!(ids, [("legacy", 1), ("rts", 2)]);
+}
+
+#[test]
+fn legacy_s3_bucket_without_its_bundle_is_an_error_not_a_blank_atlas() {
+    let dir = tempfile::tempdir().unwrap();
+    let (endpoint, objects) = mock_s3(std::time::Duration::ZERO);
+    let s3 = mock_store(endpoint, dir.path());
+    let layer_dir = dir.path().join("packed").join("radar");
+    let g = grid_filled(25.0);
+    pack_s3(
+        &s3,
+        &layer_dir,
+        "b1",
+        "2026-10-15T18:30:00+00:00",
+        &g,
+        false,
+    )
+    .unwrap();
+    objects.lock().unwrap().remove("tiles/packed/radar/b1.rtb");
+    let err = pack_s3(
+        &s3,
+        &layer_dir,
+        "b1",
+        "2026-10-15T18:32:00+00:00",
+        &g,
+        false,
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains("is missing"), "{err}");
+    let meta = objects.lock().unwrap()["tiles/packed/radar/b1.bucket.json"].clone();
+    assert_eq!(
+        parse_bucket_bytes(&meta).unwrap().0.v,
+        1,
+        "metadata untouched"
+    );
+}
+
+#[test]
+fn rts_metadata_records_the_generation_each_slot_was_written_in() {
+    let dir = tempfile::tempdir().unwrap();
+    let (endpoint, objects) = mock_s3(std::time::Duration::ZERO);
+    let s3 = mock_store(endpoint, dir.path());
+    let layer_dir = dir.path().join("packed").join("radar");
+    let g = grid_filled(25.0);
+    let (t0, t1) = ("2026-10-15T18:30:00+00:00", "2026-10-15T18:32:00+00:00");
+    pack_s3(&s3, &layer_dir, "b1", t0, &g, true).unwrap();
+    pack_s3(&s3, &layer_dir, "b1", t1, &g, true).unwrap();
+    // Repacking slot 0 moves only that slot to the new generation.
+    pack_s3(&s3, &layer_dir, "b1", t0, &g, true).unwrap();
+    let meta = objects.lock().unwrap()["tiles/packed/radar/b1.bucket.json"].clone();
+    assert_eq!(parse_bucket_bytes(&meta).unwrap().0.v, 3);
+    assert_eq!(slot_generations(&meta), Some(vec![3, 2]));
+}

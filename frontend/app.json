@@ -81,6 +81,7 @@
       "./plugins/withAndroidAppLabel",
       "./plugins/withAndroidNetworkSecurity",
       "./plugins/withAndroidReleaseSigning",
+      "./plugins/withRadarGpuLayer",
       "@bacons/apple-targets",
       [
         "expo-font",

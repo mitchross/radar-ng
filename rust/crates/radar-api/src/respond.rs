@@ -51,6 +51,12 @@ pub fn public_max_age(seconds: u64) -> String {
     format!("public, max-age={seconds}")
 }
 
+/// `public, max-age=N, stale-while-revalidate=SWR`.
+#[must_use]
+pub fn public_max_age_swr(seconds: u64, swr_seconds: u64) -> String {
+    format!("public, max-age={seconds}, stale-while-revalidate={swr_seconds}")
+}
+
 /// `HTTPException(status, detail)`: `{"detail": msg}`.
 #[must_use]
 pub fn detail(status: StatusCode, msg: &str) -> Response {

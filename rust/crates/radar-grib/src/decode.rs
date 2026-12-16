@@ -19,7 +19,7 @@ use grib::{Grib2Read, Grib2SubmessageDecoder, LatLons, SubMessage};
 use radar_geo::{Crs, Grid, GridGeo};
 
 use crate::error::{GribError, Result};
-use crate::packing::{Complex, Scale, expand_bitmap, unpack_complex, unpack_png, unpack_simple};
+use crate::packing::{Complex, Scale, unpack_complex_f32, unpack_png_f32, unpack_simple_f32};
 
 /// GRIB2 Code table 4.5 value for "entire atmosphere" (eccodes `typeOfLevel=atmosphere`).
 pub const SURFACE_ENTIRE_ATMOSPHERE: u8 = 10;
@@ -162,6 +162,53 @@ pub fn find_message(bytes: &[u8], selector: &MessageSelector) -> Result<Option<D
     Ok(None)
 }
 
+/// Decoded grid values plus shape and metadata, without projected/lat-lon coordinate meshes.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DecodedValues {
+    /// Grid columns (Ni).
+    pub width: usize,
+    /// Grid rows (Nj).
+    pub height: usize,
+    /// Flat row-major values in grid order (`NaN` for missing).
+    pub values: Vec<f32>,
+    /// Section metadata of the message.
+    pub info: MessageInfo,
+    /// True when rows are already ordered south-to-north.
+    pub south_up: bool,
+}
+
+impl DecodedValues {
+    /// True when u/v winds are resolved relative to the grid axes (`flags & 8`).
+    pub fn uv_grid_relative(&self) -> bool {
+        self.info.resolution_flags & 8 != 0
+    }
+
+    /// Flips rows in place if stored north-up, making `values` south-up. Returns true if flipped.
+    pub fn ensure_south_up(&mut self) -> bool {
+        if self.south_up {
+            return false;
+        }
+        radar_geo::flip_slice_rows(&mut self.values, self.width, self.height);
+        self.south_up = true;
+        true
+    }
+}
+
+/// Returns the first message that matches `selector`, decoding only its values (no lat/lon mesh).
+pub fn find_message_values(
+    bytes: &[u8],
+    selector: &MessageSelector,
+) -> Result<Option<DecodedValues>> {
+    let file = parse_file(bytes)?;
+    for (_, sub) in file.iter() {
+        let info = info_of(&sub)?;
+        if selector.matches(&info) {
+            return decode_submessage_values(bytes, sub, info).map(Some);
+        }
+    }
+    Ok(None)
+}
+
 /// Like [`find_message`], but among the matches picks the one with the latest forecast time (the
 /// start of an accumulation window), the last one on a tie. HRRR's `APCP` comes as `0-N` and
 /// `N-1-N`; this returns the one-hour window.
@@ -286,6 +333,50 @@ fn decode_submessage<R: Grib2Read>(
     Ok(DecodedMessage { grid, info })
 }
 
+fn decode_submessage_values<R: Grib2Read>(
+    bytes: &[u8],
+    sub: SubMessage<'_, R>,
+    info: MessageInfo,
+) -> Result<DecodedValues> {
+    let sec3 = sub
+        .section3()
+        .map_err(|e| GribError::Parse(format!("section 3: {e}")))?;
+    let template = sec3.payload.template.clone();
+    match &template {
+        GridDefinitionTemplate::_3_0(t) => {
+            let (ni, nj, lats, _) = regular_axes(t)?;
+            let values = decode_values(bytes, sub, ni * nj)?;
+            let south_up = !(lats.len() > 1 && lats[0] > lats[lats.len() - 1]);
+            Ok(DecodedValues {
+                width: ni,
+                height: nj,
+                values,
+                info,
+                south_up,
+            })
+        }
+        GridDefinitionTemplate::_3_30(t) => {
+            let (ni, nj) = (t.ni as usize, t.nj as usize);
+            let mut values = decode_values(bytes, sub, ni * nj)?;
+            if t.scanning_mode.scans_alternating_rows() {
+                unflip_alternate_rows(&mut values, ni);
+            }
+            let south_up = (t.scanning_mode.0 & 0x40) != 0;
+            Ok(DecodedValues {
+                width: ni,
+                height: nj,
+                values,
+                info,
+                south_up,
+            })
+        }
+        _ => Err(GribError::Unsupported(format!(
+            "grid definition template 3.{}",
+            sec3.payload.template_num
+        ))),
+    }
+}
+
 /// Reverses every second row in place. Scanning flag 0x10 (NBM, NDFD) stores odd rows backwards.
 fn unflip_alternate_rows<T>(points: &mut [T], width: usize) {
     for row in points.chunks_exact_mut(width).skip(1).step_by(2) {
@@ -338,26 +429,15 @@ fn exact_values<R>(
         .ok_or_else(|| GribError::Parse("section 7 shorter than its header".into()))?;
     let n_encoded = u32::from_be_bytes([s5[5], s5[6], s5[7], s5[8]]) as usize;
     let scale = Scale::from_section5(s5)?;
-    let (binary, decimal) = scale.factors();
-    let ints: Vec<Option<i64>> = match template {
-        0 | 41 => {
-            let raw = if template == 0 {
-                unpack_simple(payload, scale.nbits, n_encoded)?
-            } else {
-                unpack_png(payload, scale.nbits, n_encoded)?
-            };
-            raw.into_iter().map(Some).collect()
-        }
+    let out = match template {
+        0 => unpack_simple_f32(payload, &scale, n_encoded, Some(s6), expected)?,
+        41 => unpack_png_f32(payload, &scale, n_encoded, Some(s6), expected)?,
         _ => {
             let c = Complex::from_section5(s5, template == 3)?;
-            unpack_complex(&c, scale.nbits, payload, n_encoded)?
+            unpack_complex_f32(&c, &scale, payload, n_encoded, Some(s6), expected)?
         }
     };
-    let packed: Vec<f64> = ints
-        .into_iter()
-        .map(|v| v.map_or(f64::NAN, |x| scale.apply(x, binary, decimal)))
-        .collect();
-    expand_bitmap(packed, Some(s6), expected).map(Some)
+    Ok(Some(out))
 }
 
 /// Full bytes of one section, bounds-checked.

@@ -289,31 +289,37 @@ pub async fn get_tides(
 
 /// `GET /api/tides/stations`: GeoJSON FeatureCollection of NOAA tide prediction stations.
 pub async fn get_tide_stations(State(state): State<AppState>) -> Response {
-    let Ok(stations) = load_stations(&state).await else {
+    let Ok(body) = state
+        .tide_stations_geojson
+        .try_get_with((), async {
+            let stations = load_stations(&state).await?;
+            let features: Vec<Value> = stations
+                .iter()
+                .map(|s| {
+                    json!({
+                        "type": "Feature",
+                        "geometry": { "type": "Point", "coordinates": [s.lon, s.lat] },
+                        "properties": {
+                            "id": s.id,
+                            "name": s.name,
+                            "state": s.state,
+                        }
+                    })
+                })
+                .collect();
+            Ok::<_, ()>(respond::encode(&json!({
+                "type": "FeatureCollection",
+                "features": features,
+            })))
+        })
+        .await
+    else {
         return respond::upstream_unavailable().into_response();
     };
-    let features: Vec<Value> = stations
-        .iter()
-        .map(|s| {
-            json!({
-                "type": "Feature",
-                "geometry": { "type": "Point", "coordinates": [s.lon, s.lat] },
-                "properties": {
-                    "id": s.id,
-                    "name": s.name,
-                    "state": s.state,
-                }
-            })
-        })
-        .collect();
-    let body = respond::encode(&json!({
-        "type": "FeatureCollection",
-        "features": features,
-    }));
     respond::json_bytes(
         StatusCode::OK,
         body,
-        Some(&respond::public_max_age(STATIONS_TTL_S)),
+        Some(&respond::public_max_age_swr(STATIONS_TTL_S, 3600)),
     )
     .into_response()
 }

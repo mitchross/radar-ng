@@ -38,6 +38,51 @@ pub const SLOTS_PER_BLOCK: usize = 3;
 pub const BUCKET_FILE: &str = ".packed-bucket-v1.json";
 /// Per-layer lock file that serializes bucket updates.
 pub const LOCK_FILE: &str = ".packed.lock";
+/// `format` of a bucket stored as per-slot `.sNN.rts` objects.
+pub const RTS_FORMAT: &str = "rts1";
+/// Env flag that lets new S3 buckets use [`RTS_FORMAT`]. Off by default: API pods and writers that
+/// predate RTS only read `.rtb`, and an old writer would blank the slots of an RTS bucket.
+pub const RTS_WRITE_ENV: &str = "RADAR_PACKED_RTS_WRITE";
+
+/// True when [`RTS_WRITE_ENV`] is `1`/`true`/`yes`/`on`.
+pub fn rts_writes_enabled() -> bool {
+    std::env::var(RTS_WRITE_ENV).is_ok_and(|v| {
+        matches!(
+            v.trim().to_ascii_lowercase().as_str(),
+            "1" | "true" | "yes" | "on"
+        )
+    })
+}
+
+/// Lock stripes that serialize bucket updates inside one process.
+static LOCAL_BUCKET_LOCKS: [std::sync::Mutex<()>; 64] = [const { std::sync::Mutex::new(()) }; 64];
+
+/// Run `work` while no other writer, in this process or another pod, updates the same bucket.
+/// Uses a Postgres advisory lock when the state store is configured; otherwise only this process
+/// is serialized.
+fn with_bucket_lock<T>(bucket: &Path, work: impl FnOnce() -> Result<T> + Send) -> Result<T>
+where
+    T: Send,
+{
+    use std::hash::{Hash, Hasher};
+    let key = format!("packed-bucket:{}", bucket.display());
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    key.hash(&mut hasher);
+    let stripe = &LOCAL_BUCKET_LOCKS[(hasher.finish() % 64) as usize];
+    let _local = stripe
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    match radar_core::state_pg::global() {
+        Some(pg) => pg
+            .with_lock_blocking(&key, || Ok::<_, radar_core::state_pg::PgError>(work()))
+            .map_err(s3_err)?,
+        None => {
+            static WARNED: std::sync::Once = std::sync::Once::new();
+            WARNED.call_once(|| tracing::warn!("packed_bucket_lock_process_local"));
+            work()
+        }
+    }
+}
 
 /// Linear quantization of one palette key (spec "Quantization per palette key").
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -286,22 +331,23 @@ pub struct BucketState {
 
 impl BucketState {
     fn to_json(&self) -> Value {
+        self.to_json_with_format(None)
+    }
+
+    fn to_json_with_format(&self, format: Option<&str>) -> Value {
         let mut doc = json!({"v": self.v, "slots": self.slots});
         if self.typed {
             doc["types"] = json!(TYPE_CODE_STRIDE);
+        }
+        if let Some(fmt) = format {
+            doc["format"] = json!(fmt);
         }
         doc
     }
 }
 
-/// Read `dir/.packed-bucket-v1.json`. `None` when the bucket has no file yet.
-pub fn read_bucket(dir: &Path) -> Result<Option<BucketState>> {
-    let text = match fs::read_to_string(dir.join(BUCKET_FILE)) {
-        Ok(t) => t,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(e.into()),
-    };
-    let value: Value = serde_json::from_str(&text)
+fn parse_bucket_bytes(bytes: &[u8]) -> Result<(BucketState, Option<String>)> {
+    let value: Value = serde_json::from_slice(bytes)
         .map_err(|e| TilerError::Corrupt(format!("{BUCKET_FILE}: {e}")))?;
     let v = value
         .get("v")
@@ -319,12 +365,73 @@ pub fn read_bucket(dir: &Path) -> Result<Option<BucketState>> {
         })
         .collect::<Result<Vec<_>>>()?;
     let typed = value.get("types").is_some_and(|t| !t.is_null());
-    Ok(Some(BucketState { v, slots, typed }))
+    let format = value
+        .get("format")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    Ok((BucketState { v, slots, typed }, format))
+}
+
+/// Read `dir/.packed-bucket-v1.json`, or the bucket's `.bucket.json` object when S3 holds the
+/// tiles. `None` when the bucket has no file yet.
+pub fn read_bucket(dir: &Path) -> Result<Option<BucketState>> {
+    if let Some(s3) = s3_tiles()
+        && let Some(key) = s3.packed_bucket_meta_key_for_dir(dir)
+    {
+        return read_bucket_s3(s3, &key).map(|b| b.map(|(b, _)| b));
+    }
+    read_bucket_local(dir)
+}
+
+fn read_bucket_local(dir: &Path) -> Result<Option<BucketState>> {
+    let bytes = match fs::read(dir.join(BUCKET_FILE)) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    parse_bucket_bytes(&bytes).map(|(b, _)| Some(b))
+}
+
+fn read_bucket_s3(
+    s3: &radar_core::object_store::S3Store,
+    meta_key: &str,
+) -> Result<Option<(BucketState, Option<String>)>> {
+    match s3.get_blocking(meta_key).map_err(s3_err)? {
+        Some(bytes) => parse_bucket_bytes(&bytes).map(Some),
+        None => Ok(None),
+    }
+}
+
+/// The bucket generation each RTS slot object was last written in (`"gens"`), so readers can
+/// cache slot objects that did not change across generations.
+fn slot_generations(bytes: &[u8]) -> Option<Vec<u64>> {
+    let doc: Value = serde_json::from_slice(bytes).ok()?;
+    doc.get("gens")?
+        .as_array()?
+        .iter()
+        .map(Value::as_u64)
+        .collect()
+}
+
+/// The object store when it is authoritative for tiles (`RADAR_TILES_READ_S3=1`).
+fn s3_tiles() -> Option<&'static radar_core::object_store::S3Store> {
+    radar_core::object_store::global().filter(|s| s.read_tiles_s3())
+}
+
+fn s3_err(e: radar_core::state_pg::PgError) -> TilerError {
+    std::io::Error::other(format!("{e:#}")).into()
 }
 
 /// Every bucket under `layer_dir` that has a bucket file, as `(id, state)` sorted by id. A missing
-/// `layer_dir` has none.
+/// `layer_dir` has none. Lists the `.bucket.json` objects when S3 holds the tiles, so a bucket
+/// another pod published counts too.
 pub fn list_buckets(layer_dir: &Path) -> Result<Vec<(String, BucketState)>> {
+    if let Some(s3) = s3_tiles()
+        && let Some(layer_key) = s3.packed_bucket_meta_key_for_dir(layer_dir)
+    {
+        let prefix = format!("{}/", layer_key.trim_end_matches(".bucket.json"));
+        return list_buckets_s3(s3, &prefix);
+    }
     let entries = match fs::read_dir(layer_dir) {
         Ok(e) => e,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -339,8 +446,32 @@ pub fn list_buckets(layer_dir: &Path) -> Result<Vec<(String, BucketState)>> {
         if name.starts_with('.') || !path.is_dir() {
             continue;
         }
-        if let Some(state) = read_bucket(&path)? {
+        if let Some(state) = read_bucket_local(&path)? {
             out.push((name.to_string(), state));
+        }
+    }
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(out)
+}
+
+fn list_buckets_s3(
+    s3: &radar_core::object_store::S3Store,
+    prefix: &str,
+) -> Result<Vec<(String, BucketState)>> {
+    let mut out = Vec::new();
+    for obj in s3.list_prefix_blocking(prefix).map_err(s3_err)? {
+        let Some(id) = obj
+            .key
+            .strip_prefix(prefix)
+            .and_then(|rest| rest.strip_suffix(".bucket.json"))
+        else {
+            continue;
+        };
+        if id.contains('/') || validate_bucket_id(id).is_err() {
+            continue;
+        }
+        if let Some((state, _)) = read_bucket_s3(s3, &obj.key)? {
+            out.push((id.to_string(), state));
         }
     }
     out.sort_by(|a, b| a.0.cmp(&b.0));
@@ -392,8 +523,11 @@ pub fn pack_frames(
             "every packed frame must use the same tile size".into(),
         ));
     }
-    if let Some(s3) = radar_core::object_store::global().filter(|s| s.read_tiles_s3()) {
-        return pack_frames_s3(s3, layer_dir, bucket_id, frames, quant, tile);
+    if let Some(s3) = s3_tiles() {
+        let write_rts = rts_writes_enabled();
+        return with_bucket_lock(&layer_dir.join(bucket_id), || {
+            pack_frames_s3(s3, layer_dir, bucket_id, frames, quant, tile, write_rts)
+        });
     }
     fs::create_dir_all(layer_dir)?;
     let _lock = LayerLock::acquire(&layer_dir.join(LOCK_FILE))?;
@@ -483,6 +617,9 @@ pub fn pack_frames(
     })
 }
 
+/// S3 packed bucket writer; the caller holds the bucket lock ([`with_bucket_lock`]). New buckets
+/// use `RTS1` per-slot bundles when `write_rts` is set, else one legacy `.rtb`; an existing bucket
+/// keeps its format.
 fn pack_frames_s3(
     s3: &radar_core::object_store::S3Store,
     layer_dir: &Path,
@@ -490,14 +627,9 @@ fn pack_frames_s3(
     frames: &[PackFrame<'_, '_>],
     quant: Quantizer,
     tile: usize,
+    write_rts: bool,
 ) -> Result<PackOutcome> {
     let logical_bucket = layer_dir.join(bucket_id);
-    let bundle_key = s3.tile_bundle_key_for_dir(&logical_bucket).ok_or_else(|| {
-        TilerError::Invalid(format!(
-            "packed bucket {} is outside TILE_DIR",
-            logical_bucket.display()
-        ))
-    })?;
     let meta_key = s3
         .packed_bucket_meta_key_for_dir(&logical_bucket)
         .ok_or_else(|| {
@@ -506,6 +638,146 @@ fn pack_frames_s3(
                 logical_bucket.display()
             ))
         })?;
+
+    let raw_meta = s3.get_blocking(&meta_key).map_err(s3_err)?;
+    let (previous, prev_format) = match raw_meta.as_deref().map(parse_bucket_bytes).transpose()? {
+        Some((b, fmt)) => (Some(b), fmt),
+        None => (None, None),
+    };
+    if previous.as_ref().is_some_and(|b| b.typed != quant.typed) {
+        return Err(TilerError::Invalid(format!(
+            "bucket {bucket_id} holds {} codes",
+            if quant.typed { "untyped" } else { "typed" }
+        )));
+    }
+    // A bucket keeps the format it was created with; only new buckets follow the RTS flag.
+    let rts = match &previous {
+        Some(_) => prev_format.as_deref() == Some(RTS_FORMAT),
+        None => write_rts,
+    };
+    if !rts {
+        return pack_frames_s3_legacy(
+            s3,
+            &logical_bucket,
+            &meta_key,
+            previous,
+            frames,
+            quant,
+            tile,
+        );
+    }
+
+    let mut slots = previous.as_ref().map_or_default(|b| b.slots.clone());
+    let mut assigned = Vec::with_capacity(frames.len());
+    for frame in frames {
+        match slots.iter().position(|s| s == frame.timestamp) {
+            Some(slot) => assigned.push(slot),
+            None => {
+                slots.push(frame.timestamp.to_string());
+                assigned.push(slots.len() - 1);
+            }
+        }
+    }
+    if slots.len() > PACKED_MAX_SLOTS {
+        return Ok(PackOutcome::Full);
+    }
+
+    type SlotPlane = (u32, u32, u32, Vec<u8>);
+    let plane_len = tile * tile;
+    let mut tiles_written = 0u64;
+    for (f, frame) in frames.iter().enumerate() {
+        let slot = assigned[f];
+        let slot_key = s3
+            .packed_slot_key_for_dir(&logical_bucket, slot)
+            .ok_or_else(|| {
+                TilerError::Invalid(format!(
+                    "packed bucket {} is outside TILE_DIR",
+                    logical_bucket.display()
+                ))
+            })?;
+        let coords = frame.sampler.tiles();
+        let encoded_planes: Vec<SlotPlane> = coords
+            .into_par_iter()
+            .enumerate()
+            .map_init(
+                || (Vec::new(), Vec::new()),
+                |(values, types), (index, (z, x, y))| -> Result<Option<SlotPlane>> {
+                    if !frame.sampler.sample(index, values)? {
+                        return Ok(None);
+                    }
+                    let mut plane = vec![0u8; plane_len];
+                    if quant.typed {
+                        frame.sampler.sample_types(index, types)?;
+                        for ((q, &v), &c) in plane.iter_mut().zip(values.iter()).zip(types.iter()) {
+                            *q = quant.code(v, c);
+                        }
+                    } else {
+                        for (q, &v) in plane.iter_mut().zip(values.iter()) {
+                            *q = quant.quantize(v);
+                        }
+                    }
+                    if plane.iter().all(|&q| q == 0) {
+                        return Ok(None);
+                    }
+                    Ok(Some((z, x, y, plane)))
+                },
+            )
+            .filter_map(Result::transpose)
+            .collect::<Result<Vec<_>>>()?;
+        tiles_written += encoded_planes.len() as u64;
+        let refs: Vec<(u32, u32, u32, &[u8])> = encoded_planes
+            .iter()
+            .map(|(z, x, y, p)| (*z, *x, *y, p.as_slice()))
+            .collect();
+        let rts = radar_core::tile_bundle::SlotBundle::encode(tile as u32, &refs)
+            .map_err(|e| std::io::Error::other(e.to_string()))?;
+        s3.put_blocking(&slot_key, &rts, "application/octet-stream")
+            .map_err(s3_err)?;
+    }
+
+    let prev_v = previous.as_ref().map_or_default(|b| b.v);
+    let mut gens = raw_meta
+        .as_deref()
+        .and_then(slot_generations)
+        .filter(|g| Some(g.len()) == previous.as_ref().map(|b| b.slots.len()))
+        .unwrap_or_else(|| vec![prev_v; previous.as_ref().map_or_default(|b| b.slots.len())]);
+    gens.resize(slots.len(), prev_v + 1);
+    for &slot in &assigned {
+        gens[slot] = prev_v + 1;
+    }
+    let bucket = BucketState {
+        v: prev_v + 1,
+        slots,
+        typed: quant.typed,
+    };
+    let mut doc = bucket.to_json_with_format(Some(RTS_FORMAT));
+    doc["gens"] = json!(gens);
+    let text = serde_json::to_string(&doc)
+        .map_err(|e| TilerError::Invalid(format!("bucket file: {e}")))?;
+    s3.put_blocking(&meta_key, text.as_bytes(), "application/json")
+        .map_err(|e| std::io::Error::other(e.to_string()))?;
+    Ok(PackOutcome::Written {
+        bucket,
+        tiles_written,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn pack_frames_s3_legacy(
+    s3: &radar_core::object_store::S3Store,
+    logical_bucket: &Path,
+    meta_key: &str,
+    previous: Option<BucketState>,
+    frames: &[PackFrame<'_, '_>],
+    quant: Quantizer,
+    tile: usize,
+) -> Result<PackOutcome> {
+    let bundle_key = s3.tile_bundle_key_for_dir(logical_bucket).ok_or_else(|| {
+        TilerError::Invalid(format!(
+            "packed bucket {} is outside TILE_DIR",
+            logical_bucket.display()
+        ))
+    })?;
 
     let work_dir =
         std::env::temp_dir().join(format!("radar-packed-s3-{}", uuid::Uuid::new_v4().simple()));
@@ -518,30 +790,20 @@ fn pack_frames_s3(
     }
     let _cleanup = CleanDir(work_dir.clone());
 
-    let previous = match s3
-        .get_blocking(&meta_key)
-        .map_err(|e| std::io::Error::other(e.to_string()))?
-    {
-        Some(bytes) => {
-            fs::write(work_dir.join(BUCKET_FILE), &bytes)?;
-            read_bucket(&work_dir)?
+    match s3.get_blocking(&bundle_key).map_err(s3_err)? {
+        Some(raw) => {
+            let bundle = radar_core::tile_bundle::TileBundle::parse_vec(raw).map_err(|e| {
+                TilerError::Corrupt(format!("corrupt packed S3 bundle {bundle_key}: {e}"))
+            })?;
+            bundle.unpack_to_dir(&work_dir)?;
         }
-        None => None,
-    };
-    if previous.as_ref().is_some_and(|b| b.typed != quant.typed) {
-        return Err(TilerError::Invalid(format!(
-            "bucket {bucket_id} holds {} codes",
-            if quant.typed { "untyped" } else { "typed" }
-        )));
-    }
-    if let Some(raw) = s3
-        .get_blocking(&bundle_key)
-        .map_err(|e| std::io::Error::other(e.to_string()))?
-    {
-        let bundle = radar_core::tile_bundle::TileBundle::parse_vec(raw).map_err(|e| {
-            TilerError::Corrupt(format!("corrupt packed S3 bundle {bundle_key}: {e}"))
-        })?;
-        bundle.unpack_to_dir(&work_dir)?;
+        // Starting from an empty atlas would blank every slot the metadata already lists.
+        None if previous.as_ref().is_some_and(|b| !b.slots.is_empty()) => {
+            return Err(TilerError::Corrupt(format!(
+                "packed bucket metadata {meta_key} lists slots but {bundle_key} is missing"
+            )));
+        }
+        None => {}
     }
 
     let mut slots = previous.as_ref().map_or_default(|b| b.slots.clone());
@@ -606,7 +868,7 @@ fn pack_frames_s3(
         .map_err(|e| std::io::Error::other(e.to_string()))?;
     s3.put_blocking(&bundle_key, &bundle_bytes, "application/octet-stream")
         .map_err(|e| std::io::Error::other(e.to_string()))?;
-    s3.put_blocking(&meta_key, text.as_bytes(), "application/json")
+    s3.put_blocking(meta_key, text.as_bytes(), "application/json")
         .map_err(|e| std::io::Error::other(e.to_string()))?;
     Ok(PackOutcome::Written {
         bucket,
