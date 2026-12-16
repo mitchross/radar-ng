@@ -526,6 +526,7 @@ export class Level2Session {
   private reason: string | null = null;
   private token = 0;
   private ctl: AbortController | null = null;
+  private sitesCtl: AbortController | null = null;
   private tick: ReturnType<typeof setTimeout> | null = null;
   private debounce: ReturnType<typeof setTimeout> | null = null;
   private expiry: ReturnType<typeof setTimeout> | null = null;
@@ -590,6 +591,8 @@ export class Level2Session {
     this.token++;
     this.ctl?.abort();
     this.ctl = null;
+    this.sitesCtl?.abort();
+    this.sitesCtl = null;
     this.pending = null;
   }
 
@@ -642,9 +645,12 @@ export class Level2Session {
   }
 
   private async loadSites() {
+    this.sitesCtl?.abort();
     const ctl = new AbortController();
+    this.sitesCtl = ctl;
     try {
       const res = await this.call("/api/level2/sites", "GET", undefined, ctl);
+      if (this.sitesCtl === ctl) this.sitesCtl = null;
       if (res.status === 404) {
         this.disabledUntil = this.deps.now() + DISABLED_RETRY_MS;
         this.sites = null;

@@ -290,7 +290,9 @@ export class Overlays {
     }
     this.started = true;
     this.syncPulse();
-    window.setInterval(() => this.expireSpc(), 15_000);
+    window.setInterval(() => {
+      if (document.visibilityState !== "hidden") this.expireSpc();
+    }, 15_000);
   }
 
   private schedule(id: OverlayId) {
@@ -301,7 +303,12 @@ export class Overlays {
     if (!this.enabled.has(id) && id !== "storms") return;
     const spec = OVERLAYS.find((o) => o.id === id)!;
     void this.refresh(id);
-    this.timers.set(id, window.setInterval(() => void this.refresh(id), spec.refreshMs));
+    this.timers.set(
+      id,
+      window.setInterval(() => {
+        if (document.visibilityState !== "hidden") void this.refresh(id);
+      }, spec.refreshMs),
+    );
   }
 
   /** Tell the storm layers which radar frame is on screen; they fade when it is far from the track time. */
@@ -325,9 +332,13 @@ export class Overlays {
   }
 
   private expireSpc() {
+    const now = Date.now();
     for (const { id } of SPC_OVERLAYS) {
       const key = `ov-${id}`;
-      if (this.data[key]) this.set(key, activeSpc(this.data[key], Date.now()));
+      const cur = this.data[key];
+      if (!cur?.features.length) continue;
+      const next = activeSpc(cur, now);
+      if (next.features.length !== cur.features.length) this.set(key, next);
     }
   }
 

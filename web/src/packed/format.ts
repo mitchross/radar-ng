@@ -124,16 +124,15 @@ export function packedTileUrl(template: string, layer: string, bucket: string, t
  * Column-major 4x4 matrix taking tile-local 0..1 to clip space, given MapLibre's
  * `mainMatrix` (mercator 0..1 to clip). Computed in float64 so deep zooms stay sharp.
  */
-export function tileMatrix(main: ArrayLike<number>, tile: TileId): Float32Array {
+export function tileMatrix(main: ArrayLike<number>, tile: TileId, out = new Float32Array(16)): Float32Array {
   const s = 1 / 2 ** tile.z;
   const tx = tile.x * s;
   const ty = tile.y * s;
-  const m = new Float32Array(16);
   for (let r = 0; r < 4; r++) {
-    m[r] = main[r] * s;
-    m[4 + r] = main[4 + r] * s;
-    m[8 + r] = main[8 + r];
-    m[12 + r] = main[r] * tx + main[4 + r] * ty + main[12 + r];
+    out[r] = main[r] * s;
+    out[4 + r] = main[4 + r] * s;
+    out[8 + r] = main[8 + r];
+    out[12 + r] = main[r] * tx + main[4 + r] * ty + main[12 + r];
   }
-  return m;
+  return out;
 }
