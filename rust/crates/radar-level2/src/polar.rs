@@ -5,7 +5,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 pub const MAX_GROUND_RANGE_M: f64 = 150_000.0;
 pub const TILE: usize = 256;
-pub const SAMPLER_VERSION: &str = "level2-polar-v1";
+/// Part of every tile key: bump it whenever sampled pixels change, so renderers never share keys.
+pub const SAMPLER_VERSION: &str = "level2-polar-v2";
 const EARTH_RADIUS_M: f64 = 6_371_000.0;
 const K: f64 = EARTH_RADIUS_M * 4.0 / 3.0;
 const WGS_A: f64 = 6_378_137.0;
