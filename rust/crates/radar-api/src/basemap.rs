@@ -156,13 +156,60 @@ fn valid_packed_version(v: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
-/// Byte-weighted singleflight cache of S3 `RTB1` tile bundles for `/tiles/*`.
+#[derive(Clone)]
+enum PackedMetaEntry {
+    Rts1 { slots: usize },
+    Legacy,
+}
+
+fn parse_packed_meta(bytes: &[u8]) -> Result<PackedMetaEntry, String> {
+    let doc: serde_json::Value = serde_json::from_slice(bytes)
+        .map_err(|e| format!("corrupt packed bucket metadata: {e}"))?;
+    if doc.get("format").and_then(serde_json::Value::as_str) == Some("rts1") {
+        let slots = doc
+            .get("slots")
+            .and_then(serde_json::Value::as_array)
+            .map(|s| s.len())
+            .ok_or_else(|| "packed bucket metadata missing slots".to_string())?;
+        Ok(PackedMetaEntry::Rts1 { slots })
+    } else {
+        Ok(PackedMetaEntry::Legacy)
+    }
+}
+
+fn encode_packed_rgb8(data: &[u8], width: usize, height: usize) -> Result<Vec<u8>, String> {
+    let mut out = Vec::new();
+    let mut encoder = png::Encoder::new(&mut out, width as u32, height as u32);
+    encoder.set_color(png::ColorType::Rgb);
+    encoder.set_depth(png::BitDepth::Eight);
+    encoder.set_compression(png::Compression::Fast);
+    let mut writer = encoder
+        .write_header()
+        .map_err(|e| format!("packed png header: {e}"))?;
+    writer
+        .write_image_data(data)
+        .map_err(|e| format!("packed png write: {e}"))?;
+    writer
+        .finish()
+        .map_err(|e| format!("packed png finish: {e}"))?;
+    Ok(out)
+}
+
+/// Byte-weighted singleflight cache of S3 `RTB1`/`RTS1` tile bundles for `/tiles/*`.
 #[derive(Clone)]
 struct S3TileCache {
     /// Immutable pyramids and `?v=<n>`-qualified packed buckets (30-min TTL).
     immutable: moka::future::Cache<String, Arc<radar_core::tile_bundle::TileBundle>>,
     /// Unversioned packed bucket requests (short 5 s TTL so new slots appear promptly).
     packed_live: moka::future::Cache<String, Arc<radar_core::tile_bundle::TileBundle>>,
+    /// Byte-weighted singleflight cache of append-only `RTS1` slot bundles.
+    slot_bundles: moka::future::Cache<String, Arc<radar_core::tile_bundle::SlotBundle>>,
+    /// Parsed `.bucket.json` metadata (`?v=<n>` 30-min vs unversioned 5 s TTL).
+    packed_meta_imm: moka::future::Cache<String, PackedMetaEntry>,
+    packed_meta_live: moka::future::Cache<String, PackedMetaEntry>,
+    /// Assembled RGB8 packed PNG tiles (`None` = empty 204).
+    assembled_imm: moka::future::Cache<String, Option<bytes::Bytes>>,
+    assembled_live: moka::future::Cache<String, Option<bytes::Bytes>>,
     /// Short negative cache for 404 S3 bundle lookups so missing pyramids don't stampede RustFS.
     not_found: moka::sync::Cache<String, ()>,
 }
@@ -174,24 +221,190 @@ impl S3TileCache {
             .and_then(|s| s.trim().parse::<u64>().ok())
             .filter(|&n| n >= 1024 * 1024)
             .unwrap_or(256 * 1024 * 1024);
-        let weigh = |_k: &String, v: &Arc<radar_core::tile_bundle::TileBundle>| {
+        let weigh_rtb = |_k: &String, v: &Arc<radar_core::tile_bundle::TileBundle>| {
             u32::try_from(v.byte_len()).unwrap_or(u32::MAX)
+        };
+        let weigh_rts = |_k: &String, v: &Arc<radar_core::tile_bundle::SlotBundle>| {
+            u32::try_from(v.byte_len()).unwrap_or(u32::MAX)
+        };
+        let weigh_tile = |_k: &String, v: &Option<bytes::Bytes>| {
+            v.as_ref()
+                .map_or(64, |b| u32::try_from(b.len()).unwrap_or(u32::MAX))
         };
         Self {
             immutable: moka::future::Cache::builder()
                 .max_capacity(max_bytes)
-                .weigher(weigh)
+                .weigher(weigh_rtb)
                 .time_to_live(Duration::from_secs(1800))
                 .build(),
             packed_live: moka::future::Cache::builder()
                 .max_capacity((max_bytes / 4).max(16 * 1024 * 1024))
-                .weigher(weigh)
+                .weigher(weigh_rtb)
+                .time_to_live(Duration::from_secs(5))
+                .build(),
+            slot_bundles: moka::future::Cache::builder()
+                .max_capacity(max_bytes)
+                .weigher(weigh_rts)
+                .time_to_live(Duration::from_secs(1800))
+                .build(),
+            packed_meta_imm: moka::future::Cache::builder()
+                .max_capacity(4096)
+                .time_to_live(Duration::from_secs(1800))
+                .build(),
+            packed_meta_live: moka::future::Cache::builder()
+                .max_capacity(4096)
+                .time_to_live(Duration::from_secs(5))
+                .build(),
+            assembled_imm: moka::future::Cache::builder()
+                .max_capacity((max_bytes / 2).max(16 * 1024 * 1024))
+                .weigher(weigh_tile)
+                .time_to_live(Duration::from_secs(1800))
+                .build(),
+            assembled_live: moka::future::Cache::builder()
+                .max_capacity((max_bytes / 8).max(4 * 1024 * 1024))
+                .weigher(weigh_tile)
                 .time_to_live(Duration::from_secs(5))
                 .build(),
             not_found: moka::sync::Cache::builder()
                 .max_capacity(4096)
                 .time_to_live(Duration::from_secs(5))
                 .build(),
+        }
+    }
+
+    async fn get_packed_meta(
+        &self,
+        s3: &'static radar_core::object_store::S3Store,
+        pyramid_rel: &str,
+        version: Option<&str>,
+    ) -> Result<PackedMetaEntry, String> {
+        let meta_key = radar_core::object_store::packed_bucket_meta_key_for_rel(pyramid_rel);
+        let (cache, cache_key) = match version {
+            Some(v) => (&self.packed_meta_imm, format!("{meta_key}?v={v}")),
+            None => (&self.packed_meta_live, meta_key.clone()),
+        };
+        cache
+            .try_get_with(cache_key, async move {
+                match s3.get(&meta_key).await {
+                    Ok(Some(bytes)) => parse_packed_meta(&bytes),
+                    Ok(None) => Ok(PackedMetaEntry::Legacy),
+                    Err(e) => Err(format!("s3 meta get failed: {e}")),
+                }
+            })
+            .await
+            .map_err(|e| (*e).clone())
+    }
+
+    async fn get_slot_bundle(
+        &self,
+        s3: &'static radar_core::object_store::S3Store,
+        pyramid_rel: &str,
+        slot: usize,
+    ) -> Result<Arc<radar_core::tile_bundle::SlotBundle>, String> {
+        let slot_key = radar_core::object_store::packed_slot_key_for_rel(pyramid_rel, slot);
+        let key_for_fetch = slot_key.clone();
+        self.slot_bundles
+            .try_get_with(slot_key, async move {
+                let raw = s3
+                    .get(&key_for_fetch)
+                    .await
+                    .map_err(|e| format!("s3 slot get failed: {e}"))?
+                    .ok_or_else(|| "slot_not_found".to_string())?;
+                let sb = radar_core::tile_bundle::SlotBundle::parse_vec(raw)
+                    .map_err(|e| format!("corrupt slot bundle: {e}"))?;
+                Ok::<_, String>(Arc::new(sb))
+            })
+            .await
+            .map_err(|e| (*e).clone())
+    }
+
+    async fn serve_rts1(
+        &self,
+        s3: &'static radar_core::object_store::S3Store,
+        rel: &str,
+        pyramid_rel: &str,
+        (z, x, y): (u32, u32, u32),
+        slots: usize,
+        version: Option<&str>,
+    ) -> Response {
+        if slots == 0 {
+            return empty_tile();
+        }
+        let tile_key = match version {
+            Some(v) => format!("{pyramid_rel}/{z}/{x}/{y}.png?v={v}"),
+            None => format!("{pyramid_rel}/{z}/{x}/{y}.png"),
+        };
+        let cache = if version.is_some() {
+            &self.assembled_imm
+        } else {
+            &self.assembled_live
+        };
+        let this = self.clone();
+        let pyramid_owned = pyramid_rel.to_owned();
+        let assembled = cache
+            .try_get_with(tile_key, async move {
+                let bundles = futures_util::future::try_join_all(
+                    (0..slots).map(|slot| this.get_slot_bundle(s3, &pyramid_owned, slot)),
+                )
+                .await?;
+                tokio::task::spawn_blocking(move || {
+                    let tile_size = bundles[0].tile_size() as usize;
+                    let mut planes: Vec<Option<Vec<u8>>> = Vec::with_capacity(slots);
+                    let mut any = false;
+                    for sb in &bundles {
+                        let plane = sb
+                            .get_plane(z, x, y)
+                            .map_err(|e| format!("corrupt slot plane: {e}"))?;
+                        if plane.is_some() {
+                            any = true;
+                        }
+                        planes.push(plane);
+                    }
+                    if !any {
+                        return Ok::<_, String>(None);
+                    }
+                    let (w, h) = radar_core::tile_bundle::packed_atlas_dims(slots, tile_size);
+                    let mut atlas = vec![0u8; w * h * 3];
+                    for (slot, maybe_plane) in planes.into_iter().enumerate() {
+                        if let Some(plane) = maybe_plane {
+                            let (x0, y0, channel) =
+                                radar_core::tile_bundle::packed_slot_position(slot, tile_size);
+                            radar_core::tile_bundle::write_packed_plane(
+                                &mut atlas,
+                                width_of(w),
+                                x0,
+                                y0,
+                                channel,
+                                tile_size,
+                                &plane,
+                            );
+                        }
+                    }
+                    let png = encode_packed_rgb8(&atlas, w, h)?;
+                    Ok(Some(bytes::Bytes::from(png)))
+                })
+                .await
+                .map_err(|e| format!("packed assemble task: {e}"))?
+            })
+            .await;
+
+        match assembled {
+            Ok(Some(png)) => (
+                StatusCode::OK,
+                [
+                    (header::CONTENT_TYPE, "image/png"),
+                    (header::CACHE_CONTROL, TILE_CC),
+                    (header::ACCESS_CONTROL_ALLOW_ORIGIN, "*"),
+                ],
+                png,
+            )
+                .into_response(),
+            Ok(None) => empty_tile(),
+            Err(err) if err.as_str() == "slot_not_found" => StatusCode::NOT_FOUND.into_response(),
+            Err(err) => {
+                tracing::warn!(rel, err = %err, "s3_rts1_tile_assemble_failed");
+                StatusCode::BAD_GATEWAY.into_response()
+            }
         }
     }
 
@@ -204,7 +417,6 @@ impl S3TileCache {
         let Some((pyramid_rel, z, x, y)) = parse_tile_path(rel) else {
             return StatusCode::NOT_FOUND.into_response();
         };
-        let s3_key = radar_core::object_store::tile_bundle_key_for_rel(&pyramid_rel);
         let is_packed = pyramid_rel.starts_with("packed/");
         let version = is_packed
             .then(|| {
@@ -215,6 +427,21 @@ impl S3TileCache {
                 })
             })
             .flatten();
+        if is_packed {
+            match self.get_packed_meta(s3, &pyramid_rel, version).await {
+                Ok(PackedMetaEntry::Rts1 { slots }) => {
+                    return self
+                        .serve_rts1(s3, rel, &pyramid_rel, (z, x, y), slots, version)
+                        .await;
+                }
+                Ok(PackedMetaEntry::Legacy) => {}
+                Err(err) => {
+                    tracing::warn!(rel, err = %err, "s3_packed_meta_fetch_failed");
+                    return StatusCode::BAD_GATEWAY.into_response();
+                }
+            }
+        }
+        let s3_key = radar_core::object_store::tile_bundle_key_for_rel(&pyramid_rel);
         let (cache, cache_key) = if is_packed && version.is_none() {
             (&self.packed_live, s3_key.clone())
         } else if let Some(v) = version {
@@ -266,6 +493,11 @@ impl S3TileCache {
             }
         }
     }
+}
+
+#[inline]
+fn width_of(w: usize) -> usize {
+    w
 }
 
 /// The static lane router: radar tiles, basemap styles and fonts, imagery, and vector tiles.
@@ -930,5 +1162,53 @@ mod tests {
         copy_upstream_headers(&up, &mut out);
         assert!(out.get(header::CACHE_CONTROL).is_none());
         assert_eq!(out[header::CONTENT_TYPE], "image/jpeg");
+    }
+
+    #[test]
+    fn packed_meta_parses_rts1_and_legacy() {
+        let rts = parse_packed_meta(br#"{"v":2,"slots":["a","b"],"format":"rts1"}"#).unwrap();
+        assert!(matches!(rts, PackedMetaEntry::Rts1 { slots: 2 }));
+        let legacy = parse_packed_meta(br#"{"v":1,"slots":["a"]}"#).unwrap();
+        assert!(matches!(legacy, PackedMetaEntry::Legacy));
+        assert!(parse_packed_meta(br#"{"format":"rts1"}"#).is_err());
+    }
+
+    #[test]
+    fn encode_packed_rgb8_and_slot_assemble_roundtrip() {
+        let tile_size = 4usize;
+        let plane0 = vec![15u8; tile_size * tile_size];
+        let plane1 = vec![77u8; tile_size * tile_size];
+        let b0 = radar_core::tile_bundle::SlotBundle::parse_vec(
+            radar_core::tile_bundle::SlotBundle::encode(tile_size as u32, &[(4, 1, 2, &plane0)])
+                .unwrap(),
+        )
+        .unwrap();
+        let b1 = radar_core::tile_bundle::SlotBundle::parse_vec(
+            radar_core::tile_bundle::SlotBundle::encode(tile_size as u32, &[(4, 1, 2, &plane1)])
+                .unwrap(),
+        )
+        .unwrap();
+
+        let (w, h) = radar_core::tile_bundle::packed_atlas_dims(2, tile_size);
+        let mut atlas = vec![0u8; w * h * 3];
+        for (slot, sb) in [&b0, &b1].into_iter().enumerate() {
+            if let Some(plane) = sb.get_plane(4, 1, 2).unwrap() {
+                let (x0, y0, ch) = radar_core::tile_bundle::packed_slot_position(slot, tile_size);
+                radar_core::tile_bundle::write_packed_plane(
+                    &mut atlas, w, x0, y0, ch, tile_size, &plane,
+                );
+            }
+        }
+        let encoded = encode_packed_rgb8(&atlas, w, h).unwrap();
+        let decoder = png::Decoder::new(std::io::Cursor::new(&encoded));
+        let mut reader = decoder.read_info().unwrap();
+        let mut decoded = vec![0u8; reader.output_buffer_size().unwrap()];
+        let info = reader.next_frame(&mut decoded).unwrap();
+        assert_eq!(info.color_type, png::ColorType::Rgb);
+        assert_eq!(info.width as usize, w);
+        assert_eq!(info.height as usize, h);
+        assert_eq!(decoded[0], 15);
+        assert_eq!(decoded[1], 77);
+        assert_eq!(decoded[2], 0);
     }
 }

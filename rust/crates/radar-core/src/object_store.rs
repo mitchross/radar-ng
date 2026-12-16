@@ -273,6 +273,23 @@ impl S3Store {
         Some(format!("tiles/{}.bucket.json", parts.join("/")))
     }
 
+    /// Derive the S3 key `"tiles/<rel>.s<slot:02>.rts"` for one packed slot under `TILE_DIR`.
+    #[must_use]
+    pub fn packed_slot_key_for_dir(&self, bucket_dir: &Path, slot: usize) -> Option<String> {
+        let rel = bucket_dir.strip_prefix(&self.cfg.tile_dir).ok()?;
+        let mut parts = Vec::new();
+        for comp in rel.components() {
+            let std::path::Component::Normal(s) = comp else {
+                return None;
+            };
+            parts.push(s.to_str()?);
+        }
+        if parts.is_empty() {
+            return None;
+        }
+        Some(format!("tiles/{}.s{slot:02}.rts", parts.join("/")))
+    }
+
     /// Derive the S3 key `"grids/<rel>"` from a filesystem path under `GRID_DIR`.
     #[must_use]
     pub fn grid_key_for_path(&self, path: &Path) -> Option<String> {
@@ -1009,6 +1026,18 @@ pub fn read_tiles_s3() -> bool {
 #[must_use]
 pub fn tile_bundle_key_for_rel(pyramid_rel: &str) -> String {
     format!("tiles/{}.rtb", pyramid_rel.trim_matches('/'))
+}
+
+/// Build the S3 object key `"tiles/<pyramid_rel>.bucket.json"` for a packed bucket's metadata.
+#[must_use]
+pub fn packed_bucket_meta_key_for_rel(pyramid_rel: &str) -> String {
+    format!("tiles/{}.bucket.json", pyramid_rel.trim_matches('/'))
+}
+
+/// Build the S3 object key `"tiles/<pyramid_rel>.s<slot:02>.rts"` for one packed slot bundle.
+#[must_use]
+pub fn packed_slot_key_for_rel(pyramid_rel: &str, slot: usize) -> String {
+    format!("tiles/{}.s{slot:02}.rts", pyramid_rel.trim_matches('/'))
 }
 
 /// Best-effort shadow write of `body` to `key` when S3 is configured (`RADAR_GRIDS_READ_S3=0`).

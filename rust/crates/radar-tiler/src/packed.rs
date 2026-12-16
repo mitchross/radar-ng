@@ -286,22 +286,23 @@ pub struct BucketState {
 
 impl BucketState {
     fn to_json(&self) -> Value {
+        self.to_json_with_format(None)
+    }
+
+    fn to_json_with_format(&self, format: Option<&str>) -> Value {
         let mut doc = json!({"v": self.v, "slots": self.slots});
         if self.typed {
             doc["types"] = json!(TYPE_CODE_STRIDE);
+        }
+        if let Some(fmt) = format {
+            doc["format"] = json!(fmt);
         }
         doc
     }
 }
 
-/// Read `dir/.packed-bucket-v1.json`. `None` when the bucket has no file yet.
-pub fn read_bucket(dir: &Path) -> Result<Option<BucketState>> {
-    let text = match fs::read_to_string(dir.join(BUCKET_FILE)) {
-        Ok(t) => t,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(e.into()),
-    };
-    let value: Value = serde_json::from_str(&text)
+fn parse_bucket_bytes(bytes: &[u8]) -> Result<(BucketState, Option<String>)> {
+    let value: Value = serde_json::from_slice(bytes)
         .map_err(|e| TilerError::Corrupt(format!("{BUCKET_FILE}: {e}")))?;
     let v = value
         .get("v")
@@ -319,7 +320,21 @@ pub fn read_bucket(dir: &Path) -> Result<Option<BucketState>> {
         })
         .collect::<Result<Vec<_>>>()?;
     let typed = value.get("types").is_some_and(|t| !t.is_null());
-    Ok(Some(BucketState { v, slots, typed }))
+    let format = value
+        .get("format")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    Ok((BucketState { v, slots, typed }, format))
+}
+
+/// Read `dir/.packed-bucket-v1.json`. `None` when the bucket has no file yet.
+pub fn read_bucket(dir: &Path) -> Result<Option<BucketState>> {
+    let bytes = match fs::read(dir.join(BUCKET_FILE)) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    parse_bucket_bytes(&bytes).map(|(b, _)| Some(b))
 }
 
 /// Every bucket under `layer_dir` that has a bucket file, as `(id, state)` sorted by id. A missing
@@ -483,6 +498,8 @@ pub fn pack_frames(
     })
 }
 
+/// Lock-free append-only S3 packed bucket writer (`RTS1` per-slot bundles + `.bucket.json`).
+/// Falls back to legacy `.rtb` read-modify-write if updating an existing pre-upgrade bucket.
 fn pack_frames_s3(
     s3: &radar_core::object_store::S3Store,
     layer_dir: &Path,
@@ -492,12 +509,6 @@ fn pack_frames_s3(
     tile: usize,
 ) -> Result<PackOutcome> {
     let logical_bucket = layer_dir.join(bucket_id);
-    let bundle_key = s3.tile_bundle_key_for_dir(&logical_bucket).ok_or_else(|| {
-        TilerError::Invalid(format!(
-            "packed bucket {} is outside TILE_DIR",
-            logical_bucket.display()
-        ))
-    })?;
     let meta_key = s3
         .packed_bucket_meta_key_for_dir(&logical_bucket)
         .ok_or_else(|| {
@@ -506,6 +517,134 @@ fn pack_frames_s3(
                 logical_bucket.display()
             ))
         })?;
+
+    let (previous, prev_format) = match s3
+        .get_blocking(&meta_key)
+        .map_err(|e| std::io::Error::other(e.to_string()))?
+    {
+        Some(bytes) => {
+            let (b, fmt) = parse_bucket_bytes(&bytes)?;
+            (Some(b), fmt)
+        }
+        None => (None, None),
+    };
+    if previous.as_ref().is_some_and(|b| b.typed != quant.typed) {
+        return Err(TilerError::Invalid(format!(
+            "bucket {bucket_id} holds {} codes",
+            if quant.typed { "untyped" } else { "typed" }
+        )));
+    }
+    if previous.is_some() && prev_format.as_deref() != Some("rts1") {
+        return pack_frames_s3_legacy(
+            s3,
+            &logical_bucket,
+            &meta_key,
+            previous,
+            frames,
+            quant,
+            tile,
+        );
+    }
+
+    let mut slots = previous.as_ref().map_or_default(|b| b.slots.clone());
+    let mut assigned = Vec::with_capacity(frames.len());
+    for frame in frames {
+        match slots.iter().position(|s| s == frame.timestamp) {
+            Some(slot) => assigned.push(slot),
+            None => {
+                slots.push(frame.timestamp.to_string());
+                assigned.push(slots.len() - 1);
+            }
+        }
+    }
+    if slots.len() > PACKED_MAX_SLOTS {
+        return Ok(PackOutcome::Full);
+    }
+
+    type SlotPlane = (u32, u32, u32, Vec<u8>);
+    let plane_len = tile * tile;
+    let mut tiles_written = 0u64;
+    for (f, frame) in frames.iter().enumerate() {
+        let slot = assigned[f];
+        let slot_key = s3
+            .packed_slot_key_for_dir(&logical_bucket, slot)
+            .ok_or_else(|| {
+                TilerError::Invalid(format!(
+                    "packed bucket {} is outside TILE_DIR",
+                    logical_bucket.display()
+                ))
+            })?;
+        let coords = frame.sampler.tiles();
+        let encoded_planes: Vec<SlotPlane> = coords
+            .into_par_iter()
+            .enumerate()
+            .map_init(
+                || (Vec::new(), Vec::new()),
+                |(values, types), (index, (z, x, y))| -> Result<Option<SlotPlane>> {
+                    if !frame.sampler.sample(index, values)? {
+                        return Ok(None);
+                    }
+                    let mut plane = vec![0u8; plane_len];
+                    if quant.typed {
+                        frame.sampler.sample_types(index, types)?;
+                        for ((q, &v), &c) in plane.iter_mut().zip(values.iter()).zip(types.iter()) {
+                            *q = quant.code(v, c);
+                        }
+                    } else {
+                        for (q, &v) in plane.iter_mut().zip(values.iter()) {
+                            *q = quant.quantize(v);
+                        }
+                    }
+                    if plane.iter().all(|&q| q == 0) {
+                        return Ok(None);
+                    }
+                    Ok(Some((z, x, y, plane)))
+                },
+            )
+            .filter_map(Result::transpose)
+            .collect::<Result<Vec<_>>>()?;
+        tiles_written += encoded_planes.len() as u64;
+        let refs: Vec<(u32, u32, u32, &[u8])> = encoded_planes
+            .iter()
+            .map(|(z, x, y, p)| (*z, *x, *y, p.as_slice()))
+            .collect();
+        let rts = radar_core::tile_bundle::SlotBundle::encode(tile as u32, &refs)
+            .map_err(|e| std::io::Error::other(e.to_string()))?;
+        s3.put_blocking(&slot_key, &rts, "application/octet-stream")
+            .map_err(|e| std::io::Error::other(e.to_string()))?;
+    }
+
+    let bucket = BucketState {
+        v: previous.map_or_default(|b| b.v) + 1,
+        slots,
+        typed: quant.typed,
+    };
+    let text = serde_json::to_string(&bucket.to_json_with_format(Some("rts1")))
+        .map_err(|e| TilerError::Invalid(format!("bucket file: {e}")))?;
+    s3.put_blocking(&meta_key, text.as_bytes(), "application/json")
+        .map_err(|e| std::io::Error::other(e.to_string()))?;
+    Ok(PackOutcome::Written {
+        bucket,
+        tiles_written,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn pack_frames_s3_legacy(
+    s3: &radar_core::object_store::S3Store,
+    logical_bucket: &Path,
+    meta_key: &str,
+    previous: Option<BucketState>,
+    frames: &[PackFrame<'_, '_>],
+    quant: Quantizer,
+    tile: usize,
+) -> Result<PackOutcome> {
+    let bundle_key = s3.tile_bundle_key_for_dir(logical_bucket).ok_or_else(|| {
+        TilerError::Invalid(format!(
+            "packed bucket {} is outside TILE_DIR",
+            logical_bucket.display()
+        ))
+    })?;
 
     let work_dir =
         std::env::temp_dir().join(format!("radar-packed-s3-{}", uuid::Uuid::new_v4().simple()));
@@ -518,22 +657,6 @@ fn pack_frames_s3(
     }
     let _cleanup = CleanDir(work_dir.clone());
 
-    let previous = match s3
-        .get_blocking(&meta_key)
-        .map_err(|e| std::io::Error::other(e.to_string()))?
-    {
-        Some(bytes) => {
-            fs::write(work_dir.join(BUCKET_FILE), &bytes)?;
-            read_bucket(&work_dir)?
-        }
-        None => None,
-    };
-    if previous.as_ref().is_some_and(|b| b.typed != quant.typed) {
-        return Err(TilerError::Invalid(format!(
-            "bucket {bucket_id} holds {} codes",
-            if quant.typed { "untyped" } else { "typed" }
-        )));
-    }
     if let Some(raw) = s3
         .get_blocking(&bundle_key)
         .map_err(|e| std::io::Error::other(e.to_string()))?
@@ -606,7 +729,7 @@ fn pack_frames_s3(
         .map_err(|e| std::io::Error::other(e.to_string()))?;
     s3.put_blocking(&bundle_key, &bundle_bytes, "application/octet-stream")
         .map_err(|e| std::io::Error::other(e.to_string()))?;
-    s3.put_blocking(&meta_key, text.as_bytes(), "application/json")
+    s3.put_blocking(meta_key, text.as_bytes(), "application/json")
         .map_err(|e| std::io::Error::other(e.to_string()))?;
     Ok(PackOutcome::Written {
         bucket,

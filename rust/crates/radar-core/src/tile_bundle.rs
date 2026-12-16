@@ -11,11 +11,14 @@
 //! binary search with zero-copy `Bytes::slice`.
 
 use std::fs;
-use std::io;
+use std::io::{self, Read as _, Write as _};
 use std::path::Path;
 
 use anyhow::{Result, bail, ensure};
 use bytes::Bytes;
+use flate2::Compression;
+use flate2::read::ZlibDecoder;
+use flate2::write::ZlibEncoder;
 
 /// 4-byte magic identifying a Radar Tile Bundle v1.
 pub const MAGIC: &[u8; 4] = b"RTB1";
@@ -245,6 +248,261 @@ fn read_u32(bytes: &[u8], offset: usize) -> u32 {
     ])
 }
 
+/// 4-byte magic identifying a Radar Tile Slot Bundle v1 (`RTS1`).
+pub const SLOT_MAGIC: &[u8; 4] = b"RTS1";
+/// Supported slot bundle version.
+pub const SLOT_VERSION: u32 = 1;
+/// Header size in bytes (`magic + version + tile_size + count`).
+pub const SLOT_HEADER_LEN: usize = 16;
+/// Index entry size in bytes (`z, x, y, offset, length`).
+pub const SLOT_ENTRY_LEN: usize = 20;
+
+const PACKED_COLS: usize = 2;
+const SLOTS_PER_BLOCK: usize = 3;
+
+/// Packed RGB8 atlas `(width, height)` in pixels for `n_slots` slots and `tile` block size.
+#[must_use]
+pub fn packed_atlas_dims(n_slots: usize, tile: usize) -> (usize, usize) {
+    let blocks = n_slots.div_ceil(SLOTS_PER_BLOCK).max(1);
+    (tile * PACKED_COLS, tile * blocks.div_ceil(PACKED_COLS))
+}
+
+/// Atlas block coordinates `(x0, y0, channel)` for zero-based `slot`.
+#[must_use]
+pub fn packed_slot_position(slot: usize, tile: usize) -> (usize, usize, usize) {
+    let block = slot / SLOTS_PER_BLOCK;
+    (
+        (block % PACKED_COLS) * tile,
+        (block / PACKED_COLS) * tile,
+        slot % SLOTS_PER_BLOCK,
+    )
+}
+
+/// Write a `tile x tile` single-channel plane into one channel `(x0, y0, channel)` of an RGB8 atlas.
+pub fn write_packed_plane(
+    atlas: &mut [u8],
+    width: usize,
+    x0: usize,
+    y0: usize,
+    channel: usize,
+    tile: usize,
+    plane: &[u8],
+) {
+    for (py, row) in plane.chunks_exact(tile).enumerate() {
+        let start = ((y0 + py) * width + x0) * 3;
+        let dst = &mut atlas[start..start + tile * 3];
+        for (texel, &q) in dst.as_chunks_mut::<3>().0.iter_mut().zip(row) {
+            texel[channel] = q;
+        }
+    }
+}
+
+/// Append-only single-slot bundle (`RTS1`) storing zlib-compressed `tile_size x tile_size`
+/// single-channel `u8` planes sorted by `(z, x, y)`.
+#[derive(Debug, Clone)]
+pub struct SlotBundle {
+    bytes: Bytes,
+    tile_size: u32,
+    count: usize,
+}
+
+impl SlotBundle {
+    /// Encode `(z, x, y, plane_bytes)` single-channel planes into an `RTS1` buffer.
+    ///
+    /// Entries are sorted by `(z, x, y)`; duplicate coordinates keep the last entry.
+    pub fn encode(tile_size: u32, tiles: &[(u32, u32, u32, &[u8])]) -> Result<Vec<u8>> {
+        ensure!(tile_size > 0, "slot bundle tile_size must be positive");
+        let plane_len = (tile_size as usize)
+            .checked_mul(tile_size as usize)
+            .ok_or_else(|| anyhow::anyhow!("slot bundle plane size overflow"))?;
+        let mut sorted: Vec<(u32, u32, u32, &[u8])> = tiles.to_vec();
+        sorted.sort_by_key(|(z, x, y, _)| (*z, *x, *y));
+        let mut deduped: Vec<(u32, u32, u32, &[u8])> = Vec::with_capacity(sorted.len());
+        for item in sorted {
+            ensure!(
+                item.3.len() == plane_len,
+                "slot bundle tile plane length {} != {plane_len}",
+                item.3.len()
+            );
+            if let Some(last) = deduped.last_mut()
+                && (last.0, last.1, last.2) == (item.0, item.1, item.2)
+            {
+                *last = item;
+            } else {
+                deduped.push(item);
+            }
+        }
+
+        let count = u32::try_from(deduped.len()).map_err(|_| anyhow::anyhow!("too many tiles"))?;
+        let index_bytes = deduped
+            .len()
+            .checked_mul(SLOT_ENTRY_LEN)
+            .ok_or_else(|| anyhow::anyhow!("slot bundle index overflow"))?;
+        let body_start = SLOT_HEADER_LEN
+            .checked_add(index_bytes)
+            .ok_or_else(|| anyhow::anyhow!("slot bundle header overflow"))?;
+
+        let mut spans: Vec<(u32, u32, u32, usize, usize)> = Vec::with_capacity(deduped.len());
+        let mut body: Vec<u8> = Vec::new();
+        for &(z, x, y, plane) in &deduped {
+            let start = body.len();
+            let mut enc = ZlibEncoder::new(&mut body, Compression::fast());
+            enc.write_all(plane)?;
+            enc.finish()?;
+            spans.push((z, x, y, start, body.len() - start));
+        }
+
+        let total_size = body_start
+            .checked_add(body.len())
+            .ok_or_else(|| anyhow::anyhow!("slot bundle size overflow"))?;
+        ensure!(
+            u32::try_from(total_size).is_ok(),
+            "slot bundle exceeds 4 GiB limit ({total_size} bytes)"
+        );
+
+        let mut out = Vec::with_capacity(total_size);
+        out.extend_from_slice(SLOT_MAGIC);
+        out.extend_from_slice(&SLOT_VERSION.to_le_bytes());
+        out.extend_from_slice(&tile_size.to_le_bytes());
+        out.extend_from_slice(&count.to_le_bytes());
+        for (z, x, y, start, len) in spans {
+            let off = (body_start + start) as u32;
+            let len_u32 = len as u32;
+            out.extend_from_slice(&z.to_le_bytes());
+            out.extend_from_slice(&x.to_le_bytes());
+            out.extend_from_slice(&y.to_le_bytes());
+            out.extend_from_slice(&off.to_le_bytes());
+            out.extend_from_slice(&len_u32.to_le_bytes());
+        }
+        out.extend_from_slice(&body);
+        Ok(out)
+    }
+
+    /// Validate and wrap an owned `Vec<u8>` without copying compressed payloads.
+    pub fn parse_vec(bytes: Vec<u8>) -> Result<Self> {
+        Self::parse(Bytes::from(bytes))
+    }
+
+    /// Validate and wrap `bytes` without copying compressed payloads.
+    pub fn parse(bytes: Bytes) -> Result<Self> {
+        ensure!(
+            bytes.len() >= SLOT_HEADER_LEN,
+            "slot bundle truncated header"
+        );
+        if &bytes[0..4] != SLOT_MAGIC {
+            bail!("invalid slot bundle magic");
+        }
+        let version = read_u32(&bytes, 4);
+        ensure!(
+            version == SLOT_VERSION,
+            "unsupported slot bundle version {version}"
+        );
+        let tile_size = read_u32(&bytes, 8);
+        ensure!(tile_size > 0, "slot bundle tile_size must be positive");
+        let count = read_u32(&bytes, 12) as usize;
+        let index_end = SLOT_HEADER_LEN
+            .checked_add(
+                count
+                    .checked_mul(SLOT_ENTRY_LEN)
+                    .ok_or_else(|| anyhow::anyhow!("slot bundle index overflow"))?,
+            )
+            .ok_or_else(|| anyhow::anyhow!("slot bundle index end overflow"))?;
+        ensure!(
+            bytes.len() >= index_end,
+            "slot bundle truncated index (len={}, need>={index_end})",
+            bytes.len()
+        );
+        let mut prev: Option<(u32, u32, u32)> = None;
+        for idx in 0..count {
+            let base = SLOT_HEADER_LEN + idx * SLOT_ENTRY_LEN;
+            let coord = (
+                read_u32(&bytes, base),
+                read_u32(&bytes, base + 4),
+                read_u32(&bytes, base + 8),
+            );
+            if let Some(p) = prev {
+                ensure!(coord > p, "slot bundle index is not strictly sorted");
+            }
+            prev = Some(coord);
+            let off = read_u32(&bytes, base + 12) as usize;
+            let len = read_u32(&bytes, base + 16) as usize;
+            let end = off
+                .checked_add(len)
+                .ok_or_else(|| anyhow::anyhow!("slot bundle slice overflow"))?;
+            ensure!(
+                off >= index_end && end <= bytes.len(),
+                "slot bundle entry {idx} out of bounds ({off}..{end}, total={})",
+                bytes.len()
+            );
+        }
+        Ok(Self {
+            bytes,
+            tile_size,
+            count,
+        })
+    }
+
+    #[must_use]
+    pub fn tile_size(&self) -> u32 {
+        self.tile_size
+    }
+
+    #[must_use]
+    pub fn tile_count(&self) -> usize {
+        self.count
+    }
+
+    #[must_use]
+    pub fn byte_len(&self) -> usize {
+        self.bytes.len()
+    }
+
+    #[must_use]
+    pub fn contains(&self, z: u32, x: u32, y: u32) -> bool {
+        self.find_index(z, x, y).is_some()
+    }
+
+    /// Look up `(z, x, y)` in O(log N) and decompress its `tile_size * tile_size` plane.
+    pub fn get_plane(&self, z: u32, x: u32, y: u32) -> Result<Option<Vec<u8>>> {
+        let Some(idx) = self.find_index(z, x, y) else {
+            return Ok(None);
+        };
+        let base = SLOT_HEADER_LEN + idx * SLOT_ENTRY_LEN;
+        let off = read_u32(&self.bytes, base + 12) as usize;
+        let len = read_u32(&self.bytes, base + 16) as usize;
+        let expected = (self.tile_size as usize) * (self.tile_size as usize);
+        let mut out = Vec::with_capacity(expected);
+        ZlibDecoder::new(&self.bytes[off..off + len]).read_to_end(&mut out)?;
+        ensure!(
+            out.len() == expected,
+            "slot bundle plane length {} != {expected}",
+            out.len()
+        );
+        Ok(Some(out))
+    }
+
+    fn find_index(&self, z: u32, x: u32, y: u32) -> Option<usize> {
+        let target = (z, x, y);
+        let mut lo = 0usize;
+        let mut hi = self.count;
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            let base = SLOT_HEADER_LEN + mid * SLOT_ENTRY_LEN;
+            let coord = (
+                read_u32(&self.bytes, base),
+                read_u32(&self.bytes, base + 4),
+                read_u32(&self.bytes, base + 8),
+            );
+            match coord.cmp(&target) {
+                std::cmp::Ordering::Equal => return Some(mid),
+                std::cmp::Ordering::Less => lo = mid + 1,
+                std::cmp::Ordering::Greater => hi = mid,
+            }
+        }
+        None
+    }
+}
+
 fn numeric_children(dir: &Path, suffix: &str) -> io::Result<Vec<(u32, std::path::PathBuf)>> {
     let entries = match fs::read_dir(dir) {
         Ok(e) => e,
@@ -330,5 +588,42 @@ mod tests {
         assert!(TileBundle::parse(Bytes::from_static(b"RTB1\x02\0\0\0\0\0\0\0")).is_err());
         // Truncated index
         assert!(TileBundle::parse(Bytes::from_static(b"RTB1\x01\0\0\0\x01\0\0\0")).is_err());
+    }
+
+    #[test]
+    fn slot_bundle_roundtrip_and_duplicate_last_wins() {
+        let p1 = vec![7u8; 16];
+        let p2_old = vec![1u8; 16];
+        let p2_new = vec![42u8; 16];
+        let raw = SlotBundle::encode(4, &[(6, 2, 3, &p2_old), (4, 1, 1, &p1), (6, 2, 3, &p2_new)])
+            .unwrap();
+        let sb = SlotBundle::parse_vec(raw).unwrap();
+        assert_eq!(sb.tile_size(), 4);
+        assert_eq!(sb.tile_count(), 2);
+        assert!(sb.contains(4, 1, 1));
+        assert!(!sb.contains(5, 0, 0));
+        assert_eq!(
+            sb.get_plane(4, 1, 1).unwrap().as_deref(),
+            Some(p1.as_slice())
+        );
+        assert_eq!(
+            sb.get_plane(6, 2, 3).unwrap().as_deref(),
+            Some(p2_new.as_slice())
+        );
+        assert_eq!(sb.get_plane(5, 0, 0).unwrap(), None);
+    }
+
+    #[test]
+    fn slot_bundle_empty_and_corrupt() {
+        let empty = SlotBundle::encode(8, &[]).unwrap();
+        let sb = SlotBundle::parse_vec(empty).unwrap();
+        assert_eq!(sb.tile_count(), 0);
+        assert_eq!(sb.get_plane(0, 0, 0).unwrap(), None);
+
+        assert!(SlotBundle::parse(Bytes::from_static(b"BAD")).is_err());
+        assert!(
+            SlotBundle::parse(Bytes::from_static(b"RTS1\x02\0\0\0\x04\0\0\0\0\0\0\0")).is_err()
+        );
+        assert!(SlotBundle::encode(4, &[(1, 0, 0, &[1u8; 3])]).is_err());
     }
 }

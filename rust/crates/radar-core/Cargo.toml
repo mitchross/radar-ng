@@ -31,6 +31,7 @@ hex.workspace = true
 url.workspace = true
 quick-xml.workspace = true
 bytes.workspace = true
+flate2.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

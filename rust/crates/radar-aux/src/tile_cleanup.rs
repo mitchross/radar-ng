@@ -348,9 +348,26 @@ fn sweep_layer_s3(
     Ok(removed)
 }
 
-/// Delete `tiles/packed/<layer>/<bucket>.{rtb,bucket.json}` objects older than `cutoff`. The ingest
-/// cleanups only remove local bucket directories, so without this the S3 copies are never deleted.
-/// A bucket the manifest still lists, or one of the layer's current run, is kept.
+fn packed_object_stem(rel: &str) -> Option<&str> {
+    if rel.contains('/') {
+        return None;
+    }
+    if let Some(stem) = rel
+        .strip_suffix(".rtb")
+        .or_else(|| rel.strip_suffix(".bucket.json"))
+    {
+        return Some(stem);
+    }
+    let before_rts = rel.strip_suffix(".rts")?;
+    let (stem, slot) = before_rts.rsplit_once(".s")?;
+    (!stem.is_empty() && !slot.is_empty() && slot.bytes().all(|b| b.is_ascii_digit()))
+        .then_some(stem)
+}
+
+/// Delete `tiles/packed/<layer>/<bucket>.{rtb,bucket.json}` and `.s<NN>.rts` objects older than
+/// `cutoff`. The ingest cleanups only remove local bucket directories, so without this the S3
+/// copies are never deleted. A bucket the manifest still lists, or one of the layer's current run,
+/// is kept.
 fn sweep_packed_s3(
     s3: &radar_core::object_store::S3Store,
     manifest: &radar_core::manifest::Manifest,
@@ -369,13 +386,10 @@ fn sweep_packed_s3(
         .map_err(|e| CleanupError::Io(std::io::Error::other(e)))?;
     let mut expired = Vec::new();
     for obj in objs {
-        let Some(id) = obj.key.strip_prefix(&prefix).and_then(|s| {
-            s.strip_suffix(".rtb")
-                .or_else(|| s.strip_suffix(".bucket.json"))
-        }) else {
+        let Some(id) = obj.key.strip_prefix(&prefix).and_then(packed_object_stem) else {
             continue;
         };
-        if id.contains('/') || listed.contains(id) || current_run == Some(run_of_bucket(id)) {
+        if listed.contains(id) || current_run == Some(run_of_bucket(id)) {
             continue;
         }
         if packed_bucket_time(id).is_some_and(|t| unix_secs_of(&t) < cutoff) {
@@ -607,9 +621,12 @@ mod tests {
         let keys = [
             "tiles/packed/radar/2026-11-28T20:30:00Z.rtb",
             "tiles/packed/radar/2026-11-28T20:30:00Z.bucket.json",
+            "tiles/packed/radar/2026-11-28T20:30:00Z.s00.rts",
             "tiles/packed/radar/2026-12-10T05:30:00Z.rtb",
             "tiles/packed/radar/20261128_20.p1.rtb",
+            "tiles/packed/radar/20261128_20.p1.s02.rts",
             "tiles/packed/radar/20261128_21.rtb",
+            "tiles/packed/radar/20261128_21.s00.rts",
             "tiles/packed/radar/sub/2026-11-28T20:30:00Z.rtb",
         ];
         let (endpoint, objects) = mock_s3(&keys);
@@ -628,12 +645,13 @@ mod tests {
         )
         .unwrap();
 
-        assert_eq!(removed, 3);
+        assert_eq!(removed, 5);
         assert_eq!(
             *objects.lock().unwrap(),
             [
                 "tiles/packed/radar/2026-12-10T05:30:00Z.rtb",
                 "tiles/packed/radar/20261128_21.rtb",
+                "tiles/packed/radar/20261128_21.s00.rts",
                 "tiles/packed/radar/sub/2026-11-28T20:30:00Z.rtb",
             ]
         );
