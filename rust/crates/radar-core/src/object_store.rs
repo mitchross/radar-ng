@@ -33,7 +33,12 @@ type HmacSha256 = Hmac<Sha256>;
 /// Default S3 signing region for RustFS / MinIO.
 pub const DEFAULT_REGION: &str = "us-east-1";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+/// Time to the response headers of one GET/HEAD attempt.
 const GET_ATTEMPT_TIMEOUT: Duration = Duration::from_secs(10);
+/// Longest gap between two body chunks before a GET attempt counts as stalled.
+const GET_STALL_TIMEOUT: Duration = Duration::from_secs(10);
+/// Whole-body deadline of one GET attempt; large bundles that keep progressing finish within it.
+const GET_BODY_DEADLINE: Duration = Duration::from_secs(120);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// Waits before each PUT retry; a transient RustFS 503 or stall otherwise fails a whole nowcast run.
 const PUT_RETRY_BACKOFF: [Duration; 2] = [Duration::from_millis(250), Duration::from_secs(1)];
@@ -170,6 +175,25 @@ pub struct S3Store {
     host_header: String,
     http: reqwest::Client,
     rt: Arc<OnceLock<tokio::runtime::Runtime>>,
+    read_timeouts: ReadTimeouts,
+}
+
+/// Per-attempt GET limits: headers, gap between body chunks, and the whole transfer.
+#[derive(Debug, Clone, Copy)]
+struct ReadTimeouts {
+    header: Duration,
+    stall: Duration,
+    deadline: Duration,
+}
+
+impl Default for ReadTimeouts {
+    fn default() -> Self {
+        Self {
+            header: GET_ATTEMPT_TIMEOUT,
+            stall: GET_STALL_TIMEOUT,
+            deadline: GET_BODY_DEADLINE,
+        }
+    }
 }
 
 impl S3Store {
@@ -194,7 +218,71 @@ impl S3Store {
             host_header,
             http,
             rt: Arc::new(OnceLock::new()),
+            read_timeouts: ReadTimeouts::default(),
         })
+    }
+
+    #[cfg(test)]
+    fn with_read_timeouts(mut self, header: Duration, stall: Duration, deadline: Duration) -> Self {
+        self.read_timeouts = ReadTimeouts {
+            header,
+            stall,
+            deadline,
+        };
+        self
+    }
+
+    /// Send a GET, bounding the wait for headers and the whole transfer (not a steady body).
+    async fn send_get(
+        &self,
+        req: reqwest::RequestBuilder,
+        what: &str,
+    ) -> std::result::Result<reqwest::Response, PutError> {
+        let t = self.read_timeouts;
+        match tokio::time::timeout(t.header, req.timeout(t.deadline).send()).await {
+            Ok(resp) => resp
+                .with_context(|| format!("S3 {what}"))
+                .map_err(PutError::Retryable),
+            Err(_) => Err(PutError::Retryable(anyhow::anyhow!(
+                "S3 {what}: no response headers within {:?}",
+                t.header
+            ))),
+        }
+    }
+
+    /// Read a body chunk by chunk, failing only when no chunk arrives within the stall timeout.
+    /// `Ok(None)` when the body exceeds `cap`.
+    async fn read_body(
+        &self,
+        mut resp: reqwest::Response,
+        what: &str,
+        cap: Option<u64>,
+    ) -> std::result::Result<Option<Vec<u8>>, PutError> {
+        let stall = self.read_timeouts.stall;
+        let hint = resp
+            .content_length()
+            .unwrap_or(0)
+            .min(cap.unwrap_or(u64::MAX));
+        let mut out = Vec::with_capacity(hint.min(64 << 20) as usize);
+        loop {
+            let chunk = match tokio::time::timeout(stall, resp.chunk()).await {
+                Ok(chunk) => chunk
+                    .with_context(|| format!("S3 {what} body"))
+                    .map_err(PutError::Retryable)?,
+                Err(_) => {
+                    return Err(PutError::Retryable(anyhow::anyhow!(
+                        "S3 {what} body stalled for {stall:?}"
+                    )));
+                }
+            };
+            let Some(chunk) = chunk else {
+                return Ok(Some(out));
+            };
+            if cap.is_some_and(|cap| (out.len() + chunk.len()) as u64 > cap) {
+                return Ok(None);
+            }
+            out.extend_from_slice(&chunk);
+        }
     }
 
     fn blocking_rt(&self) -> Result<&tokio::runtime::Runtime> {
@@ -544,15 +632,10 @@ impl S3Store {
             let (url, headers) = self
                 .signed_headers("GET", &uri, &[], &[], &[])
                 .map_err(PutError::Fatal)?;
+            let what = format!("GET {key}");
             let resp = self
-                .http
-                .get(&url)
-                .headers(headers)
-                .timeout(GET_ATTEMPT_TIMEOUT)
-                .send()
-                .await
-                .with_context(|| format!("S3 GET {key}"))
-                .map_err(PutError::Retryable)?;
+                .send_get(self.http.get(&url).headers(headers), &what)
+                .await?;
             let status = resp.status();
             if status == StatusCode::NOT_FOUND {
                 return Ok(None);
@@ -566,12 +649,7 @@ impl S3Store {
                     Err(PutError::Fatal(err))
                 };
             }
-            let bytes = resp
-                .bytes()
-                .await
-                .with_context(|| format!("S3 GET {key} body"))
-                .map_err(PutError::Retryable)?;
-            Ok(Some(bytes.to_vec()))
+            self.read_body(resp, &what, None).await
         })
         .await
     }
@@ -583,15 +661,10 @@ impl S3Store {
             let (url, headers) = self
                 .signed_headers("GET", &uri, &[], &[], &[])
                 .map_err(PutError::Fatal)?;
-            let mut resp = self
-                .http
-                .get(&url)
-                .headers(headers)
-                .timeout(GET_ATTEMPT_TIMEOUT)
-                .send()
-                .await
-                .with_context(|| format!("S3 GET {key}"))
-                .map_err(PutError::Retryable)?;
+            let what = format!("GET {key}");
+            let resp = self
+                .send_get(self.http.get(&url).headers(headers), &what)
+                .await?;
             let status = resp.status();
             if status == StatusCode::NOT_FOUND {
                 return Ok(None);
@@ -608,19 +681,7 @@ impl S3Store {
             if resp.content_length().is_some_and(|n| n > cap) {
                 return Ok(None);
             }
-            let mut out = Vec::new();
-            while let Some(chunk) = resp
-                .chunk()
-                .await
-                .with_context(|| format!("S3 GET {key} chunk"))
-                .map_err(PutError::Retryable)?
-            {
-                if (out.len() + chunk.len()) as u64 > cap {
-                    return Ok(None);
-                }
-                out.extend_from_slice(&chunk);
-            }
-            Ok(Some(out))
+            self.read_body(resp, &what, Some(cap)).await
         })
         .await
     }
@@ -639,15 +700,10 @@ impl S3Store {
             let (url, headers) = self
                 .signed_headers("GET", &uri, &[], &[], &[("range", &range)])
                 .map_err(PutError::Fatal)?;
+            let what = format!("GET range {key} ({range})");
             let resp = self
-                .http
-                .get(&url)
-                .headers(headers)
-                .timeout(GET_ATTEMPT_TIMEOUT)
-                .send()
-                .await
-                .with_context(|| format!("S3 GET range {key} ({range})"))
-                .map_err(PutError::Retryable)?;
+                .send_get(self.http.get(&url).headers(headers), &what)
+                .await?;
             let status = resp.status();
             if status == StatusCode::NOT_FOUND {
                 return Ok(None);
@@ -666,12 +722,7 @@ impl S3Store {
                     Err(PutError::Fatal(err))
                 };
             }
-            let bytes = resp
-                .bytes()
-                .await
-                .with_context(|| format!("S3 GET range {key} body"))
-                .map_err(PutError::Retryable)?
-                .to_vec();
+            let bytes = self.read_body(resp, &what, None).await?.unwrap_or_default();
             if bytes.len() < len {
                 return Err(PutError::Retryable(anyhow::anyhow!(
                     "S3 GET range {key} short read: expected {len} bytes, got {}",
@@ -1440,5 +1491,69 @@ mod tests {
         let got = mock_store(endpoint).get("tiles/missing.rtb").await.unwrap();
         assert_eq!(got, None);
         assert_eq!(*count.lock().unwrap(), 1);
+    }
+
+    /// Mock S3 GET whose body arrives as `chunks` bytes spaced `gap` apart, then stays open `hang`.
+    async fn trickle_server(
+        chunks: usize,
+        gap: Duration,
+        hang: Duration,
+    ) -> (String, Arc<Mutex<usize>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let count = Arc::new(Mutex::new(0usize));
+        let seen = Arc::clone(&count);
+        tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                *seen.lock().unwrap() += 1;
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 65536];
+                    let _ = sock.read(&mut buf).await;
+                    let head = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        chunks + 1
+                    );
+                    let _ = sock.write_all(head.as_bytes()).await;
+                    for _ in 0..chunks {
+                        let _ = sock.write_all(b"x").await;
+                        let _ = sock.flush().await;
+                        tokio::time::sleep(gap).await;
+                    }
+                    tokio::time::sleep(hang).await;
+                    let _ = sock.write_all(b"y").await;
+                });
+            }
+        });
+        (format!("http://{addr}"), count)
+    }
+
+    #[tokio::test]
+    async fn get_keeps_a_slow_but_steady_body() {
+        let (endpoint, count) = trickle_server(12, Duration::from_millis(50), Duration::ZERO).await;
+        let store = mock_store(endpoint).with_read_timeouts(
+            Duration::from_millis(300),
+            Duration::from_millis(300),
+            Duration::from_secs(10),
+        );
+        let got = store.get("tiles/big.rtb").await.unwrap().unwrap();
+        assert_eq!(got.len(), 13);
+        assert_eq!(
+            *count.lock().unwrap(),
+            1,
+            "a progressing body is not retried"
+        );
+    }
+
+    #[tokio::test]
+    async fn get_retries_and_fails_a_stalled_body() {
+        let (endpoint, count) = trickle_server(1, Duration::ZERO, Duration::from_secs(5)).await;
+        let store = mock_store(endpoint).with_read_timeouts(
+            Duration::from_millis(300),
+            Duration::from_millis(200),
+            Duration::from_secs(10),
+        );
+        let err = store.get("tiles/big.rtb").await.unwrap_err();
+        assert!(err.to_string().contains("stalled"), "{err:#}");
+        assert_eq!(*count.lock().unwrap(), 1 + GET_RETRY_BACKOFF.len());
     }
 }
