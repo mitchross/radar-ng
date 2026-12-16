@@ -29,6 +29,10 @@ const KEEPALIVE_IDLE: Duration = Duration::from_secs(30);
 const POOL_SIZE: usize = 8;
 /// Advisory lock namespace for `state_docs` key-level read-modify-write transactions.
 const STATE_DOC_LOCK_NS: i32 = 291;
+/// Advisory lock namespace for cross-pod critical sections ([`PgStateStore::with_lock_blocking`]).
+const CRITICAL_SECTION_LOCK_NS: i32 = 292;
+/// Longest wait for a critical-section lock; a holder packs one bucket, which can take a while.
+const CRITICAL_SECTION_WAIT: Duration = Duration::from_secs(120);
 
 /// Configuration parsed from `RADAR_STATE_*` environment variables.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -448,6 +452,56 @@ impl PgStateStore {
             .get(0);
         tx.commit().await.context("commit state_docs transaction")?;
         Ok(Some((next, rev)))
+    }
+
+    /// Run `work` on a plain thread while holding the cluster-wide advisory lock for `key`.
+    /// The lock is transaction-scoped, so a crashed holder's lock ends with its connection.
+    pub fn with_lock_blocking<T, E, F>(&self, key: &str, work: F) -> std::result::Result<T, E>
+    where
+        F: FnOnce() -> std::result::Result<T, E> + Send,
+        T: Send,
+        E: From<anyhow::Error> + Send,
+    {
+        if key.is_empty() {
+            return Err(E::from(anyhow::anyhow!("empty advisory lock key")));
+        }
+        // A scoped thread: `block_on` panics on a thread that is already inside a runtime.
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                let mut client = self
+                    .rt
+                    .block_on(self.inner.client(&self.permits, &self.rt))?;
+                let client = &mut *client;
+                let tx = self.rt.block_on(async move {
+                    let tx = client
+                        .transaction()
+                        .await
+                        .context("begin advisory lock transaction")?;
+                    tx.batch_execute(&format!(
+                        "SET LOCAL lock_timeout = '{}s'; SET LOCAL statement_timeout = '{}s'",
+                        CRITICAL_SECTION_WAIT.as_secs(),
+                        CRITICAL_SECTION_WAIT.as_secs() + 5
+                    ))
+                    .await
+                    .context("set advisory lock timeouts")?;
+                    tx.query_one(
+                        "SELECT pg_advisory_xact_lock($1, hashtext($2))",
+                        &[&CRITICAL_SECTION_LOCK_NS, &key],
+                    )
+                    .await
+                    .context("acquire advisory lock")?;
+                    Ok::<_, anyhow::Error>(tx)
+                })?;
+                // Blocking work runs here, outside the runtime that drives the connection.
+                let out = work();
+                if let Err(err) = self.rt.block_on(tx.rollback()) {
+                    tracing::warn!(key, err = %err, "state_pg_advisory_unlock_failed");
+                }
+                out
+            })
+            .join()
+            .map_err(|_| E::from(anyhow::anyhow!("state_pg with_lock thread panicked")))?
+        })
     }
 
     /// Upsert a push token, reassigning `user_id`/`platform` on conflict while preserving `created_at`.
