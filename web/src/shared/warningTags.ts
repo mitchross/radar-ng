@@ -24,3 +24,8 @@ export function warningTag(event: string | null | undefined): string {
 export function warningTagExpression(): unknown[] {
   return ["match", ["get", "event"], ...WARNING_TAGS.flat(), ""];
 }
+
+/** False once the warning's `ends` (else `expires`) time has passed; unparseable times stay live. */
+export function isLiveWarning(properties: { ends?: unknown; expires?: unknown } | null | undefined, now: number): boolean {
+  return !(Date.parse(String(properties?.ends ?? properties?.expires)) <= now);
+}

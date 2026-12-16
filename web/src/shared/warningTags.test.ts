@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { WARNING_TAGS, warningTag, warningTagExpression } from "./warningTags";
+import { WARNING_TAGS, isLiveWarning, warningTag, warningTagExpression } from "./warningTags";
 
 describe("warningTag", () => {
   it("tags the headline warning types", () => {
@@ -25,5 +25,16 @@ describe("warningTag", () => {
     expect(expr.slice(0, 2)).toEqual(["match", ["get", "event"]]);
     expect(expr.slice(2, -1)).toEqual(WARNING_TAGS.flat());
     expect(expr[expr.length - 1]).toBe("");
+  });
+});
+
+describe("isLiveWarning", () => {
+  const now = Date.parse("2026-12-16T12:00:00Z");
+  it("drops a warning once ends, else expires, has passed", () => {
+    expect(isLiveWarning({ ends: "2026-12-16T12:05:00Z" }, now)).toBe(true);
+    expect(isLiveWarning({ ends: "2026-12-16T11:59:00Z", expires: "2026-12-16T13:00:00Z" }, now)).toBe(false);
+    expect(isLiveWarning({ ends: null, expires: "2026-12-16T11:00:00Z" }, now)).toBe(false);
+    expect(isLiveWarning({}, now)).toBe(true);
+    expect(isLiveWarning(null, now)).toBe(true);
   });
 });
