@@ -7,7 +7,7 @@ use radar_grib::decode::find_message;
 use radar_grib::hrrr::HrrrVar;
 use radar_grib::mrms::ensure_south_up;
 use radar_ingest::global_model::activities::cropped_types;
-use radar_ingest::global_model::state::{CONUS_BBOX, crop};
+use radar_ingest::global_model::state::{NORTH_AMERICA_BBOX, crop};
 use radar_ingest::precip_type::{model_classes, plane_unless_all_rain};
 use radar_tiler::typed::{TYPE_ICE, TYPE_MIX, TYPE_RAIN, TYPE_SNOW};
 
@@ -83,7 +83,7 @@ fn hrrr_flags_type_the_refc_cells() {
 fn gfs_flags_type_the_cropped_tail() {
     let (global, _) = flag_values(GFS);
     // REFC is not in the fixture; any field on the same 0.25° grid crops the same way.
-    let refc_like = crop(&global, CONUS_BBOX).unwrap();
+    let refc_like = crop(&global, NORTH_AMERICA_BBOX).unwrap();
     let plane = cropped_types(GFS, &refc_like)
         .unwrap()
         .expect("mid-November GFS has snow over CONUS");

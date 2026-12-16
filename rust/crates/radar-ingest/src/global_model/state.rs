@@ -23,7 +23,7 @@ pub struct Bbox {
     pub east: f64,
 }
 
-/// The area rendered: the HRRR domain plus a margin (southern Canada, northern Mexico, the coasts).
+/// CONUS area used for nClimGrid normals comparisons (`temp-anomaly`).
 pub const CONUS_BBOX: Bbox = Bbox {
     south: 18.0,
     north: 58.0,
@@ -31,10 +31,18 @@ pub const CONUS_BBOX: Bbox = Bbox {
     east: -50.0,
 };
 
+/// Full North America + Caribbean bounding box (Alaska, Canada, US, Mexico, Caribbean).
+pub const NORTH_AMERICA_BBOX: Bbox = Bbox {
+    south: 7.0,
+    north: 72.0,
+    west: -170.0,
+    east: -50.0,
+};
+
 /// Forecast hours a run renders, ascending.
 pub fn forecast_hours(product: Product, cfg: &IngestConfig) -> Vec<u32> {
     match product {
-        Product::GfsRadar | Product::GfsTemp => {
+        Product::GfsRadar | Product::GfsTemp | Product::GfsWind | Product::GfsCloud => {
             (cfg.gfs_radar_first_hour..=cfg.gfs_radar_last_hour).collect()
         }
         Product::Uv => (1..=cfg.uv_last_hour).collect(),
@@ -55,6 +63,8 @@ pub fn run_hours(product: Product, cfg: &IngestConfig, init: DateTime<Utc>) -> V
 pub fn enabled(product: Product, cfg: &IngestConfig) -> bool {
     match product {
         Product::GfsRadar | Product::GfsTemp => cfg.gfs_radar_enabled,
+        Product::GfsWind => cfg.gfs_wind_enabled,
+        Product::GfsCloud => cfg.gfs_cloud_enabled,
         Product::Uv => cfg.uv_enabled,
         Product::TempAnomaly => cfg.temp_anomaly_enabled,
     }
@@ -137,6 +147,7 @@ pub fn frames(
                 serde_json::json!(SPATIAL_RESOLUTION_KM),
             );
             extra.insert("max_zoom".into(), serde_json::json!(MAX_ZOOM));
+            extra.insert("min_zoom".into(), serde_json::json!(3));
             FrameSpec {
                 path: Some(format!("runs/{run_id}/{valid}")),
                 timestamp: valid,

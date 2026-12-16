@@ -9,6 +9,7 @@ import type { MarineResponse, TideResponse } from "./shared/marine";
 import type { AltitudeResponse, ArchiveKind, ArchiveTimesResponse } from "./shared/windyExtras";
 import { forecastTimeMs } from "./shared/forecastTime";
 import { precipClassNote } from "./shared/precipType";
+import { isNoPaletteProxyLayer } from "./shared/northAmericaLayers";
 import { STARGAZING_LAYER, skyQualityNote } from "./shared/stargazingLayer";
 import type { AlertFeature } from "./shared/alertLevels";
 
@@ -197,12 +198,16 @@ export async function readPoint(
 ): Promise<number | null> {
   const la = round(lat, 3);
   const lo = round(lon, 3);
+  if (isNoPaletteProxyLayer(layer)) return null;
   if (layer === "radar" && source === "nowcast") {
     const body = await json<{ points: { timestamp: string; dbz: number | null }[] }>(`/api/nowcast/${la}/${lo}`);
     const at = Date.parse(timestamp);
     return body.points.find((p) => Date.parse(p.timestamp) === at)?.dbz ?? null;
   }
-  const inspectLayer = layer === "radar" || source === "temperature-gfs" ? source : layer;
+  const inspectLayer =
+    layer === "radar" || source === "temperature-gfs" || source === "wind-gfs" || source === "cloud-gfs"
+      ? source
+      : layer;
   const body = await json<{ ok: boolean; value: number | null; precip_class?: string }>(
     `/api/inspect/${inspectLayer}/${encodeURIComponent(timestamp)}/${la}/${lo}`,
   );

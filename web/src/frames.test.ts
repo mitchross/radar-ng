@@ -63,8 +63,45 @@ describe("GFS long range", () => {
     expect(gfs[gfs.length - 1].time).toBe(NOW + 84 * 3600);
     expect(gfs).toHaveLength(37);
     expect(gfs.every((f) => f.maxZoom === 6)).toBe(true);
+    expect(gfs.every((f) => f.minZoom === 3)).toBe(true);
     expect(isForecastSource("temperature-gfs")).toBe(true);
     expect(longZoomLabel(frames, NOW)).toBe("84h");
+  });
+
+  it("extends wind and cloud past HRRR with wind-gfs and cloud-gfs at z3", () => {
+    const m: Manifest = {
+      layers: {
+        wind: { frames: Array.from({ length: 48 }, (_, i) => ({ timestamp: iso(NOW + i * 3600), path: `w${i}` })) },
+        "wind-gfs": {
+          min_zoom: 3,
+          frames: Array.from({ length: 61 }, (_, i) => ({ timestamp: iso(NOW + (i + 24) * 3600), path: `wg${i}` })),
+        },
+        cloud: { frames: Array.from({ length: 48 }, (_, i) => ({ timestamp: iso(NOW + i * 3600), path: `c${i}` })) },
+        "cloud-gfs": {
+          min_zoom: 3,
+          frames: Array.from({ length: 61 }, (_, i) => ({ timestamp: iso(NOW + (i + 24) * 3600), path: `cg${i}` })),
+        },
+        "radar-na": { min_zoom: 2, max_zoom: 9, frames: [{ timestamp: iso(NOW - 360), path: "2026-12-16T22:54:00Z" }] },
+        "precip-sat": { min_zoom: 2, max_zoom: 6, frames: [{ timestamp: iso(NOW - 1800), path: "2026-12-16T22:30:00Z" }] },
+      },
+    };
+    const windGfs = buildFrames(m, "wind", NOW).filter((f) => f.source === "wind-gfs");
+    const cloudGfs = buildFrames(m, "cloud", NOW).filter((f) => f.source === "cloud-gfs");
+    expect(windGfs).toHaveLength(37);
+    expect(windGfs[0].minZoom).toBe(3);
+    expect(cloudGfs).toHaveLength(37);
+    expect(cloudGfs[0].minZoom).toBe(3);
+    expect(isForecastSource("wind-gfs")).toBe(true);
+    expect(isForecastSource("cloud-gfs")).toBe(true);
+
+    const radarNa = buildFrames(m, "radar-na", NOW);
+    expect(radarNa).toHaveLength(1);
+    expect(radarNa[0].minZoom).toBe(2);
+    expect(radarNa[0].maxZoom).toBe(9);
+    const precipSat = buildFrames(m, "precip-sat", NOW);
+    expect(precipSat).toHaveLength(1);
+    expect(precipSat[0].minZoom).toBe(2);
+    expect(precipSat[0].maxZoom).toBe(6);
   });
 });
 

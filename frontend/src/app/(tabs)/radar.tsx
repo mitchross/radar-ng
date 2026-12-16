@@ -69,6 +69,8 @@ import type { LayerType } from "../../types/weather";
 
 /** Model layers drawn by WeatherLayerOverlay (rasters) or InMapPackedRadar (packed frames). */
 const WEATHER_LAYERS: readonly LayerType[] = [
+  "radar-na",
+  "precip-sat",
   "temperature",
   "feels-like",
   "dewpoint",

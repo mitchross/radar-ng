@@ -19,6 +19,8 @@ import { PointOutlooks } from "../map/PointOutlooks";
 
 const LAYER_LABEL: Record<LayerType, string> = {
   radar: "RADAR",
+  "radar-na": "NORTH AMERICA RADAR",
+  "precip-sat": "SATELLITE PRECIP",
   "radar-composite": "COMPOSITE",
   "radar-hrrr": "SHORT-RANGE FORECAST",
   temperature: "TEMPERATURE",
@@ -53,6 +55,10 @@ const FRAME_LABEL: Partial<Record<string, string>> = {
   nowcast: FRAME_SOURCE_TITLE.nowcast,
   "radar-hrrr": FRAME_SOURCE_TITLE["radar-hrrr"],
   "radar-gfs": FRAME_SOURCE_TITLE["radar-gfs"],
+  "wind-gfs": FRAME_SOURCE_TITLE["wind-gfs"],
+  "cloud-gfs": FRAME_SOURCE_TITLE["cloud-gfs"],
+  "radar-na": FRAME_SOURCE_TITLE["radar-na"],
+  "precip-sat": FRAME_SOURCE_TITLE["precip-sat"],
 };
 
 // One /api/inspect per playback tick was a fetch storm.

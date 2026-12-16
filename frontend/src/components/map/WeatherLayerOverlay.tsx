@@ -6,6 +6,7 @@ import type { LayerType, RadarFrame } from "../../types/weather";
 import { LAYERS } from "../../lib/constants";
 import type { CarouselFrameSpec } from "./RasterFrameCarousel";
 import { RasterOverlay } from "./RasterOverlay";
+import { layerMinZoom } from "../../../../web/src/shared/northAmericaLayers";
 
 interface Props {
   layerId: LayerType;
@@ -23,19 +24,29 @@ export function WeatherLayerOverlay({ layerId, opacity = 0.7, isPacked }: Props)
   const layerConfig = LAYERS.find((l) => l.id === layerId);
   if (!layerConfig) return null;
 
-  const specFor = (frame: RadarFrame): CarouselFrameSpec =>
-    source.kind === "replay" && replayTemplate
+  const specFor = (frame: RadarFrame): CarouselFrameSpec => {
+    const tileLayer =
+      frame.source === "temperature-gfs" ||
+      frame.source === "wind-gfs" ||
+      frame.source === "cloud-gfs"
+        ? frame.source
+        : layerId;
+    const minZoom = frame.minZoom ?? layerMinZoom(layerId, frame.source ?? layerId);
+    return source.kind === "replay" && replayTemplate
       ? {
           tileUrl: buildReplayTileUrl(serverUrl, replayTemplate, layerId, frame.path),
+          minZoom,
           maxZoom: frame.maxZoom ?? layerConfig.maxZoom,
           variant: `${sourceKey(source).replace(/\W/g, "_")}-${layerId}`,
         }
       : {
-          tileUrl: buildSelfHostedTileUrl(serverUrl, layerId, frame.path, activePalette),
-          // Model pyramids stop at the frame's max_zoom (z6 for HRRR/AQM); deeper requests are 404s.
+          tileUrl: buildSelfHostedTileUrl(serverUrl, tileLayer, frame.path, activePalette),
+          // Model pyramids stop at the frame's max_zoom (z6 for HRRR/GFS/AQM); deeper requests are 404s.
+          minZoom,
           maxZoom: frame.maxZoom ?? layerConfig.maxZoom,
-          variant: `${layerId}-${activePalette}`,
+          variant: `${tileLayer}-${activePalette}`,
         };
+  };
 
   return (
     <RasterOverlay

@@ -7,22 +7,41 @@ export { offsetLabel } from "./shared/offsetLabel";
 export { forecastLine, forecastTitle, forecastWords } from "./shared/frameWords";
 import { recentRadar } from "./shared/forecastRange";
 import type { Level2Frame } from "./shared/level2";
+import { layerMinZoom } from "./shared/northAmericaLayers";
 
 export interface ManifestFrame {
   timestamp: string;
   path: string;
+  min_zoom?: number;
   max_zoom?: number;
   spatial_resolution_km?: number;
 }
 
 export interface Manifest {
-  layers: Record<string, { frames?: ManifestFrame[]; timestamps?: string[]; packed?: unknown; precip_type?: boolean; palette_key?: string }>;
+  layers: Record<string, { frames?: ManifestFrame[]; timestamps?: string[]; packed?: unknown; precip_type?: boolean; palette_key?: string; min_zoom?: number; max_zoom?: number }>;
 }
 
-export type FrameSource = "radar" | "nowcast" | "radar-hrrr" | "radar-gfs" | "temperature-gfs" | string;
+export type FrameSource =
+  | "radar"
+  | "nowcast"
+  | "radar-hrrr"
+  | "radar-gfs"
+  | "temperature-gfs"
+  | "wind-gfs"
+  | "cloud-gfs"
+  | "radar-na"
+  | "precip-sat"
+  | string;
 
 /** Model and nowcast series: future guesses, never the "latest observed" frame. */
-const FORECAST_SOURCES = new Set(["nowcast", "radar-hrrr", "radar-gfs", "temperature-gfs"]);
+const FORECAST_SOURCES = new Set([
+  "nowcast",
+  "radar-hrrr",
+  "radar-gfs",
+  "temperature-gfs",
+  "wind-gfs",
+  "cloud-gfs",
+]);
 export const isForecastSource = (source: string) => FORECAST_SOURCES.has(source);
 
 export interface Frame {
@@ -32,6 +51,7 @@ export interface Frame {
   path: string;
   /** The tile subtree the frame lives in. */
   source: FrameSource;
+  minZoom?: number;
   maxZoom: number;
   spatialResolutionKm?: number;
   /** Replay only: no layer frame within the staleness cap, so draw nothing. */
@@ -47,6 +67,10 @@ const DEFAULT_MAX_ZOOM: Record<string, number> = {
   "radar-hrrr": 6,
   "radar-gfs": 6,
   "temperature-gfs": 6,
+  "wind-gfs": 6,
+  "cloud-gfs": 6,
+  "radar-na": 9,
+  "precip-sat": 6,
 };
 
 function layerFrames(manifest: Manifest, key: string): Frame[] {
@@ -59,20 +83,29 @@ function layerFrames(manifest: Manifest, key: string): Frame[] {
     path: f.path,
     source: key,
     spatialResolutionKm: f.spatial_resolution_km,
-    maxZoom: f.max_zoom ?? DEFAULT_MAX_ZOOM[key] ?? 6,
+    minZoom: f.min_zoom ?? entry.min_zoom ?? layerMinZoom(key, key),
+    maxZoom: f.max_zoom ?? entry.max_zoom ?? DEFAULT_MAX_ZOOM[key] ?? 6,
   }));
 }
 
+const GFS_EXTENSIONS: Readonly<Record<string, string>> = {
+  temperature: "temperature-gfs",
+  wind: "wind-gfs",
+  cloud: "cloud-gfs",
+};
+
 /**
  * Radar merges observed MRMS, the 0–60 min nowcast, HRRR beyond, and GFS from HRRR's last frame onward;
+ * temperature, wind, and cloud extend past HRRR with their GFS long-range series;
  * other layers are their own series.
  * `observed` picks the MRMS product for the past frames (base or composite reflectivity).
  */
 export function buildFrames(manifest: Manifest, layer: string, nowSec: number, observed = "radar"): Frame[] {
-  if (layer === "temperature") {
-    const hrrr = layerFrames(manifest, "temperature");
+  const gfsExt = GFS_EXTENSIONS[layer];
+  if (gfsExt) {
+    const hrrr = layerFrames(manifest, layer);
     const hrrrEnd = hrrr.reduce((t, f) => Math.max(t, f.time), nowSec);
-    const gfs = layerFrames(manifest, "temperature-gfs").filter(
+    const gfs = layerFrames(manifest, gfsExt).filter(
       (f) => f.time > hrrrEnd,
     );
     const seen = new Set<number>();

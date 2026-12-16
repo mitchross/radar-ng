@@ -103,6 +103,7 @@ pub async fn cached_manifest(state: &AppState) -> Result<Arc<ManifestSnapshot>, 
         .try_get_with((), async {
             let value = build_manifest(state).await.map_err(|_| ())?;
             let value = crate::satellite::with_layer(state, value).await;
+            let value = crate::north_america_radar::with_layers(state, value).await;
             let encoded = respond::encode(&value);
             let etag = etag_of(&encoded);
             Ok::<_, ()>(Arc::new(ManifestSnapshot {

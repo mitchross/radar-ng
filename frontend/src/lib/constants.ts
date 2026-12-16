@@ -109,6 +109,8 @@ export const SELF_HOSTED = {
 // ~250 ms RTT and frequently triggering MapLibre's per-source timeout.
 export const LAYERS: LayerConfig[] = [
   { id: "radar", label: "Radar", icon: "R", isFillLayer: true, defaultVisible: true, minZoom: 4, maxZoom: 12 },
+  { id: "radar-na", label: "NA Radar", icon: "R", isFillLayer: true, defaultVisible: false, minZoom: 2, maxZoom: 9 },
+  { id: "precip-sat", label: "Sat Precip", icon: "P", isFillLayer: true, defaultVisible: false, minZoom: 2, maxZoom: 6 },
   { id: "wind", label: "Wind", icon: "W", isFillLayer: false, defaultVisible: false, minZoom: 4, maxZoom: 9 },
   { id: "temperature", label: "Temp", icon: "T", isFillLayer: true, defaultVisible: false, minZoom: 4, maxZoom: 9 },
   { id: "feels-like", label: "Feels", icon: "F", isFillLayer: true, defaultVisible: false, minZoom: 4, maxZoom: 9 },

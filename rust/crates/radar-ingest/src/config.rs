@@ -74,6 +74,10 @@ pub struct IngestConfig {
     pub packed_tiles: bool,
     /// `GFS_RADAR_ENABLED` (default on): render GFS composite reflectivity as `radar-gfs`.
     pub gfs_radar_enabled: bool,
+    /// `GFS_WIND_ENABLED` (default on): render GFS 10 m wind speed across North America as `wind-gfs`.
+    pub gfs_wind_enabled: bool,
+    /// `GFS_CLOUD_ENABLED` (default on): render GFS total cloud cover across North America as `cloud-gfs`.
+    pub gfs_cloud_enabled: bool,
     /// `GFS_RADAR_FIRST_HOUR` (default 24): first GFS forecast hour rendered.
     pub gfs_radar_first_hour: u32,
     /// `GFS_RADAR_LAST_HOUR` (default 84): last GFS forecast hour rendered.
@@ -156,6 +160,8 @@ impl IngestConfig {
             storms: StormConfig::from_env()?,
             packed_tiles: env::bool_var("PACKED_TILES", true)?,
             gfs_radar_enabled: env::bool_var("GFS_RADAR_ENABLED", true)?,
+            gfs_wind_enabled: env::bool_var("GFS_WIND_ENABLED", true)?,
+            gfs_cloud_enabled: env::bool_var("GFS_CLOUD_ENABLED", true)?,
             gfs_radar_first_hour: env::int_var_clamped("GFS_RADAR_FIRST_HOUR", 24, 1, 120)? as u32,
             gfs_radar_last_hour: env::int_var_clamped("GFS_RADAR_LAST_HOUR", 84, 1, 120)? as u32,
             gfs_base_url: radar_grib::gfs::BASE_URL.to_string(),
@@ -200,6 +206,8 @@ impl IngestConfig {
             palettes: vec!["classic".into()],
             packed_tiles: true,
             gfs_radar_enabled: true,
+            gfs_wind_enabled: true,
+            gfs_cloud_enabled: true,
             gfs_radar_first_hour: 24,
             gfs_radar_last_hour: 84,
             gfs_base_url: radar_grib::gfs::BASE_URL.to_string(),

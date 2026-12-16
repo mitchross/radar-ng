@@ -10,6 +10,7 @@ import { closeUpRadarFrames } from "../lib/level2";
 import { liveFramesReady, replayRadarFrames } from "../lib/replayState";
 import { useReplayManifestQuery } from "./useReplay";
 import type { RadarFrame, SelfHostedManifest } from "../types/weather";
+import { layerMinZoom } from "../../../web/src/shared/northAmericaLayers";
 
 /**
  * Builds the frame list for the active layer.
@@ -39,7 +40,12 @@ function buildSelfHostedFrames(manifest: SelfHostedManifest, layer: string): Rad
       ...(frame.spatial_resolution_km !== undefined
         ? { spatialResolutionKm: frame.spatial_resolution_km }
         : {}),
-      ...(frame.max_zoom !== undefined ? { maxZoom: frame.max_zoom } : {}),
+      minZoom: frame.min_zoom ?? entry.min_zoom ?? layerMinZoom(layerKey, source ?? layerKey),
+      ...(frame.max_zoom !== undefined
+        ? { maxZoom: frame.max_zoom }
+        : entry.max_zoom !== undefined
+          ? { maxZoom: entry.max_zoom }
+          : {}),
     }));
   };
   const nowSec = Math.floor(Date.now() / 1000);
@@ -52,9 +58,15 @@ function buildSelfHostedFrames(manifest: SelfHostedManifest, layer: string): Rad
     return dedupe([...past, ...nowcast, ...hrrr, ...gfs].sort((a, b) => a.time - b.time));
   }
 
-  if (layer === "temperature") {
-    const hrrr = toFrames("temperature");
-    const gfs = longRangeFrames(toFrames("temperature-gfs", "temperature-gfs"), hrrr, nowSec);
+  const gfsExtension: Readonly<Record<string, "temperature-gfs" | "wind-gfs" | "cloud-gfs">> = {
+    temperature: "temperature-gfs",
+    wind: "wind-gfs",
+    cloud: "cloud-gfs",
+  };
+  const extKey = gfsExtension[layer];
+  if (extKey) {
+    const hrrr = toFrames(layer);
+    const gfs = longRangeFrames(toFrames(extKey, extKey), hrrr, nowSec);
     return dedupe([...hrrr, ...gfs].sort((a, b) => a.time - b.time));
   }
 
@@ -83,7 +95,13 @@ export function pickNowFrameIndex(frames: RadarFrame[]): number {
   const nowSec = Math.floor(Date.now() / 1000);
   for (let i = frames.length - 1; i >= 0; i--) {
     const f = frames[i];
-    const isObserved = f.source !== "nowcast" && f.source !== "radar-hrrr" && f.source !== "radar-gfs";
+    const isObserved =
+      f.source !== "nowcast" &&
+      f.source !== "radar-hrrr" &&
+      f.source !== "radar-gfs" &&
+      f.source !== "temperature-gfs" &&
+      f.source !== "wind-gfs" &&
+      f.source !== "cloud-gfs";
     if (isObserved && f.time <= nowSec) return i;
   }
   let best = 0;

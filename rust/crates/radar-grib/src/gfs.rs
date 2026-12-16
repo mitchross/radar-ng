@@ -6,7 +6,7 @@
 
 use chrono::{DateTime, Duration as ChronoDuration, Timelike, Utc};
 
-use crate::decode::{MessageSelector, SURFACE_ENTIRE_ATMOSPHERE};
+use crate::decode::{MessageSelector, SURFACE_ENTIRE_ATMOSPHERE, SURFACE_HEIGHT_ABOVE_GROUND};
 use crate::error::Result;
 use crate::hrrr::{Fetched, fetch_subset, run_id};
 use crate::http::HEAD_TIMEOUT;
@@ -18,6 +18,12 @@ pub const BASE_URL: &str = "https://noaa-gfs-bdp-pds.s3.amazonaws.com";
 pub const REFC_IDX: &[&str] = &["REFC", "entire atmosphere"];
 /// `.idx` terms of the 2-meter air temperature record (`TMP:2 m above ground`).
 pub const TMP2M_IDX: &[&str] = &["TMP", "2 m above ground"];
+/// `.idx` terms of the 10-meter U wind record (`UGRD:10 m above ground`).
+pub const UGRD10_IDX: &[&str] = &["UGRD", "10 m above ground"];
+/// `.idx` terms of the 10-meter V wind record (`VGRD:10 m above ground`).
+pub const VGRD10_IDX: &[&str] = &["VGRD", "10 m above ground"];
+/// `.idx` terms of total cloud cover (`TCDC:entire atmosphere`).
+pub const TCDC_IDX: &[&str] = &["TCDC", "entire atmosphere"];
 /// Cycles searched by [`find_latest_run`]: the last five 6-hourly runs, so a late run never leaves a gap.
 pub const RUN_CANDIDATES: usize = 5;
 
@@ -29,6 +35,21 @@ pub fn refc_selector() -> MessageSelector {
 /// GRIB2 selector of 2-meter temperature (WMO 0.0.0, specified height level 103 at 2 m), in Kelvin.
 pub fn t2m_selector() -> MessageSelector {
     MessageSelector::parameter(0, 0, 0).at_level(103, 2.0)
+}
+
+/// GRIB2 selector of 10-meter U wind component (WMO 0.2.2, level 103 at 10 m), m/s.
+pub fn ugrd10_selector() -> MessageSelector {
+    MessageSelector::parameter(0, 2, 2).at_level(SURFACE_HEIGHT_ABOVE_GROUND, 10.0)
+}
+
+/// GRIB2 selector of 10-meter V wind component (WMO 0.2.3, level 103 at 10 m), m/s.
+pub fn vgrd10_selector() -> MessageSelector {
+    MessageSelector::parameter(0, 2, 3).at_level(SURFACE_HEIGHT_ABOVE_GROUND, 10.0)
+}
+
+/// GRIB2 selector of total cloud cover (WMO 0.6.1, entire atmosphere), %.
+pub fn tcdc_selector() -> MessageSelector {
+    MessageSelector::parameter(0, 6, 1).at_level(SURFACE_ENTIRE_ATMOSPHERE, 0.0)
 }
 
 /// Object key of one forecast hour: `gfs.YYYYMMDD/HH/atmos/gfs.tHHz.pgrb2.0p25.fFFF`.
@@ -82,6 +103,22 @@ pub async fn fetch_refc(s3: &S3Client, init: DateTime<Utc>, fhr: u32) -> Result<
 /// The 2-meter temperature message (`TMP:2 m above ground`) of one forecast hour, by `.idx` byte range.
 pub async fn fetch_t2m(s3: &S3Client, init: DateTime<Utc>, fhr: u32) -> Result<Fetched> {
     Ok(fetch_subset(s3, &file_key(init, fhr), &[TMP2M_IDX])
+        .await?
+        .unwrap_or(Fetched::Pending))
+}
+
+/// The 10-meter U and V wind records (`UGRD`/`VGRD:10 m above ground`) of one forecast hour, by `.idx` byte range.
+pub async fn fetch_wind10(s3: &S3Client, init: DateTime<Utc>, fhr: u32) -> Result<Fetched> {
+    Ok(
+        fetch_subset(s3, &file_key(init, fhr), &[UGRD10_IDX, VGRD10_IDX])
+            .await?
+            .unwrap_or(Fetched::Pending),
+    )
+}
+
+/// Total cloud cover (`TCDC:entire atmosphere`) of one forecast hour, by `.idx` byte range.
+pub async fn fetch_tcdc(s3: &S3Client, init: DateTime<Utc>, fhr: u32) -> Result<Fetched> {
+    Ok(fetch_subset(s3, &file_key(init, fhr), &[TCDC_IDX])
         .await?
         .unwrap_or(Fetched::Pending))
 }

@@ -179,6 +179,12 @@ pub struct Inner {
     pub archive_radar_tiles: moka::future::Cache<crate::archive::ArchiveTileKey, Bytes>,
     /// GIBS frame times for the `satellite` manifest layer.
     pub satellite_domain: crate::satellite::DomainCache,
+    /// Cached `radar-na` and `precip-sat` PNG tiles, weighted by body length.
+    pub radar_na_tiles: moka::future::Cache<crate::north_america_radar::TileKey, Bytes>,
+    /// ECCC GeoMet frame times for `radar-na`.
+    pub radar_na_domain: crate::north_america_radar::DomainCache,
+    /// NASA GIBS IMERG frame times for `precip-sat`.
+    pub precip_sat_domain: crate::north_america_radar::DomainCache,
     /// Lazily connected Temporal client. Reset to `None` after an RPC failure.
     pub temporal: AsyncMutex<Option<temporalio_client::Client>>,
     /// The basemap archive, opened on first use and reopened when the file is replaced (F6).
@@ -261,6 +267,13 @@ impl AppState {
                 u32::try_from(v.len()).unwrap_or(u32::MAX)
             })
             .time_to_live(Duration::from_secs(86_400))
+            .build();
+        let radar_na_tiles = moka::future::Cache::builder()
+            .max_capacity(config.radar_na_cache_max_bytes)
+            .weigher(|_k: &crate::north_america_radar::TileKey, v: &Bytes| {
+                u32::try_from(v.len()).unwrap_or(u32::MAX)
+            })
+            .time_to_live(Duration::from_secs(6 * 3600))
             .build();
         let web = crate::web::WebLane::from_config(&config)?;
         let inner = Inner {
@@ -385,6 +398,9 @@ impl AppState {
             satellite_tiles,
             archive_radar_tiles,
             satellite_domain: crate::satellite::DomainCache::default(),
+            radar_na_tiles,
+            radar_na_domain: crate::north_america_radar::DomainCache::default(),
+            precip_sat_domain: crate::north_america_radar::DomainCache::default(),
             temporal: AsyncMutex::new(None),
             pmtiles: AsyncRwLock::new(None),
             pmtiles_missing: Mutex::new(None),

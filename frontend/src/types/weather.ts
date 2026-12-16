@@ -17,6 +17,10 @@ export interface RadarFrame {
     | "radar-hrrr"
     | "radar-gfs"
     | "temperature-gfs"
+    | "wind-gfs"
+    | "cloud-gfs"
+    | "radar-na"
+    | "precip-sat"
     | "radar-composite"
     | "hail-size"
     | "rotation-track"
@@ -30,6 +34,7 @@ export interface RadarFrame {
   issuedAt?: string;
   leadMinutes?: number;
   spatialResolutionKm?: number;
+  minZoom?: number;
   maxZoom?: number;
 }
 
@@ -148,12 +153,15 @@ export interface SelfHostedManifest {
       issued_at?: string;
       lead_minutes?: number;
       spatial_resolution_km?: number;
+      min_zoom?: number;
       max_zoom?: number;
       palettes?: string[];
     }[];
     latest?: string;
     title?: string;
     kind?: string;
+    min_zoom?: number;
+    max_zoom?: number;
     complete?: boolean;
     /** Packed data tiles (docs/reference/packed-tiles.md); read through lib/packed parsePackedMeta. */
     packed?: unknown;
@@ -195,6 +203,8 @@ export interface StormPrefetchPlan {
 
 export type LayerType =
   | "radar"
+  | "radar-na"
+  | "precip-sat"
   | "radar-composite"
   | "radar-hrrr"
   | "temperature"

@@ -126,7 +126,9 @@ EXPO_PUBLIC_BASEMAP_DARK_STYLE_URL=https://maps.vanillax.me/styles/dark.json
 | `PACKED_TILES` | `1` | Write packed data tile buckets (`docs/reference/packed-tiles.md`) for `radar`, `radar-composite`, `nowcast`, the HRRR layers (not `precip-type`) and the AQM layers. `0` stops new buckets; HRRR and AQM publishes then drop their buckets from the manifest. The PNG pyramids are unchanged. Read by the MRMS, nowcast, HRRR and AQM workers. |
 | `PRECIP_TYPE` | `1` | Color `radar` and `radar-composite` by precipitation type (rain, snow, mix) from MRMS PrecipFlag, plus ice from the HRRR `precip-type` grid. The nowcast holds the newest observed types still, and `radar-hrrr` and `radar-gfs` are typed from the model's CRAIN/CSNOW/CFRZR/CICEP flags. Packed buckets become v2 typed codes. `0` gives rain-only frames and v1 buckets. Read by the MRMS and HRRR workers (GFS runs in the HRRR worker); the nowcast follows the MRMS type dump. |
 | `PRECIP_FLAG_PREFIX` | `CONUS/PrecipFlag_00.00` | MRMS PrecipFlag product prefix in `noaa-mrms-pds`. |
-| `GFS_RADAR_ENABLED` | `1` | Render GFS 0.25° simulated composite reflectivity as `radar-gfs`. Clients play it after the last HRRR frame, to 72 h. One run every 6 h: about 26 CPU-seconds, 55 MB of byte-range downloads and 150 MB of tiles (3 palettes). Raster tiles only (no packed buckets). Read by the hrrr worker. |
+| `GFS_RADAR_ENABLED` | `1` | Render GFS 0.25° simulated composite reflectivity as `radar-gfs` (North America crop 7°N–72°N, 170°W–50°W, zooms 3–6). Clients play it after the last HRRR frame, to 84 h. One run every 6 h. Raster tiles only (no packed buckets). Read by the hrrr worker. |
+| `GFS_WIND_ENABLED` | `1` | Render GFS 0.25° 10-meter wind speed (`wind-gfs`, mph, zooms 3–6) over North America. Clients extend the `wind` timeline past HRRR. Read by the hrrr worker. |
+| `GFS_CLOUD_ENABLED` | `1` | Render GFS 0.25° total cloud cover (`cloud-gfs`, %, zooms 3–6) over North America. Clients extend the `cloud` timeline past HRRR. Read by the hrrr worker. |
 | `GFS_RADAR_FIRST_HOUR` / `GFS_RADAR_LAST_HOUR` | `24` / `84` | GFS forecast hours rendered. The run is used once its last hour is posted (about 5 h after init). |
 | `UV_ENABLED` | `1` | Render the NOAA/CPC UV Index forecast (TUV model on the 12z GFS, from NOMADS) as `uv`. One run a day, posted about 18:30 UTC: about 35 CPU-seconds and 30 MB. Requests are paced to one a second, under the NOMADS limit of 120 a minute. Raster tiles only (no packed buckets). Read by the hrrr worker. |
 | `UV_LAST_HOUR` | `96` | Last UV forecast hour rendered (from f01). 96 keeps 72 h ahead until the next run lands. |
@@ -201,6 +203,12 @@ EXPO_PUBLIC_BASEMAP_DARK_STYLE_URL=https://maps.vanillax.me/styles/dark.json
 | `IMAGERY_NOT_FOUND_TTL_S` | `86400` (1 day) | Negative-cache TTL for upstream USGS 404 responses. |
 | `IMAGERY_INACTIVE_S` | `31536000` (365 days) | Inactivity expiry for unused imagery tiles on disk. |
 | `SATELLITE_CACHE_MAX_BYTES` | `134217728` (128 MiB) | In-process cache for satellite tiles. Count it in the api memory limit. `0` turns the cache off. |
+| `ECCC_GEOMET_URL` | `https://geo.weather.gc.ca/geomet` | Environment and Climate Change Canada (ECCC) GeoMet WMS endpoint for `radar-na` (1 km North America composite, zooms 2–9). Empty turns `radar-na` off. |
+| `RADAR_NA_ENABLED` | `1` | Enable the `/tiles/radar-na/*` proxy and `radar-na` manifest layer. `0` turns it off. |
+| `RADAR_NA_CACHE_MAX_BYTES` | `67108864` (64 MiB) | In-process Moka byte budget shared by cached `radar-na` and `precip-sat` PNG tiles. |
+| `PRECIP_SAT_ENABLED` | `1` | Enable the `/tiles/precip-sat/*` proxy and `precip-sat` manifest layer (NASA GIBS IMERG 30-min global precipitation rate, zooms 2–6, via `GIBS_WMTS_BASE`). `0` turns it off. |
+| `ECCC_ALERTS_ENABLED` | `1` | Best-effort merge of active ECCC Canadian weather alerts into `/api/alerts` and `/api/alerts/map`. `0` disables ECCC alerts. |
+| `ECCC_ALERTS_URL` | `https://api.weather.gc.ca/collections/weather-alerts/items?f=json&limit=500` | ECCC OGC API Features GeoJSON endpoint polled on each `/api/alerts` feed refresh. |
 | `OTLP_UPSTREAM` | unset | OTLP/HTTP collector base (for example `http://otel-collector:4318`). Turns on `POST /api/telemetry/v1/{traces,logs}`, which forwards the app's telemetry there. Unset answers 404. |
 | `TELEMETRY_TOKEN` | unset | When set, the relay requires `Authorization: Bearer <token>` (401 otherwise). Build the app with the same value in `EXPO_PUBLIC_TELEMETRY_TOKEN`. It ships inside the app, so treat it as a revocable abuse filter, not a secret. |
 | `TELEMETRY_RATE_PER_MIN` / `TELEMETRY_RATE_BURST` | `60` / `20` | Per-client limit for the relay, on top of the API limit. Bodies over 1 MiB answer 413. |

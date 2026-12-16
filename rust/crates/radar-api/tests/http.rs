@@ -3121,3 +3121,204 @@ async fn web_lane_allows_every_analytics_origin_in_the_list() {
     assert!(csp.contains("connect-src 'self' https://ph.example.com https://um.example.com;"));
     assert!(!csp.contains("unsafe-eval"));
 }
+
+#[tokio::test]
+async fn north_america_layers_manifest_and_tile_proxies() {
+    let png_bytes: &'static [u8] = b"\x89PNG\r\n\x1a\nfake-png-payload";
+    let now = chrono::Utc::now();
+    // Canonical recent 6-minute ECCC stamp and 30-minute IMERG stamp.
+    let eccc_min = (now.timestamp() / 360 - 1) * 360;
+    let eccc_dt = chrono::DateTime::from_timestamp(eccc_min, 0).expect("eccc ts");
+    let eccc_path = eccc_dt.format("%Y-%m-%dT%H:%M:%SZ").to_string();
+    let imerg_min = (now.timestamp() / 1800 - 1) * 1800;
+    let imerg_dt = chrono::DateTime::from_timestamp(imerg_min, 0).expect("imerg ts");
+    let imerg_path = imerg_dt.format("%Y-%m-%dT%H:%M:%SZ").to_string();
+
+    let eccc_path_for_router = eccc_path.clone();
+    let imerg_path_for_router = imerg_path.clone();
+    let up = mock(
+        Router::new()
+            .route(
+                "/geomet",
+                get(move |Query(q): Query<HashMap<String, String>>| {
+                    let eccc_path = eccc_path_for_router.clone();
+                    async move {
+                        match q.get("request").map(String::as_str) {
+                            Some("GetCapabilities") => (
+                                StatusCode::OK,
+                                format!(
+                                    "<WMS_Capabilities><Layer><Dimension name=\"time\" units=\"ISO8601\">{eccc_path}/{eccc_path}/PT6M</Dimension></Layer></WMS_Capabilities>"
+                                ),
+                            )
+                                .into_response_boxed(),
+                            Some("GetMap") => {
+                                if q.get("crs").map(String::as_str) == Some("EPSG:3857")
+                                    && q.get("layers").map(String::as_str) == Some("RADAR_1KM_RRAI")
+                                {
+                                    (
+                                        StatusCode::OK,
+                                        [(axum::http::header::CONTENT_TYPE, "image/png")],
+                                        png_bytes,
+                                    )
+                                        .into_response_boxed()
+                                } else {
+                                    StatusCode::BAD_REQUEST.into_response_boxed()
+                                }
+                            }
+                            _ => StatusCode::NOT_FOUND.into_response_boxed(),
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/wmts/1.0.0/IMERG_Precipitation_Rate_30min/default/all/GoogleMapsCompatible_Level6/{range}",
+                get(move || {
+                    let imerg_path = imerg_path_for_router.clone();
+                    async move {
+                        (
+                            StatusCode::OK,
+                            format!(
+                                "<Domains><DimensionDomain><Domain>{imerg_path}/{imerg_path}/PT30M</Domain></DimensionDomain></Domains>"
+                            ),
+                        )
+                    }
+                }),
+            )
+            .route(
+                "/wmts/IMERG_Precipitation_Rate_30min/default/{time}/GoogleMapsCompatible_Level6/{z}/{y}/{xpng}",
+                get(move || async move {
+                    (
+                        StatusCode::OK,
+                        [(axum::http::header::CONTENT_TYPE, "image/png")],
+                        png_bytes,
+                    )
+                }),
+            ),
+    )
+    .await;
+
+    let env = Env::new();
+    std::fs::write(
+        env.path("state").join("manifest.json"),
+        b"{\"layers\":{}}\n",
+    )
+    .expect("manifest");
+    let app = env.app(|c| {
+        c.eccc_geomet_url = format!("{up}/geomet");
+        c.radar_na_enabled = true;
+        c.radar_na_cache_max_bytes = 4 << 20;
+        c.gibs_wmts_base = format!("{up}/wmts");
+        c.precip_sat_enabled = true;
+    });
+
+    let (status, _, manifest) = get_json(&app, "/api/manifest.json").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(manifest["layers"]["radar-na"]["min_zoom"], 2);
+    assert_eq!(manifest["layers"]["radar-na"]["max_zoom"], 9);
+    assert_eq!(manifest["layers"]["precip-sat"]["min_zoom"], 2);
+    assert_eq!(manifest["layers"]["precip-sat"]["max_zoom"], 6);
+
+    // Inside North America (z=4, x=4, y=5): both proxies return cached PNGs.
+    let (s, _, b) = send(
+        &app,
+        get_req(&format!("/tiles/radar-na/{eccc_path}/4/4/5.png")),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(b.as_slice(), png_bytes);
+
+    let (s, _, b) = send(
+        &app,
+        get_req(&format!("/tiles/precip-sat/{imerg_path}/4/4/5.png")),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(b.as_slice(), png_bytes);
+
+    // Outside North America for radar-na (z=4, x=14, y=6): 204 No Content without touching upstream.
+    let (s, _, _) = send(
+        &app,
+        get_req(&format!("/tiles/radar-na/{eccc_path}/4/14/6.png")),
+    )
+    .await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+}
+
+#[tokio::test]
+async fn eccc_alerts_merge_into_map_and_match_canadian_points() {
+    let nws_calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let nws_calls_inner = nws_calls.clone();
+    let up = mock(
+        Router::new()
+            .route(
+                "/nws/alerts/active",
+                get(move |Query(q): Query<HashMap<String, String>>| {
+                    let calls = nws_calls_inner.clone();
+                    async move {
+                        if q.contains_key("point") {
+                            return StatusCode::BAD_REQUEST.into_response_boxed();
+                        }
+                        calls.fetch_add(1, Ordering::SeqCst);
+                        Json(json!({
+                            "type": "FeatureCollection",
+                            "features": []
+                        }))
+                        .into_response_boxed()
+                    }
+                }),
+            )
+            .route(
+                "/nws/points/{pt}",
+                get(|| async { StatusCode::NOT_FOUND }),
+            )
+            .route(
+                "/eccc/alerts",
+                get(|| async {
+                    Json(json!({
+                        "type": "FeatureCollection",
+                        "features": [{
+                            "id": "ca-ott",
+                            "type": "Feature",
+                            "geometry": {
+                                "type": "Polygon",
+                                "coordinates": [[[-76.0, 45.0], [-75.0, 45.0], [-75.0, 46.0], [-76.0, 46.0], [-76.0, 45.0]]]
+                            },
+                            "properties": {
+                                "alert_code": "CA-OTT-1",
+                                "alert_type": "warning",
+                                "alert_name_en": "Snow Squall Warning",
+                                "feature_name_en": "Ottawa",
+                                "province": "ON",
+                                "status_en": "continued"
+                            }
+                        }]
+                    }))
+                }),
+            ),
+    )
+    .await;
+
+    let env = Env::new();
+    let app = env.app(|c| {
+        c.nws_point_alerts_url = format!("{up}/nws/alerts/active");
+        c.nws_points_url = format!("{up}/nws/points");
+        c.eccc_alerts_enabled = true;
+        c.eccc_alerts_url = format!("{up}/eccc/alerts");
+    });
+
+    // Ottawa matches the merged ECCC polygon alert.
+    let (s, _, ott) = get_json(&app, "/api/alerts?lat=45.42&lon=-75.69").await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(feature_ids(&ott), vec!["eccc:CA-OTT-1"]);
+
+    // Mexico City (outside both NWS and ECCC polygons) returns 200 empty rather than 502 when NWS ?point= 400s.
+    let (s, _, mex) = get_json(&app, "/api/alerts?lat=19.43&lon=-99.13").await;
+    assert_eq!(s, StatusCode::OK);
+    assert!(mex["features"].as_array().expect("features").is_empty());
+
+    // /api/alerts/map carries the ECCC polygon too.
+    let (s, _, map) = get_json(&app, "/api/alerts/map").await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(map["features"][0]["properties"]["id"], "eccc:CA-OTT-1");
+    assert_eq!(nws_calls.load(Ordering::SeqCst), 1);
+}
