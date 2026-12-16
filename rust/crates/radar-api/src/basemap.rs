@@ -82,10 +82,15 @@ pub async fn static_error_override(req: Request, next: Next) -> Response {
 
 /// An empty tile: 204 with the tile cache headers, so the CDN and browsers keep it like any tile.
 fn empty_tile() -> Response {
+    empty_tile_with(TILE_CC)
+}
+
+/// An empty 204 tile with `cc` as its `Cache-Control`.
+fn empty_tile_with(cc: &'static str) -> Response {
     (
         StatusCode::NO_CONTENT,
         [
-            (header::CACHE_CONTROL, TILE_CC),
+            (header::CACHE_CONTROL, cc),
             (header::ACCESS_CONTROL_ALLOW_ORIGIN, "*"),
         ],
     )
@@ -156,10 +161,15 @@ fn valid_packed_version(v: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
-#[derive(Clone)]
+/// A packed bucket's `.bucket.json`, as the tile route needs it.
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum PackedMetaEntry {
-    Rts1 { slots: usize },
+    /// Per-slot `.sNN.rts` bundles: bucket generation `v` and the generation each slot was written in.
+    Rts1 { v: u64, gens: Vec<u64> },
+    /// A legacy `.rtb` bundle.
     Legacy,
+    /// No metadata object yet: try the legacy bundle, and look again soon.
+    Missing,
 }
 
 fn parse_packed_meta(bytes: &[u8]) -> Result<PackedMetaEntry, String> {
@@ -171,7 +181,21 @@ fn parse_packed_meta(bytes: &[u8]) -> Result<PackedMetaEntry, String> {
             .and_then(serde_json::Value::as_array)
             .map(|s| s.len())
             .ok_or_else(|| "packed bucket metadata missing slots".to_string())?;
-        Ok(PackedMetaEntry::Rts1 { slots })
+        let v = doc
+            .get("v")
+            .and_then(serde_json::Value::as_u64)
+            .ok_or_else(|| "packed bucket metadata missing v".to_string())?;
+        let gens = doc
+            .get("gens")
+            .and_then(serde_json::Value::as_array)
+            .and_then(|g| {
+                g.iter()
+                    .map(serde_json::Value::as_u64)
+                    .collect::<Option<Vec<_>>>()
+            })
+            .filter(|g| g.len() == slots)
+            .unwrap_or_else(|| vec![v; slots]);
+        Ok(PackedMetaEntry::Rts1 { v, gens })
     } else {
         Ok(PackedMetaEntry::Legacy)
     }
@@ -195,23 +219,43 @@ fn encode_packed_rgb8(data: &[u8], width: usize, height: usize) -> Result<Vec<u8
     Ok(out)
 }
 
+/// `Cache-Control` of a packed tile fetched without `?v=`: the bucket can still gain slots.
+const LIVE_PACKED_CC: &str = "public, max-age=10";
+/// How long a missing `.bucket.json` is remembered before the next lookup.
+const PACKED_META_MISSING_TTL: Duration = Duration::from_secs(5);
+
+/// Shares of `TILE_CACHE_MAX_BYTES` per cache, in percent; they add up to 100.
+const BUDGET_RTB_PCT: u64 = 40;
+const BUDGET_RTB_LIVE_PCT: u64 = 5;
+const BUDGET_SLOTS_PCT: u64 = 35;
+const BUDGET_ASSEMBLED_PCT: u64 = 15;
+const BUDGET_ASSEMBLED_LIVE_PCT: u64 = 5;
+
+fn budget_share(max_bytes: u64, pct: u64) -> u64 {
+    (max_bytes / 100 * pct).max(1024 * 1024)
+}
+
 /// Byte-weighted singleflight cache of S3 `RTB1`/`RTS1` tile bundles for `/tiles/*`.
 #[derive(Clone)]
 struct S3TileCache {
-    /// Immutable pyramids and `?v=<n>`-qualified packed buckets (30-min TTL).
+    /// Immutable pyramids and `?v=<n>`-qualified legacy packed buckets (30-min TTL).
     immutable: moka::future::Cache<String, Arc<radar_core::tile_bundle::TileBundle>>,
-    /// Unversioned packed bucket requests (short 5 s TTL so new slots appear promptly).
+    /// Unversioned legacy packed bucket requests (short 5 s TTL so new slots appear promptly).
     packed_live: moka::future::Cache<String, Arc<radar_core::tile_bundle::TileBundle>>,
-    /// Byte-weighted singleflight cache of append-only `RTS1` slot bundles.
+    /// `RTS1` slot bundles keyed by slot object and bucket generation.
     slot_bundles: moka::future::Cache<String, Arc<radar_core::tile_bundle::SlotBundle>>,
-    /// Parsed `.bucket.json` metadata (`?v=<n>` 30-min vs unversioned 5 s TTL).
+    /// Found `.bucket.json` metadata (`?v=<n>` 30-min vs unversioned 5 s TTL).
     packed_meta_imm: moka::future::Cache<String, PackedMetaEntry>,
     packed_meta_live: moka::future::Cache<String, PackedMetaEntry>,
-    /// Assembled RGB8 packed PNG tiles (`None` = empty 204).
+    /// Missing `.bucket.json` lookups, remembered briefly so a later publish shows up.
+    packed_meta_missing: moka::sync::Cache<String, ()>,
+    /// Assembled RGB8 packed PNG tiles keyed by bucket generation (`None` = empty 204).
     assembled_imm: moka::future::Cache<String, Option<bytes::Bytes>>,
     assembled_live: moka::future::Cache<String, Option<bytes::Bytes>>,
     /// Short negative cache for 404 S3 bundle lookups so missing pyramids don't stampede RustFS.
     not_found: moka::sync::Cache<String, ()>,
+    /// Bounds concurrent atlas assembly, each of which holds up to two full atlases.
+    assembly: Arc<tokio::sync::Semaphore>,
 }
 
 impl S3TileCache {
@@ -221,6 +265,15 @@ impl S3TileCache {
             .and_then(|s| s.trim().parse::<u64>().ok())
             .filter(|&n| n >= 1024 * 1024)
             .unwrap_or(256 * 1024 * 1024);
+        Self::with_budget(max_bytes)
+    }
+
+    /// Caches that together hold at most about `max_bytes` of tile data.
+    fn with_budget(max_bytes: u64) -> Self {
+        Self::with_budget_and_miss_ttl(max_bytes, PACKED_META_MISSING_TTL)
+    }
+
+    fn with_budget_and_miss_ttl(max_bytes: u64, miss_ttl: Duration) -> Self {
         let weigh_rtb = |_k: &String, v: &Arc<radar_core::tile_bundle::TileBundle>| {
             u32::try_from(v.byte_len()).unwrap_or(u32::MAX)
         };
@@ -231,19 +284,22 @@ impl S3TileCache {
             v.as_ref()
                 .map_or(64, |b| u32::try_from(b.len()).unwrap_or(u32::MAX))
         };
+        let assemblers = std::thread::available_parallelism()
+            .map_or(2, std::num::NonZeroUsize::get)
+            .clamp(1, 4);
         Self {
             immutable: moka::future::Cache::builder()
-                .max_capacity(max_bytes)
+                .max_capacity(budget_share(max_bytes, BUDGET_RTB_PCT))
                 .weigher(weigh_rtb)
                 .time_to_live(Duration::from_secs(1800))
                 .build(),
             packed_live: moka::future::Cache::builder()
-                .max_capacity((max_bytes / 4).max(16 * 1024 * 1024))
+                .max_capacity(budget_share(max_bytes, BUDGET_RTB_LIVE_PCT))
                 .weigher(weigh_rtb)
                 .time_to_live(Duration::from_secs(5))
                 .build(),
             slot_bundles: moka::future::Cache::builder()
-                .max_capacity(max_bytes)
+                .max_capacity(budget_share(max_bytes, BUDGET_SLOTS_PCT))
                 .weigher(weigh_rts)
                 .time_to_live(Duration::from_secs(1800))
                 .build(),
@@ -255,13 +311,17 @@ impl S3TileCache {
                 .max_capacity(4096)
                 .time_to_live(Duration::from_secs(5))
                 .build(),
+            packed_meta_missing: moka::sync::Cache::builder()
+                .max_capacity(4096)
+                .time_to_live(miss_ttl)
+                .build(),
             assembled_imm: moka::future::Cache::builder()
-                .max_capacity((max_bytes / 2).max(16 * 1024 * 1024))
+                .max_capacity(budget_share(max_bytes, BUDGET_ASSEMBLED_PCT))
                 .weigher(weigh_tile)
                 .time_to_live(Duration::from_secs(1800))
                 .build(),
             assembled_live: moka::future::Cache::builder()
-                .max_capacity((max_bytes / 8).max(4 * 1024 * 1024))
+                .max_capacity(budget_share(max_bytes, BUDGET_ASSEMBLED_LIVE_PCT))
                 .weigher(weigh_tile)
                 .time_to_live(Duration::from_secs(5))
                 .build(),
@@ -269,6 +329,7 @@ impl S3TileCache {
                 .max_capacity(4096)
                 .time_to_live(Duration::from_secs(5))
                 .build(),
+            assembly: Arc::new(tokio::sync::Semaphore::new(assemblers)),
         }
     }
 
@@ -279,20 +340,37 @@ impl S3TileCache {
         version: Option<&str>,
     ) -> Result<PackedMetaEntry, String> {
         let meta_key = radar_core::object_store::packed_bucket_meta_key_for_rel(pyramid_rel);
+        if self.packed_meta_missing.contains_key(&meta_key) {
+            return Ok(PackedMetaEntry::Missing);
+        }
         let (cache, cache_key) = match version {
             Some(v) => (&self.packed_meta_imm, format!("{meta_key}?v={v}")),
             None => (&self.packed_meta_live, meta_key.clone()),
         };
-        cache
-            .try_get_with(cache_key, async move {
-                match s3.get(&meta_key).await {
+        let key_for_fetch = meta_key.clone();
+        let entry = cache
+            .try_get_with(cache_key.clone(), async move {
+                match s3.get(&key_for_fetch).await {
                     Ok(Some(bytes)) => parse_packed_meta(&bytes),
-                    Ok(None) => Ok(PackedMetaEntry::Legacy),
+                    Ok(None) => Ok(PackedMetaEntry::Missing),
                     Err(e) => Err(format!("s3 meta get failed: {e}")),
                 }
             })
             .await
-            .map_err(|e| (*e).clone())
+            .map_err(|e| (*e).clone())?;
+        let stale = match &entry {
+            PackedMetaEntry::Missing => true,
+            PackedMetaEntry::Rts1 { v, .. } => older_than_requested(*v, version),
+            PackedMetaEntry::Legacy => false,
+        };
+        if stale {
+            // Never keep a miss or an older generation under a versioned key for 30 minutes.
+            cache.invalidate(&cache_key).await;
+            if entry == PackedMetaEntry::Missing {
+                self.packed_meta_missing.insert(meta_key, ());
+            }
+        }
+        Ok(entry)
     }
 
     async fn get_slot_bundle(
@@ -300,13 +378,14 @@ impl S3TileCache {
         s3: &'static radar_core::object_store::S3Store,
         pyramid_rel: &str,
         slot: usize,
+        generation: u64,
     ) -> Result<Arc<radar_core::tile_bundle::SlotBundle>, String> {
         let slot_key = radar_core::object_store::packed_slot_key_for_rel(pyramid_rel, slot);
-        let key_for_fetch = slot_key.clone();
+        let cache_key = format!("{slot_key}@{generation}");
         self.slot_bundles
-            .try_get_with(slot_key, async move {
+            .try_get_with(cache_key, async move {
                 let raw = s3
-                    .get(&key_for_fetch)
+                    .get(&slot_key)
                     .await
                     .map_err(|e| format!("s3 slot get failed: {e}"))?
                     .ok_or_else(|| "slot_not_found".to_string())?;
@@ -318,22 +397,23 @@ impl S3TileCache {
             .map_err(|e| (*e).clone())
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn serve_rts1(
         &self,
         s3: &'static radar_core::object_store::S3Store,
         rel: &str,
         pyramid_rel: &str,
         (z, x, y): (u32, u32, u32),
-        slots: usize,
+        generation: u64,
+        gens: Vec<u64>,
         version: Option<&str>,
     ) -> Response {
+        let cc = packed_cache_control(version);
+        let slots = gens.len();
         if slots == 0 {
-            return empty_tile();
+            return empty_tile_with(cc);
         }
-        let tile_key = match version {
-            Some(v) => format!("{pyramid_rel}/{z}/{x}/{y}.png?v={v}"),
-            None => format!("{pyramid_rel}/{z}/{x}/{y}.png"),
-        };
+        let tile_key = format!("{pyramid_rel}/{z}/{x}/{y}.png@{generation}");
         let cache = if version.is_some() {
             &self.assembled_imm
         } else {
@@ -344,62 +424,25 @@ impl S3TileCache {
         let assembled = cache
             .try_get_with(tile_key, async move {
                 let bundles = futures_util::future::try_join_all(
-                    (0..slots).map(|slot| this.get_slot_bundle(s3, &pyramid_owned, slot)),
+                    (gens.iter().enumerate())
+                        .map(|(slot, &g)| this.get_slot_bundle(s3, &pyramid_owned, slot, g)),
                 )
                 .await?;
-                tokio::task::spawn_blocking(move || {
-                    let tile_size = bundles[0].tile_size() as usize;
-                    let mut planes: Vec<Option<Vec<u8>>> = Vec::with_capacity(slots);
-                    let mut any = false;
-                    for sb in &bundles {
-                        let plane = sb
-                            .get_plane(z, x, y)
-                            .map_err(|e| format!("corrupt slot plane: {e}"))?;
-                        if plane.is_some() {
-                            any = true;
-                        }
-                        planes.push(plane);
-                    }
-                    if !any {
-                        return Ok::<_, String>(None);
-                    }
-                    let (w, h) = radar_core::tile_bundle::packed_atlas_dims(slots, tile_size);
-                    let mut atlas = vec![0u8; w * h * 3];
-                    for (slot, maybe_plane) in planes.into_iter().enumerate() {
-                        if let Some(plane) = maybe_plane {
-                            let (x0, y0, channel) =
-                                radar_core::tile_bundle::packed_slot_position(slot, tile_size);
-                            radar_core::tile_bundle::write_packed_plane(
-                                &mut atlas,
-                                width_of(w),
-                                x0,
-                                y0,
-                                channel,
-                                tile_size,
-                                &plane,
-                            );
-                        }
-                    }
-                    let png = encode_packed_rgb8(&atlas, w, h)?;
-                    Ok(Some(bytes::Bytes::from(png)))
-                })
-                .await
-                .map_err(|e| format!("packed assemble task: {e}"))?
+                let _permit = this
+                    .assembly
+                    .clone()
+                    .acquire_owned()
+                    .await
+                    .map_err(|e| format!("packed assembly closed: {e}"))?;
+                tokio::task::spawn_blocking(move || assemble_rts1(&bundles, slots, (z, x, y)))
+                    .await
+                    .map_err(|e| format!("packed assemble task: {e}"))?
             })
             .await;
 
         match assembled {
-            Ok(Some(png)) => (
-                StatusCode::OK,
-                [
-                    (header::CONTENT_TYPE, "image/png"),
-                    (header::CACHE_CONTROL, TILE_CC),
-                    (header::ACCESS_CONTROL_ALLOW_ORIGIN, "*"),
-                ],
-                png,
-            )
-                .into_response(),
-            Ok(None) => empty_tile(),
+            Ok(Some(png)) => png_tile(png, cc),
+            Ok(None) => empty_tile_with(cc),
             Err(err) if err.as_str() == "slot_not_found" => StatusCode::NOT_FOUND.into_response(),
             Err(err) => {
                 tracing::warn!(rel, err = %err, "s3_rts1_tile_assemble_failed");
@@ -429,18 +472,25 @@ impl S3TileCache {
             .flatten();
         if is_packed {
             match self.get_packed_meta(s3, &pyramid_rel, version).await {
-                Ok(PackedMetaEntry::Rts1 { slots }) => {
+                Ok(PackedMetaEntry::Rts1 { v, gens }) => {
+                    // An older generation than the URL asks for is served, but not as immutable.
+                    let version = version.filter(|_| !older_than_requested(v, version));
                     return self
-                        .serve_rts1(s3, rel, &pyramid_rel, (z, x, y), slots, version)
+                        .serve_rts1(s3, rel, &pyramid_rel, (z, x, y), v, gens, version)
                         .await;
                 }
-                Ok(PackedMetaEntry::Legacy) => {}
+                Ok(PackedMetaEntry::Legacy | PackedMetaEntry::Missing) => {}
                 Err(err) => {
                     tracing::warn!(rel, err = %err, "s3_packed_meta_fetch_failed");
                     return StatusCode::BAD_GATEWAY.into_response();
                 }
             }
         }
+        let cc = if is_packed {
+            packed_cache_control(version)
+        } else {
+            TILE_CC
+        };
         let s3_key = radar_core::object_store::tile_bundle_key_for_rel(&pyramid_rel);
         let (cache, cache_key) = if is_packed && version.is_none() {
             (&self.packed_live, s3_key.clone())
@@ -474,17 +524,8 @@ impl S3TileCache {
 
         match fetched {
             Ok(bundle) => match bundle.get(z, x, y) {
-                Some(png) => (
-                    StatusCode::OK,
-                    [
-                        (header::CONTENT_TYPE, "image/png"),
-                        (header::CACHE_CONTROL, TILE_CC),
-                        (header::ACCESS_CONTROL_ALLOW_ORIGIN, "*"),
-                    ],
-                    png,
-                )
-                    .into_response(),
-                None => empty_tile(),
+                Some(png) => png_tile(png, cc),
+                None => empty_tile_with(cc),
             },
             Err(err) if err.as_str() == "not_found" => StatusCode::NOT_FOUND.into_response(),
             Err(err) => {
@@ -495,9 +536,59 @@ impl S3TileCache {
     }
 }
 
-#[inline]
-fn width_of(w: usize) -> usize {
-    w
+/// True when bucket generation `v` is older than the `?v=` generation the URL asks for.
+fn older_than_requested(v: u64, version: Option<&str>) -> bool {
+    version
+        .and_then(|w| w.parse::<u64>().ok())
+        .is_some_and(|wanted| v < wanted)
+}
+
+/// Immutable caching only for `?v=`-qualified packed URLs; a bare bucket URL can still change.
+fn packed_cache_control(version: Option<&str>) -> &'static str {
+    if version.is_some() {
+        TILE_CC
+    } else {
+        LIVE_PACKED_CC
+    }
+}
+
+fn png_tile(png: impl Into<axum::body::Body>, cc: &'static str) -> Response {
+    (
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, "image/png"),
+            (header::CACHE_CONTROL, cc),
+            (header::ACCESS_CONTROL_ALLOW_ORIGIN, "*"),
+        ],
+        png.into(),
+    )
+        .into_response()
+}
+
+/// Build the RGB8 atlas of one tile from its slot bundles; `None` when every slot is empty.
+fn assemble_rts1(
+    bundles: &[Arc<radar_core::tile_bundle::SlotBundle>],
+    slots: usize,
+    (z, x, y): (u32, u32, u32),
+) -> Result<Option<bytes::Bytes>, String> {
+    let tile_size = bundles[0].tile_size() as usize;
+    let mut atlas: Option<Vec<u8>> = None;
+    let (w, h) = radar_core::tile_bundle::packed_atlas_dims(slots, tile_size);
+    for (slot, sb) in bundles.iter().enumerate() {
+        let Some(plane) = sb
+            .get_plane(z, x, y)
+            .map_err(|e| format!("corrupt slot plane: {e}"))?
+        else {
+            continue;
+        };
+        let atlas = atlas.get_or_insert_with(|| vec![0u8; w * h * 3]);
+        let (x0, y0, channel) = radar_core::tile_bundle::packed_slot_position(slot, tile_size);
+        radar_core::tile_bundle::write_packed_plane(atlas, w, x0, y0, channel, tile_size, &plane);
+    }
+    let Some(atlas) = atlas else {
+        return Ok(None);
+    };
+    Ok(Some(bytes::Bytes::from(encode_packed_rgb8(&atlas, w, h)?)))
 }
 
 /// The static lane router: radar tiles, basemap styles and fonts, imagery, and vector tiles.
@@ -540,13 +631,23 @@ pub fn static_router(tile_dir: PathBuf, basemap_root: PathBuf) -> Router<AppStat
             if let Some(s3) = radar_core::object_store::global().filter(|s| s.read_tiles_s3()) {
                 return Ok::<_, Infallible>(s3_cache.serve(s3, &rel, query.as_deref()).await);
             }
-            let resp = serve.oneshot(req).await?.into_response();
+            let live_packed = rel.starts_with("/packed/")
+                && !query
+                    .as_deref()
+                    .is_some_and(|q| q.split('&').any(|p| p.starts_with("v=")));
+            let mut resp = serve.oneshot(req).await?.into_response();
             if resp.status() == StatusCode::NOT_FOUND
                 && in_complete_pyramid(&complete_cache, &root, &rel).await
             {
-                return Ok::<_, Infallible>(empty_tile());
+                resp = empty_tile();
             }
-            Ok(resp)
+            if live_packed && resp.status().is_success() {
+                resp.headers_mut().insert(
+                    header::CACHE_CONTROL,
+                    HeaderValue::from_static(LIVE_PACKED_CC),
+                );
+            }
+            Ok::<_, Infallible>(resp)
         }
     });
     let styles = with_headers("public, max-age=3600")
@@ -1167,7 +1268,21 @@ mod tests {
     #[test]
     fn packed_meta_parses_rts1_and_legacy() {
         let rts = parse_packed_meta(br#"{"v":2,"slots":["a","b"],"format":"rts1"}"#).unwrap();
-        assert!(matches!(rts, PackedMetaEntry::Rts1 { slots: 2 }));
+        assert_eq!(
+            rts,
+            PackedMetaEntry::Rts1 {
+                v: 2,
+                gens: vec![2, 2]
+            }
+        );
+        let gens = parse_packed_meta(br#"{"v":3,"slots":["a","b"],"gens":[1,3],"format":"rts1"}"#);
+        assert_eq!(
+            gens.unwrap(),
+            PackedMetaEntry::Rts1 {
+                v: 3,
+                gens: vec![1, 3]
+            }
+        );
         let legacy = parse_packed_meta(br#"{"v":1,"slots":["a"]}"#).unwrap();
         assert!(matches!(legacy, PackedMetaEntry::Legacy));
         assert!(parse_packed_meta(br#"{"format":"rts1"}"#).is_err());
@@ -1210,5 +1325,176 @@ mod tests {
         assert_eq!(decoded[0], 15);
         assert_eq!(decoded[1], 77);
         assert_eq!(decoded[2], 0);
+    }
+
+    /// Path-style mock S3 serving GETs from `objects`; counts requests per key.
+    async fn mock_s3(
+        objects: Arc<std::sync::Mutex<std::collections::HashMap<String, Vec<u8>>>>,
+    ) -> &'static radar_core::object_store::S3Store {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let objects = Arc::clone(&objects);
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 16384];
+                    let n = sock.read(&mut buf).await.unwrap_or(0);
+                    let head = String::from_utf8_lossy(&buf[..n]).into_owned();
+                    let target = head.split_whitespace().nth(1).unwrap_or_default();
+                    let key =
+                        percent_encoding::percent_decode_str(target.trim_start_matches("/radar/"))
+                            .decode_utf8_lossy()
+                            .into_owned();
+                    let body = objects.lock().unwrap().get(&key).cloned();
+                    let (status, body) = match body {
+                        Some(b) => ("200 OK", b),
+                        None => ("404 Not Found", Vec::new()),
+                    };
+                    let head = format!(
+                        "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = sock.write_all(head.as_bytes()).await;
+                    let _ = sock.write_all(&body).await;
+                });
+            }
+        });
+        Box::leak(Box::new(
+            radar_core::object_store::S3Store::new(radar_core::object_store::S3Config {
+                endpoint: format!("http://{addr}"),
+                bucket: "radar".into(),
+                access_key_id: "ak".into(),
+                secret_access_key: "sk".into(),
+                region: "us-east-1".into(),
+                prefix: String::new(),
+                read_grids_s3: true,
+                read_tiles_s3: true,
+                grid_dir: PathBuf::from("/data/grids"),
+                tile_dir: PathBuf::from("/data/tiles"),
+            })
+            .unwrap(),
+        ))
+    }
+
+    type Objects = Arc<std::sync::Mutex<std::collections::HashMap<String, Vec<u8>>>>;
+
+    const BUCKET: &str = "packed/radar/b1";
+
+    fn publish(objects: &Objects, v: u64, codes: &[u8]) {
+        let tile = 4usize;
+        let mut map = objects.lock().unwrap();
+        for (slot, &code) in codes.iter().enumerate() {
+            let plane = vec![code; tile * tile];
+            let rts =
+                radar_core::tile_bundle::SlotBundle::encode(tile as u32, &[(3, 1, 2, &plane)])
+                    .unwrap();
+            map.insert(
+                radar_core::object_store::packed_slot_key_for_rel(BUCKET, slot),
+                rts,
+            );
+        }
+        let slots: Vec<String> = (0..codes.len()).map(|i| format!("t{i}")).collect();
+        let meta = serde_json::json!({"v": v, "slots": slots, "format": "rts1"});
+        map.insert(
+            radar_core::object_store::packed_bucket_meta_key_for_rel(BUCKET),
+            serde_json::to_vec(&meta).unwrap(),
+        );
+    }
+
+    async fn body_of(resp: Response) -> (StatusCode, String, Vec<u8>) {
+        let status = resp.status();
+        let cc = resp
+            .headers()
+            .get(header::CACHE_CONTROL)
+            .map(|v| v.to_str().unwrap().to_string())
+            .unwrap_or_default();
+        let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap()
+            .to_vec();
+        (status, cc, body)
+    }
+
+    #[tokio::test]
+    async fn same_slot_rewrite_is_not_served_stale_by_a_warm_replica() {
+        let objects: Objects = Arc::default();
+        let s3 = mock_s3(Arc::clone(&objects)).await;
+        let warm = S3TileCache::with_budget(64 * 1024 * 1024);
+        let rel = format!("/{BUCKET}/3/1/2.png");
+        publish(&objects, 1, &[10]);
+        let (status, _, v1) = body_of(warm.serve(s3, &rel, Some("v=1")).await).await;
+        assert_eq!(status, StatusCode::OK);
+
+        publish(&objects, 2, &[20]);
+        let (_, cc, warm_v2) = body_of(warm.serve(s3, &rel, Some("v=2")).await).await;
+        let cold = S3TileCache::with_budget(64 * 1024 * 1024);
+        let (_, _, cold_v2) = body_of(cold.serve(s3, &rel, Some("v=2")).await).await;
+        assert_ne!(
+            v1, warm_v2,
+            "the rewritten slot must not come from the v1 cache"
+        );
+        assert_eq!(warm_v2, cold_v2, "warm and cold replicas agree");
+        assert_eq!(cc, TILE_CC);
+    }
+
+    #[tokio::test]
+    async fn a_miss_before_publication_is_not_cached_for_the_versioned_url() {
+        let objects: Objects = Arc::default();
+        let s3 = mock_s3(Arc::clone(&objects)).await;
+        let cache =
+            S3TileCache::with_budget_and_miss_ttl(64 * 1024 * 1024, Duration::from_millis(200));
+        let rel = format!("/{BUCKET}/3/1/2.png");
+        let (status, _, _) = body_of(cache.serve(s3, &rel, Some("v=1")).await).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+
+        publish(&objects, 1, &[10]);
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        let (status, _, body) = body_of(cache.serve(s3, &rel, Some("v=1")).await).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(!body.is_empty());
+    }
+
+    #[tokio::test]
+    async fn unversioned_packed_tiles_get_short_http_freshness() {
+        let objects: Objects = Arc::default();
+        let s3 = mock_s3(Arc::clone(&objects)).await;
+        let cache = S3TileCache::with_budget(64 * 1024 * 1024);
+        publish(&objects, 1, &[10]);
+        let (status, cc, _) =
+            body_of(cache.serve(s3, &format!("/{BUCKET}/3/1/2.png"), None).await).await;
+        assert_eq!((status, cc.as_str()), (StatusCode::OK, LIVE_PACKED_CC));
+        let (status, cc, _) =
+            body_of(cache.serve(s3, &format!("/{BUCKET}/3/0/0.png"), None).await).await;
+        assert_eq!(
+            (status, cc.as_str()),
+            (StatusCode::NO_CONTENT, LIVE_PACKED_CC)
+        );
+        let (status, cc, _) = body_of(
+            cache
+                .serve(s3, &format!("/{BUCKET}/3/0/0.png"), Some("v=1"))
+                .await,
+        )
+        .await;
+        assert_eq!((status, cc.as_str()), (StatusCode::NO_CONTENT, TILE_CC));
+    }
+
+    #[test]
+    fn cache_budget_shares_add_up_to_the_configured_total() {
+        assert_eq!(
+            BUDGET_RTB_PCT
+                + BUDGET_RTB_LIVE_PCT
+                + BUDGET_SLOTS_PCT
+                + BUDGET_ASSEMBLED_PCT
+                + BUDGET_ASSEMBLED_LIVE_PCT,
+            100
+        );
+        let cache = S3TileCache::with_budget(256 * 1024 * 1024);
+        let total = cache.immutable.policy().max_capacity().unwrap()
+            + cache.packed_live.policy().max_capacity().unwrap()
+            + cache.slot_bundles.policy().max_capacity().unwrap()
+            + cache.assembled_imm.policy().max_capacity().unwrap()
+            + cache.assembled_live.policy().max_capacity().unwrap();
+        assert!(total <= 256 * 1024 * 1024, "{total}");
     }
 }
