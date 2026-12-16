@@ -78,7 +78,7 @@ fn expected_table() -> Vec<Row> {
             3600,
             None,
             3600,
-            3360,
+            3720,
             "radar-ng-aux",
             json!([]),
         ),
@@ -185,7 +185,7 @@ fn expected_table() -> Vec<Row> {
         (
             "ingest-mrms-hail",
             "IngestMrmsWorkflow",
-            60,
+            120,
             Some(20),
             300,
             360,
@@ -195,7 +195,7 @@ fn expected_table() -> Vec<Row> {
         (
             "ingest-mrms-rotation",
             "IngestMrmsWorkflow",
-            60,
+            120,
             Some(20),
             300,
             360,
@@ -205,7 +205,7 @@ fn expected_table() -> Vec<Row> {
         (
             "ingest-mrms-echo-top",
             "IngestMrmsWorkflow",
-            60,
+            120,
             Some(20),
             300,
             360,
@@ -311,7 +311,12 @@ fn all_schedules_matches_spec_table_in_order() {
         assert_eq!(def.execution_timeout_s, *timeout, "{id} timeout");
         assert_eq!(def.task_queue, *queue, "{id} queue");
         assert_eq!(Value::Array(def.args.clone()), *args, "{id} args");
-        assert_eq!(def.overlap, OverlapPolicy::Skip, "{id} overlap");
+        let want_overlap = if def.id == "ingest-lightning" {
+            OverlapPolicy::BufferOne
+        } else {
+            OverlapPolicy::Skip
+        };
+        assert_eq!(def.overlap, want_overlap, "{id} overlap");
         assert!(!def.pause_on_failure, "{id} pause_on_failure");
     }
 }
