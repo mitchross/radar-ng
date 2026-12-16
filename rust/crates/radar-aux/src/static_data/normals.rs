@@ -150,10 +150,11 @@ pub struct DayNormal {
 }
 
 /// An opened, complete normals store (local disk or S3 read-through).
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Normals {
     dir: PathBuf,
-    s3_backed: bool,
+    /// Set when the marker came from S3; the arrays are then read by range from there too.
+    s3: Option<&'static radar_core::object_store::S3Store>,
     /// The marker contents.
     pub meta: NormalsMeta,
 }
@@ -166,18 +167,26 @@ impl Normals {
     /// The store under `state_dir` (or S3 `static/normals/` when local files are absent), or `None`
     /// until the marker exists.
     pub fn open(state_dir: &Path) -> io::Result<Option<Normals>> {
+        Self::open_in(state_dir, radar_core::object_store::global())
+    }
+
+    /// [`Self::open`] with an explicit object store.
+    pub fn open_in(
+        state_dir: &Path,
+        store: Option<&'static radar_core::object_store::S3Store>,
+    ) -> io::Result<Option<Normals>> {
         let dir = store_dir(state_dir);
-        let (bytes, s3_backed) = match fs::read(dir.join(META_FILE)) {
-            Ok(b) => (b, false),
+        let (bytes, s3) = match fs::read(dir.join(META_FILE)) {
+            Ok(b) => (b, None),
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                let Some(s3) = radar_core::object_store::global() else {
+                let Some(s3) = store else {
                     return Ok(None);
                 };
                 let key = format!("{NORMALS_DIR}/{META_FILE}");
                 let Some(b) = s3.get_blocking(&key).map_err(io::Error::other)? else {
                     return Ok(None);
                 };
-                (b, true)
+                (b, Some(s3))
             }
             Err(e) => return Err(e),
         };
@@ -186,55 +195,46 @@ impl Normals {
         if meta.version != FORMAT_VERSION || meta.days != DAYS {
             return Ok(None);
         }
-        Ok(Some(Normals {
-            dir,
-            s3_backed,
-            meta,
-        }))
+        Ok(Some(Normals { dir, s3, meta }))
+    }
+
+    /// `len` bytes of `var`'s array from byte `off`, from S3 or the local file.
+    fn read_span(&self, var: Var, off: u64, len: usize) -> io::Result<Vec<u8>> {
+        if let Some(s3) = self.s3 {
+            let key = format!("{NORMALS_DIR}/{}", var.file());
+            return s3
+                .get_range_blocking(&key, off, len)
+                .map_err(io::Error::other)?
+                .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("missing {key}")));
+        }
+        use std::os::unix::fs::FileExt;
+        let f = File::open(self.dir.join(var.file()))?;
+        let mut buf = vec![0u8; len];
+        f.read_exact_at(&mut buf, off)?;
+        Ok(buf)
     }
 
     fn read_cells(&self, var: Var, day: usize, cells: &[(usize, usize)]) -> io::Result<Vec<i16>> {
         let g = &self.meta.grid;
-        if self.s3_backed {
-            if cells.is_empty() {
-                return Ok(Vec::new());
-            }
-            let s3 = radar_core::object_store::global()
-                .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "S3 store unavailable"))?;
-            let key = format!("{NORMALS_DIR}/{}", var.file());
-            let mut min_off = u64::MAX;
-            let mut max_end = 0u64;
-            for &(r, c) in cells {
-                let off = day as u64 * g.plane_bytes() + ((r * g.cols + c) * 2) as u64;
-                min_off = min_off.min(off);
-                max_end = max_end.max(off + 2);
-            }
-            let span = (max_end - min_off) as usize;
-            let buf = s3
-                .get_range_blocking(&key, min_off, span)
-                .map_err(io::Error::other)?
-                .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("missing {key}")))?;
-            return cells
-                .iter()
-                .map(|&(r, c)| {
-                    let off = day as u64 * g.plane_bytes() + ((r * g.cols + c) * 2) as u64;
-                    let idx = (off - min_off) as usize;
-                    let pair: [u8; 2] = buf[idx..idx + 2]
-                        .try_into()
-                        .map_err(|_| io::Error::new(io::ErrorKind::UnexpectedEof, "short cell"))?;
-                    Ok(i16::from_le_bytes(pair))
-                })
-                .collect();
-        }
-        use std::os::unix::fs::FileExt;
-        let f = File::open(self.dir.join(var.file()))?;
+        let offset =
+            |(r, c): (usize, usize)| day as u64 * g.plane_bytes() + ((r * g.cols + c) * 2) as u64;
+        let (Some(min_off), Some(max_off)) = (
+            cells.iter().map(|&rc| offset(rc)).min(),
+            cells.iter().map(|&rc| offset(rc)).max(),
+        ) else {
+            return Ok(Vec::new());
+        };
+        // One read covering every cell: a few rows at most.
+        let buf = self.read_span(var, min_off, (max_off + 2 - min_off) as usize)?;
         cells
             .iter()
-            .map(|&(r, c)| {
-                let mut b = [0u8; 2];
-                let off = day as u64 * g.plane_bytes() + ((r * g.cols + c) * 2) as u64;
-                f.read_exact_at(&mut b, off)?;
-                Ok(i16::from_le_bytes(b))
+            .map(|&rc| {
+                let idx = (offset(rc) - min_off) as usize;
+                let pair: [u8; 2] = buf
+                    .get(idx..idx + 2)
+                    .and_then(|b| b.try_into().ok())
+                    .ok_or_else(|| io::Error::new(io::ErrorKind::UnexpectedEof, "short cell"))?;
+                Ok(i16::from_le_bytes(pair))
             })
             .collect()
     }
@@ -276,11 +276,12 @@ impl Normals {
 
     /// One day plane of `var`, row-major, south first.
     pub fn plane(&self, var: Var, date: NaiveDate) -> io::Result<Vec<i16>> {
-        use std::os::unix::fs::FileExt;
         let g = &self.meta.grid;
-        let f = File::open(self.dir.join(var.file()))?;
-        let mut buf = vec![0u8; g.plane_bytes() as usize];
-        f.read_exact_at(&mut buf, day_index(date) as u64 * g.plane_bytes())?;
+        let buf = self.read_span(
+            var,
+            day_index(date) as u64 * g.plane_bytes(),
+            g.plane_bytes() as usize,
+        )?;
         Ok(buf
             .as_chunks::<2>()
             .0

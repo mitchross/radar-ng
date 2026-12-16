@@ -558,3 +558,151 @@ fn full_build_from_real_files() {
         }
     }
 }
+
+/// Objects of a writable path-style mock S3 (bucket `radar`), by key.
+type Objects = Arc<std::sync::Mutex<BTreeMap<String, Vec<u8>>>>;
+
+/// Mock S3 with GET (and `Range`), HEAD and PUT. `truncate_puts` stores one byte less, like a
+/// broken upload, so size checks have something to catch.
+async fn s3_server(
+    objects: Objects,
+    truncate_puts: bool,
+) -> &'static radar_core::object_store::S3Store {
+    async fn handle(
+        State((objects, truncate)): State<(Objects, bool)>,
+        method: axum::http::Method,
+        uri: axum::http::Uri,
+        headers: HeaderMap,
+        body: axum::body::Bytes,
+    ) -> axum::response::Response {
+        let key = uri.path().trim_start_matches("/radar/").to_string();
+        let mut map = objects.lock().unwrap();
+        if method == axum::http::Method::PUT {
+            let keep = body.len() - usize::from(truncate && !body.is_empty());
+            map.insert(key, body[..keep].to_vec());
+            return StatusCode::OK.into_response();
+        }
+        let Some(obj) = map.get(&key) else {
+            return StatusCode::NOT_FOUND.into_response();
+        };
+        match headers
+            .get(header::RANGE)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.strip_prefix("bytes="))
+            .and_then(|r| r.split_once('-'))
+        {
+            Some((a, b)) => {
+                let (a, b): (usize, usize) = (a.parse().unwrap(), b.parse().unwrap());
+                (
+                    StatusCode::PARTIAL_CONTENT,
+                    obj[a..=b.min(obj.len() - 1)].to_vec(),
+                )
+                    .into_response()
+            }
+            None => (StatusCode::OK, obj.clone()).into_response(),
+        }
+    }
+    let app = Router::new()
+        .fallback(handle)
+        .with_state((objects, truncate_puts));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    Box::leak(Box::new(
+        radar_core::object_store::S3Store::new(radar_core::object_store::S3Config {
+            endpoint: format!("http://{addr}"),
+            bucket: "radar".into(),
+            access_key_id: "ak".into(),
+            secret_access_key: "sk".into(),
+            region: "us-east-1".into(),
+            prefix: String::new(),
+            read_grids_s3: true,
+            read_tiles_s3: true,
+            grid_dir: "/data/grids".into(),
+            tile_dir: "/data/tiles".into(),
+        })
+        .unwrap(),
+    ))
+}
+
+fn small_store(state_dir: &std::path::Path) -> normals::NormalsMeta {
+    let grid = normals::GridSpec {
+        rows: ROWS,
+        cols: COLS,
+        lat0: f64::from(LAT0),
+        lon0: f64::from(LON0),
+        step: 1.0 / 24.0,
+    };
+    normals::write_store(state_dir, grid, |var, day, r, c| {
+        let base = if var == Var::Tmax { 200 } else { 100 };
+        (base + day + 10 * r + c) as i16
+    })
+    .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn s3_backed_store_reads_points_and_planes_without_local_files() {
+    let objects: Objects = Arc::default();
+    let s3 = s3_server(Arc::clone(&objects), false).await;
+    let local = tempfile::tempdir().unwrap();
+    let meta = small_store(local.path());
+    radar_aux::static_data::mirror_normals(s3, local.path(), &meta)
+        .await
+        .unwrap();
+    assert_eq!(
+        objects.lock().unwrap().len(),
+        3,
+        "both arrays and the marker"
+    );
+
+    let volumeless = tempfile::tempdir().unwrap();
+    let (local_n, s3_n) = tokio::task::spawn_blocking({
+        let (l, v) = (local.path().to_path_buf(), volumeless.path().to_path_buf());
+        move || {
+            (
+                Normals::open_in(&l, None).unwrap().unwrap(),
+                Normals::open_in(&v, Some(s3))
+                    .unwrap()
+                    .expect("marker in S3"),
+            )
+        }
+    })
+    .await
+    .unwrap();
+    let date = NaiveDate::from_ymd_opt(2026, 3, 1).unwrap();
+    let (lat, lon) = (f64::from(LAT0) + 1.0 / 24.0, f64::from(LON0) + 2.0 / 24.0);
+    let got = tokio::task::spawn_blocking(move || {
+        (
+            s3_n.point(lat, lon, date).unwrap(),
+            s3_n.plane(Var::Tmax, date).unwrap(),
+            local_n.point(lat, lon, date).unwrap(),
+            local_n.plane(Var::Tmax, date).unwrap(),
+        )
+    })
+    .await
+    .unwrap();
+    assert_eq!(got.0, got.2);
+    // Row 1, col 2 on day index 60: 200 + 60 + 10 + 2 tenths.
+    assert_eq!(got.0.unwrap().high_c, 27.2);
+    assert_eq!(got.1, got.3);
+    assert_eq!(got.1.len(), ROWS * COLS);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn mirror_fails_and_skips_the_marker_when_an_array_lands_short() {
+    let objects: Objects = Arc::default();
+    let s3 = s3_server(Arc::clone(&objects), true).await;
+    let local = tempfile::tempdir().unwrap();
+    let meta = small_store(local.path());
+    let err = radar_aux::static_data::mirror_normals(s3, local.path(), &meta)
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("expected"), "{err}");
+    let keys: Vec<String> = objects.lock().unwrap().keys().cloned().collect();
+    assert!(
+        !keys.iter().any(|k| k.ends_with(normals::META_FILE)),
+        "{keys:?}"
+    );
+}

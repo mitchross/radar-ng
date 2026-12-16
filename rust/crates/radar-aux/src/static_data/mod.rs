@@ -184,39 +184,60 @@ pub fn build_normals(
     Ok(meta)
 }
 
-async fn mirror_normals_to_s3(state_dir: &std::path::Path) {
+/// Mirror the store to S3. Fails when S3 is authoritative (`RADAR_GRIDS_READ_S3=1`), since
+/// volumeless readers then see only what S3 holds; otherwise a failure is only logged.
+async fn mirror_normals_to_s3(state_dir: &std::path::Path, meta: &NormalsMeta) -> io::Result<()> {
     let Some(s3) = radar_core::object_store::global() else {
-        return;
+        return Ok(());
     };
-    let meta_key = format!("{}/{}", normals::NORMALS_DIR, normals::META_FILE);
-    if s3.head(&meta_key).await.ok().flatten().is_some() {
-        return;
+    match mirror_normals(s3, state_dir, meta).await {
+        Err(err) if !s3.read_grids_s3() => {
+            tracing::warn!(err = %err, "normals_s3_mirror_failed");
+            Ok(())
+        }
+        res => res,
     }
+}
+
+/// Upload each array S3 lacks or holds at the wrong size, check both sizes, then the marker.
+pub async fn mirror_normals(
+    s3: &radar_core::object_store::S3Store,
+    state_dir: &std::path::Path,
+    meta: &NormalsMeta,
+) -> io::Result<()> {
     let dir = normals::store_dir(state_dir);
+    let want = meta.grid.file_bytes();
+    let size = |key: String| async move {
+        s3.head(&key)
+            .await
+            .map(|h| h.map(|m| m.size))
+            .map_err(|e| io::Error::other(format!("S3 HEAD {key}: {e:#}")))
+    };
     for var in Var::ALL {
-        let file_name = var.file();
-        let key = format!("{}/{}", normals::NORMALS_DIR, file_name);
-        if s3.head(&key).await.ok().flatten().is_some() {
+        let key = format!("{}/{}", normals::NORMALS_DIR, var.file());
+        if size(key.clone()).await? == Some(want) {
             continue;
         }
-        match tokio::fs::read(dir.join(&file_name)).await {
-            Ok(bytes) => {
-                if let Err(err) = s3.put(&key, &bytes, "application/octet-stream").await {
-                    tracing::warn!(key, err = %err, "normals_s3_mirror_failed");
-                    return;
-                }
-            }
-            Err(err) => {
-                tracing::warn!(file = file_name, err = %err, "normals_s3_mirror_read_failed");
-                return;
-            }
+        let bytes = tokio::fs::read(dir.join(var.file())).await?;
+        s3.put(&key, &bytes, "application/octet-stream")
+            .await
+            .map_err(|e| io::Error::other(format!("S3 PUT {key}: {e:#}")))?;
+        let got = size(key.clone()).await?;
+        if got != Some(want) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("S3 {key} holds {got:?} bytes, expected {want}"),
+            ));
         }
     }
-    if let Ok(meta_bytes) = tokio::fs::read(dir.join(normals::META_FILE)).await
-        && let Err(err) = s3.put(&meta_key, &meta_bytes, "application/json").await
-    {
-        tracing::warn!(key = meta_key, err = %err, "normals_s3_mirror_meta_failed");
+    let meta_key = format!("{}/{}", normals::NORMALS_DIR, normals::META_FILE);
+    if size(meta_key.clone()).await?.is_none() {
+        let meta_bytes = tokio::fs::read(dir.join(normals::META_FILE)).await?;
+        s3.put(&meta_key, &meta_bytes, "application/json")
+            .await
+            .map_err(|e| io::Error::other(format!("S3 PUT {meta_key}: {e:#}")))?;
     }
+    Ok(())
 }
 
 /// `static_data_ensure`: build `product` if its marker is missing, else do nothing.
@@ -230,8 +251,16 @@ pub async fn ensure_static_data(
         return Err(StaticDataError::UnknownProduct(product.to_owned()));
     }
     let io_err = |e| StaticDataError::Io(PRODUCT_NORMALS, e);
-    if let Some(n) = Normals::open(&config.state_dir).map_err(io_err)? {
-        mirror_normals_to_s3(&config.state_dir).await;
+    // `open` may wait on S3 retries; keep it off the async workers.
+    let dir = config.state_dir.clone();
+    let opened = tokio::task::spawn_blocking(move || Normals::open(&dir))
+        .await
+        .map_err(|e| StaticDataError::Join(e.to_string()))?
+        .map_err(io_err)?;
+    if let Some(n) = opened {
+        mirror_normals_to_s3(&config.state_dir, &n.meta)
+            .await
+            .map_err(io_err)?;
         return Ok(StaticDataResult {
             product: product.into(),
             outcome: "present".into(),
@@ -255,7 +284,9 @@ pub async fn ensure_static_data(
     .await
     .map_err(|e| StaticDataError::Join(e.to_string()))?
     .map_err(io_err)?;
-    mirror_normals_to_s3(&config.state_dir).await;
+    mirror_normals_to_s3(&config.state_dir, &meta)
+        .await
+        .map_err(io_err)?;
     tracing::info!(bytes = meta.bytes, "normals_built");
     Ok(StaticDataResult {
         product: product.into(),
