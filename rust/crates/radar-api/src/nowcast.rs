@@ -292,7 +292,6 @@ async fn compute_nowcast_point(
             .map(str::to_string);
         requests.push((py_str(ts), grid_key));
     }
-    struct Unavailable(PointResult);
     let state_cl = state.clone();
     let built = state
         .nowcast_cache
@@ -300,7 +299,13 @@ async fn compute_nowcast_point(
             let dir = state_cl.config.grid_dir.clone();
             let anchor = parse_iso_as_utc(&run_id);
             let meta_cache = state_cl.grid_meta_cache.clone();
+            // Distinct cold points share this bound, so they can't fill the blocking pool.
+            let _permit = cold_point_permits()
+                .acquire()
+                .await
+                .map_err(|_| NotCached::Unavailable(warming_up(layer)))?;
 
+            let leads = requests.len();
             let mut set = tokio::task::JoinSet::new();
             for (idx, (ts, key)) in requests.into_iter().enumerate() {
                 let d = dir.clone();
@@ -325,47 +330,19 @@ async fn compute_nowcast_point(
                 anchor.and_then(|t| point_class(&class_dir, &input_layer(), t, glat, glon))
             });
 
-            let mut indexed: Vec<(usize, Value)> = Vec::new();
+            // A failed job leaves its slot empty, so later leads keep their own timestamps.
+            let mut samples: Vec<Option<Value>> = vec![None; leads];
             while let Some(res) = set.join_next().await {
-                if let Ok(pair) = res {
-                    indexed.push(pair);
+                if let Ok((idx, sample)) = res {
+                    samples[idx] = Some(sample);
                 }
             }
-            indexed.sort_by_key(|(idx, _)| *idx);
-            let samples: Vec<Value> = indexed.into_iter().map(|(_, v)| v).collect();
             let class = class_task.await.ok().flatten();
-
-            let mut points: Vec<Value> = Vec::new();
-            let mut missing = 0usize;
-            let mut out_of_bounds = 0usize;
-            let mut sample_iter = samples.into_iter();
-            for frame in frames.iter().filter(|f| {
-                f.as_object()
-                    .is_some_and(|o| o.get("timestamp").is_some_and(|t| !is_falsy(t)))
-            }) {
-                let Some(sample) = sample_iter.next() else {
-                    break;
-                };
-                let obj = frame.as_object().expect("filtered to objects");
-                if sample.get("ok") != Some(&Value::Bool(true)) {
-                    missing += 1;
-                    if sample.get("reason") == Some(&json!("out_of_bounds")) {
-                        out_of_bounds += 1;
-                    }
-                    continue;
-                }
-                let dbz = sample.get("value").and_then(Value::as_f64);
-                let mut point = json!({
-                    "timestamp": py_str(obj.get("timestamp").unwrap_or(&Value::Null)),
-                    "lead_minutes": obj.get("lead_minutes").cloned().unwrap_or(Value::Null),
-                    "dbz": dbz,
-                    "precipitation_mm_h": dbz.map_or_default(dbz_to_rain_rate),
-                });
-                if let Some(class) = class {
-                    point["precip_class"] = json!(class);
-                }
-                points.push(point);
-            }
+            let Assembled {
+                points,
+                missing,
+                out_of_bounds,
+            } = assemble_points(&frames, samples, class);
 
             if points.is_empty() {
                 let reason = if out_of_bounds > 0 && out_of_bounds == missing {
@@ -373,7 +350,7 @@ async fn compute_nowcast_point(
                 } else {
                     "grids_warming_up"
                 };
-                return Err(Unavailable(PointResult {
+                return Err(NotCached::Unavailable(PointResult {
                     body: json!({
                         "status": "unavailable",
                         "reason": reason,
@@ -403,7 +380,12 @@ async fn compute_nowcast_point(
                 "longitude": glon,
                 "points": points,
             });
-            Ok::<_, Unavailable>(respond::encode(&body))
+            let encoded = respond::encode(&body);
+            // Leads that failed for a reason other than the point's position may come back.
+            if missing > out_of_bounds {
+                return Err(NotCached::Incomplete(encoded));
+            }
+            Ok::<_, NotCached>(encoded)
         })
         .await;
 
@@ -412,10 +394,97 @@ async fn compute_nowcast_point(
             encoded,
             max_age: 30,
         }),
-        Err(arc_err) => Ok(PointOutcome::Static(PointResult {
-            body: arc_err.0.body.clone(),
-            max_age: arc_err.0.max_age,
-        })),
+        Err(err) => Ok(match err.as_ref() {
+            NotCached::Incomplete(encoded) => PointOutcome::Ready {
+                encoded: encoded.clone(),
+                max_age: 15,
+            },
+            NotCached::Unavailable(res) => PointOutcome::Static(PointResult {
+                body: res.body.clone(),
+                max_age: res.max_age,
+            }),
+        }),
+    }
+}
+
+/// A nowcast point body that must not enter the point cache.
+enum NotCached {
+    Unavailable(PointResult),
+    /// Some leads failed for a reason that may clear up.
+    Incomplete(Bytes),
+}
+
+fn warming_up(layer: &Value) -> PointResult {
+    PointResult {
+        body: json!({
+            "status": "unavailable",
+            "reason": "grids_warming_up",
+            "issued_at": layer.get("run_id").cloned().unwrap_or(Value::Null),
+            "points": [],
+        }),
+        max_age: 15,
+    }
+}
+
+/// Cold point computations that may sample at once, across all points.
+fn cold_point_permits() -> &'static tokio::sync::Semaphore {
+    static PERMITS: std::sync::OnceLock<tokio::sync::Semaphore> = std::sync::OnceLock::new();
+    PERMITS.get_or_init(|| {
+        let n = radar_core::env::var("NOWCAST_POINT_COLD_CONCURRENCY")
+            .and_then(|v| v.trim().parse::<usize>().ok())
+            .filter(|&n| n > 0)
+            .unwrap_or(4);
+        tokio::sync::Semaphore::new(n)
+    })
+}
+
+struct Assembled {
+    points: Vec<Value>,
+    missing: usize,
+    out_of_bounds: usize,
+}
+
+/// Pair each timestamped frame with the sample at its own index; `None` counts as missing.
+fn assemble_points(
+    frames: &[Value],
+    samples: Vec<Option<Value>>,
+    class: Option<&'static str>,
+) -> Assembled {
+    let mut points: Vec<Value> = Vec::new();
+    let mut missing = 0usize;
+    let mut out_of_bounds = 0usize;
+    let timestamped = frames
+        .iter()
+        .filter_map(Value::as_object)
+        .filter(|o| o.get("timestamp").is_some_and(|t| !is_falsy(t)));
+    for (obj, sample) in timestamped.zip(samples) {
+        let Some(sample) = sample else {
+            missing += 1;
+            continue;
+        };
+        if sample.get("ok") != Some(&Value::Bool(true)) {
+            missing += 1;
+            if sample.get("reason") == Some(&json!("out_of_bounds")) {
+                out_of_bounds += 1;
+            }
+            continue;
+        }
+        let dbz = sample.get("value").and_then(Value::as_f64);
+        let mut point = json!({
+            "timestamp": py_str(obj.get("timestamp").unwrap_or(&Value::Null)),
+            "lead_minutes": obj.get("lead_minutes").cloned().unwrap_or(Value::Null),
+            "dbz": dbz,
+            "precipitation_mm_h": dbz.map_or_default(dbz_to_rain_rate),
+        });
+        if let Some(class) = class {
+            point["precip_class"] = json!(class);
+        }
+        points.push(point);
+    }
+    Assembled {
+        points,
+        missing,
+        out_of_bounds,
     }
 }
 
@@ -809,6 +878,29 @@ mod tests {
     #[test]
     fn class_names_match_the_tiles() {
         assert_eq!(CLASS_NAMES, radar_tiler::typed::TYPE_CLASSES);
+    }
+
+    #[test]
+    fn a_failed_middle_lead_keeps_later_leads_on_their_own_timestamps() {
+        let frames = vec![
+            json!({"timestamp": "t0", "lead_minutes": 0}),
+            json!({"timestamp": "t5", "lead_minutes": 5}),
+            json!({"timestamp": "t10", "lead_minutes": 10}),
+        ];
+        let ok = |v: f64| Some(json!({"ok": true, "value": v}));
+        let got = assemble_points(&frames, vec![ok(20.0), None, ok(40.0)], None);
+        let stamps: Vec<(&str, f64)> = got
+            .points
+            .iter()
+            .map(|p| (p["timestamp"].as_str().unwrap(), p["dbz"].as_f64().unwrap()))
+            .collect();
+        assert_eq!(stamps, [("t0", 20.0), ("t10", 40.0)]);
+        assert_eq!((got.missing, got.out_of_bounds), (1, 0));
+
+        let oob = Some(json!({"ok": false, "reason": "out_of_bounds"}));
+        let got = assemble_points(&frames, vec![oob.clone(), oob, ok(1.0)], Some("snow"));
+        assert_eq!((got.missing, got.out_of_bounds), (2, 2));
+        assert_eq!(got.points[0]["precip_class"], json!("snow"));
     }
 
     #[test]
