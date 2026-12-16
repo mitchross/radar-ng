@@ -582,6 +582,10 @@ async fn run_open_meteo_pool(cfg: WorkerConfig) -> anyhow::Result<()> {
     let options = WorkerOptions::new(cfg.task_queue.clone())
         .register_activities(OpenMeteoActivities::new(OpenMeteoConfig::from_env()))
         .deployment_options(deployment_options(&cfg))
+        .tuner(tuner(&cfg))
+        .activity_task_poller_behavior(PollerBehavior::SimpleMaximum(
+            cfg.max_concurrent_activity_polls,
+        ))
         .graceful_shutdown_period(OPEN_METEO_GRACEFUL_SHUTDOWN)
         .build();
     let mut worker =

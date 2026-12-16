@@ -16,7 +16,7 @@ use radar_types::payloads::mrms::{
     ProcessFrameResult,
 };
 
-use crate::common::{self, child_dirs, elapsed_s, processed_set, remove_timestamp_dir};
+use crate::common::{self, child_dirs, elapsed_s, processed_set};
 use crate::ctx::{self, IngestCtx};
 use crate::heartbeat::{self, Heartbeat};
 use crate::scratch::{ActivityInfo, ScratchDir};
@@ -475,14 +475,26 @@ pub async fn cleanup(ctx: &IngestCtx, input: &CleanupInput) -> anyhow::Result<Cl
                     candidates.extend(child_dirs(&entry, |_| true)?);
                 }
             }
+            let mut expired: Vec<(PathBuf, String)> = Vec::new();
             for dir in candidates {
                 let name = dir
                     .file_name()
                     .and_then(|n| n.to_str())
                     .unwrap_or_default()
                     .to_string();
-                tile_dirs_removed +=
-                    remove_timestamp_dir(&cfg.paths.state_dir, &layer, &dir, &name, cutoff)?;
+                if let Some(ts) = radar_core::time::parse_iso_as_utc(&name)
+                    && ts < cutoff
+                {
+                    expired.push((dir, name));
+                }
+            }
+            if !expired.is_empty() {
+                let timestamps: Vec<&str> = expired.iter().map(|(_, n)| n.as_str()).collect();
+                radar_core::manifest::remove_frames(&cfg.paths.state_dir, &layer, &timestamps)?;
+                for (dir, _) in expired {
+                    std::fs::remove_dir_all(dir)?;
+                    tile_dirs_removed += 1;
+                }
             }
         }
         let packed_removed = crate::packed::cleanup_observation_buckets(

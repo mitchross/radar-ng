@@ -291,22 +291,31 @@ fn extract_latest_window(bytes: &[u8], var: HrrrVar) -> Option<DecodedMessage> {
     }
 }
 
-/// Extract only the south-up cell values of a secondary HRRR variable, dropping its duplicate
-/// `lat_mesh`/`lon_mesh` (~30 MiB per variable) immediately after decoding.
+/// Extract only the south-up cell values of a secondary HRRR variable without computing its
+/// duplicate ~30 MiB `lat_mesh`/`lon_mesh`.
 fn extract_values(bytes: &[u8], var: HrrrVar, height: usize, width: usize) -> Option<Vec<f32>> {
-    let msg = extract(bytes, var)?;
-    if msg.grid.height != height || msg.grid.width != width {
-        tracing::warn!(
-            var = var.key(),
-            got_h = msg.grid.height,
-            got_w = msg.grid.width,
-            expected_h = height,
-            expected_w = width,
-            "hrrr_grid_shape_mismatch"
-        );
-        return None;
+    match radar_grib::find_message_values(bytes, &var.selector()) {
+        Ok(Some(mut dv)) => {
+            dv.ensure_south_up();
+            if dv.height != height || dv.width != width {
+                tracing::warn!(
+                    var = var.key(),
+                    got_h = dv.height,
+                    got_w = dv.width,
+                    expected_h = height,
+                    expected_w = width,
+                    "hrrr_grid_shape_mismatch"
+                );
+                return None;
+            }
+            Some(dv.values)
+        }
+        Ok(None) => None,
+        Err(err) => {
+            tracing::warn!(err = %err, matched = var.key(), "extract_failed");
+            None
+        }
     }
-    Some(msg.grid.values)
 }
 
 /// Process one forecast hour's GRIB file (spec §12.2). Returns the layers
@@ -328,7 +337,7 @@ pub fn process_hour_sync(
     let (src_h, src_w) = (refc.grid.height, refc.grid.width);
     let (x, y) = (x.clone(), y.clone());
     let (lats_t, lons_t) = target_axes(&refc.grid, cfg.hrrr_grid_dump_step_deg)?;
-    let resampler = Resampler::new(&crs, &x, &y, src_h, src_w, &lats_t, &lons_t)?;
+    let resampler = Resampler::cached(&crs, &x, &y, src_h, src_w, &lats_t, &lons_t)?;
     let enabled = |name: &str| cfg.hrrr_enabled_layers.iter().any(|l| l == name);
     let dump = |layer: &str, data: &[f32], unit: &str| {
         let resampled = resampler.resample(data);
@@ -345,14 +354,23 @@ pub fn process_hour_sync(
         .then(|| extract_values(bytes, HrrrVar::Rh2m, src_h, src_w))
         .flatten();
     let u10_vals = (enabled("feels-like") || enabled("wind") || enabled("nice-day"))
-        .then(|| {
-            let msg = extract(bytes, HrrrVar::U10)?;
-            if msg.grid.height != src_h || msg.grid.width != src_w {
-                return None;
-            }
-            let uv_rel = msg.uv_grid_relative();
-            Some((msg.grid.values, uv_rel))
-        })
+        .then(
+            || match radar_grib::find_message_values(bytes, &HrrrVar::U10.selector()) {
+                Ok(Some(mut dv)) => {
+                    dv.ensure_south_up();
+                    if dv.height != src_h || dv.width != src_w {
+                        return None;
+                    }
+                    let uv_rel = dv.uv_grid_relative();
+                    Some((dv.values, uv_rel))
+                }
+                Ok(None) => None,
+                Err(err) => {
+                    tracing::warn!(err = %err, matched = HrrrVar::U10.key(), "extract_failed");
+                    None
+                }
+            },
+        )
         .flatten();
     let v10_vals = (enabled("feels-like") || enabled("wind") || enabled("nice-day"))
         .then(|| extract_values(bytes, HrrrVar::V10, src_h, src_w))

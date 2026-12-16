@@ -164,6 +164,19 @@ pub struct Grid {
     pub geo: GridGeo,
 }
 
+/// Swaps rows top<->bottom in place for any row-major `width * height` slice.
+pub fn flip_slice_rows<T>(data: &mut [T], width: usize, height: usize) {
+    if width == 0 || height < 2 {
+        return;
+    }
+    for r in 0..height / 2 {
+        let a = r * width;
+        let b = (height - 1 - r) * width;
+        let (head, tail) = data.split_at_mut(b);
+        head[a..a + width].swap_with_slice(&mut tail[..width]);
+    }
+}
+
 impl Grid {
     #[inline]
     pub fn at(&self, row: usize, col: usize) -> f32 {
@@ -173,13 +186,8 @@ impl Grid {
     /// Flip rows (north<->south) in place, including axes/meshes, mirroring the Python
     /// "flip when lats[0] > lats[-1]" / "source_y[0] > source_y[-1]" normalisation.
     pub fn flip_rows(&mut self) {
-        let w = self.width;
-        for r in 0..self.height / 2 {
-            let (a, b) = (r * w, (self.height - 1 - r) * w);
-            for c in 0..w {
-                self.values.swap(a + c, b + c);
-            }
-        }
+        let (w, h) = (self.width, self.height);
+        flip_slice_rows(&mut self.values, w, h);
         match &mut self.geo {
             GridGeo::Regular { lats, .. } => lats.reverse(),
             GridGeo::Projected {
@@ -189,14 +197,8 @@ impl Grid {
                 ..
             } => {
                 y.reverse();
-                for m in [lat_mesh, lon_mesh] {
-                    for r in 0..self.height / 2 {
-                        let (a, b) = (r * w, (self.height - 1 - r) * w);
-                        for c in 0..w {
-                            m.swap(a + c, b + c);
-                        }
-                    }
-                }
+                flip_slice_rows(lat_mesh, w, h);
+                flip_slice_rows(lon_mesh, w, h);
             }
         }
     }

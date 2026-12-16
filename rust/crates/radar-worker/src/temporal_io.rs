@@ -1,7 +1,9 @@
 //! Temporal client adapters for the sibling crates' abstractions: the nowcast kicker and the WatchStorm
 //! signaler. The sibling crates have no Temporal types, so the worker implements their traits here.
 
-use std::time::Duration;
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use anyhow::Context;
 use async_trait::async_trait;
@@ -15,6 +17,7 @@ use temporalio_client::{
     WorkflowSignalOptions,
     schedules::{ScheduleOverlapPolicy, TriggerScheduleOptions},
 };
+use tokio::sync::Mutex;
 
 use crate::workflows::watch_storm::WatchStormWorkflow;
 
@@ -68,22 +71,43 @@ impl NowcastKicker for ScheduleKicker {
     }
 }
 
+const WATCH_LIST_TTL: Duration = Duration::from_secs(5);
+const WATCH_CENTER_TTL: Duration = Duration::from_secs(15);
+
+#[derive(Default)]
+struct WatchSignalerCache {
+    watches: Option<(Instant, Vec<String>)>,
+    centers: HashMap<String, (Instant, Option<WatchCenter>)>,
+}
+
 /// Lists, queries and signals WatchStorm executions over the Temporal client.
 #[derive(Clone)]
 pub struct TemporalWatchSignaler {
     client: Client,
+    cache: Arc<Mutex<WatchSignalerCache>>,
 }
 
 impl TemporalWatchSignaler {
     /// Wrap a connected client.
     pub fn new(client: Client) -> Self {
-        Self { client }
+        Self {
+            client,
+            cache: Arc::new(Mutex::new(WatchSignalerCache::default())),
+        }
     }
 }
 
 #[async_trait]
 impl WatchSignaler for TemporalWatchSignaler {
     async fn list_running_watches(&self) -> anyhow::Result<Vec<String>> {
+        {
+            let guard = self.cache.lock().await;
+            if let Some((fetched_at, ids)) = &guard.watches
+                && fetched_at.elapsed() < WATCH_LIST_TTL
+            {
+                return Ok(ids.clone());
+            }
+        }
         let mut stream = self
             .client
             .list_workflows(RUNNING_WATCHES_QUERY, WorkflowListOptions::default());
@@ -96,10 +120,20 @@ impl WatchSignaler for TemporalWatchSignaler {
                     .to_owned(),
             );
         }
+        let mut guard = self.cache.lock().await;
+        guard.watches = Some((Instant::now(), ids.clone()));
         Ok(ids)
     }
 
     async fn watch_center(&self, workflow_id: &str) -> anyhow::Result<Option<WatchCenter>> {
+        {
+            let guard = self.cache.lock().await;
+            if let Some((fetched_at, center)) = guard.centers.get(workflow_id)
+                && fetched_at.elapsed() < WATCH_CENTER_TTL
+            {
+                return Ok(*center);
+            }
+        }
         let handle = self
             .client
             .get_workflow_handle::<WatchStormWorkflow>(workflow_id);
@@ -111,10 +145,15 @@ impl WatchSignaler for TemporalWatchSignaler {
             )
             .await
             .context("querying watch state")?;
-        Ok(Some(WatchCenter {
+        let center = Some(WatchCenter {
             lat: state.lat,
             lng: state.lng,
-        }))
+        });
+        let mut guard = self.cache.lock().await;
+        guard
+            .centers
+            .insert(workflow_id.to_owned(), (Instant::now(), center));
+        Ok(center)
     }
 
     async fn signal_alert_match(&self, workflow_id: &str, alert_id: &str) -> anyhow::Result<()> {

@@ -24,10 +24,13 @@ use crate::identity::{
 };
 use crate::palettes::{ColorTable, validate_palette_name};
 use crate::png::{IndexedTileEncoder, append_palette_chunks, bit_depth_for_entries, header_bytes};
-use crate::publish::{MultiPaletteRenderResult, publish_palette_set_with};
+use crate::publish::{
+    BundleTile, MultiPaletteRenderResult, canonical_finals, check_s3_palettes,
+    publish_palette_set_with, upload_s3_palette_bundles,
+};
 use crate::sample::{
-    footprint_edges, max_block_factors, reduce_column_ranges, reduce_column_ranges_u8,
-    reduce_row_ranges, reduce_row_ranges_u8, region_transparent, sample_bilinear_into,
+    footprint_edges, max_block_factors, reduce_column_ranges_into, reduce_column_ranges_u8_into,
+    reduce_row_ranges_into, reduce_row_ranges_u8_into, region_transparent, sample_bilinear_into,
     sample_nearest_into,
 };
 use crate::typed::{TypePlane, apply_types, typed_color_table};
@@ -175,6 +178,38 @@ pub fn render_frame_palettes(
         }
     }
     let overview = options.overview.map(Overview::as_str);
+    let store = radar_core::object_store::global().filter(|_| !options.local_only);
+    if let Some(s3) = store.filter(|s| s.read_tiles_s3()) {
+        // S3-authoritative publication keys off path + HEAD existence, skipping SHA-256 identity
+        // hashing and `/tmp` PNG round-trips entirely.
+        let finals = canonical_finals(output_dirs)?;
+        let (outcomes, unresolved) = check_s3_palettes(s3, &finals)?;
+        if unresolved.is_empty() {
+            return Ok(MultiPaletteRenderResult {
+                outcomes: output_dirs
+                    .iter()
+                    .zip(outcomes)
+                    .map(|((name, _), o)| (name.clone(), o.unwrap()))
+                    .collect(),
+            });
+        }
+        let unresolved_names: Vec<String> = unresolved
+            .iter()
+            .map(|(i, _)| output_dirs[*i].0.clone())
+            .collect();
+        let src = SourceGeometry::from_grid(grid)?;
+        let job = FrameJob::new(grid, src, kind, &model, options, zoom_levels)?;
+        let bundles = job.render_bundles(&unresolved_names)?;
+        return upload_s3_palette_bundles(
+            s3,
+            output_dirs,
+            outcomes,
+            unresolved,
+            options.keep_empty,
+            &bundles,
+        );
+    }
+
     let src = SourceGeometry::from_grid(grid)?;
     let contract = frame_contract(kind, &model, options.png_compress_level, overview);
     // Categorical frames hash their f32 storage here, not the caller's integer dtype (README).
@@ -527,10 +562,16 @@ impl<'a> Sampler<'a> {
             .tiles
             .get(index)
             .ok_or_else(|| TilerError::Invalid(format!("tile index {index} out of range")))?;
-        self.values_into(job, out)
+        let mut pool_scratch = PoolScratch::default();
+        self.values_into(job, out, &mut pool_scratch)
     }
 
-    fn values_into(&self, job: TileJob, out: &mut Vec<f32>) -> Result<bool> {
+    fn values_into(
+        &self,
+        job: TileJob,
+        out: &mut Vec<f32>,
+        pool_scratch: &mut PoolScratch,
+    ) -> Result<bool> {
         match job.route {
             Route::Nearest => Err(TilerError::Invalid(
                 "categorical tiles have no physical values".into(),
@@ -556,7 +597,7 @@ impl<'a> Sampler<'a> {
                 let pool = self.pool.as_ref().ok_or_else(|| {
                     TilerError::Corrupt("footprint route without overview state".into())
                 })?;
-                self.footprint_values(pool, job, out)
+                self.footprint_values(pool, job, out, pool_scratch)
             }
         }
     }
@@ -564,7 +605,13 @@ impl<'a> Sampler<'a> {
     /// Class of each pixel of `job` from the per-cell `classes` into `out` (`tile * tile`): the
     /// nearest cell where values are bilinear, the largest class of the footprint where they are
     /// max-pooled. Pixels without coverage get 0.
-    fn types_into(&self, job: TileJob, classes: &[u8], out: &mut Vec<u8>) -> Result<()> {
+    fn types_into(
+        &self,
+        job: TileJob,
+        classes: &[u8],
+        out: &mut Vec<u8>,
+        pool_scratch: &mut PoolScratch,
+    ) -> Result<()> {
         let t = self.tile;
         out.clear();
         out.resize(t * t, 0);
@@ -582,11 +629,22 @@ impl<'a> Sampler<'a> {
                 let pool = self.pool.as_ref().ok_or_else(|| {
                     TilerError::Corrupt("footprint route without overview state".into())
                 })?;
-                if let Some(fp) = self.footprint(pool, job) {
+                if let Some(fp) = self.footprint(pool, job, pool_scratch) {
                     let w = self.grid.width;
                     let rows = &classes[fp.rmin * w..fp.rmax * w];
-                    let cols = reduce_column_ranges_u8(rows, fp.rmax - fp.rmin, w, &fp.cols);
-                    *out = reduce_row_ranges_u8(&cols, fp.cols.len(), &fp.rows);
+                    reduce_column_ranges_u8_into(
+                        rows,
+                        fp.rmax - fp.rmin,
+                        w,
+                        &pool_scratch.col_ranges,
+                        &mut pool_scratch.cols_u8,
+                    );
+                    reduce_row_ranges_u8_into(
+                        &pool_scratch.cols_u8,
+                        pool_scratch.col_ranges.len(),
+                        &pool_scratch.row_ranges,
+                        out,
+                    );
                 }
                 Ok(())
             }
@@ -599,39 +657,45 @@ impl<'a> Sampler<'a> {
             .tiles
             .get(index)
             .ok_or_else(|| TilerError::Invalid(format!("tile index {index} out of range")))?;
-        self.types_into(job, classes, out)
+        let mut pool_scratch = PoolScratch::default();
+        self.types_into(job, classes, out, &mut pool_scratch)
     }
 
-    /// Source row and column ranges of every pixel of a pooled tile. `None` when no source row is
-    /// covered.
-    fn footprint(&self, pool: &PoolCtx, job: TileJob) -> Option<Footprint> {
+    /// Source row and column ranges of every pixel of a pooled tile into `scratch`. `None` when
+    /// no source row is covered.
+    fn footprint(
+        &self,
+        pool: &PoolCtx,
+        job: TileJob,
+        scratch: &mut PoolScratch,
+    ) -> Option<FootprintSpan> {
         let t = self.tile;
         let tf = t as f64;
         let n = f64::from(1u32 << job.z);
         let (tx, ty) = (f64::from(job.tx), f64::from(job.ty));
-        let col_edges: Vec<f64> = (0..=t)
-            .map(|j| (tx + j as f64 / tf) / n * 360.0 - 180.0)
-            .collect();
-        let lat_edges: Vec<f64> = (0..=t)
-            .map(|i| {
-                let y = 1.0 - 2.0 * (ty + i as f64 / tf) / n;
-                (PI * y).sinh().atan() * (180.0 / PI)
-            })
-            .collect();
-        let mut row_ranges = footprint_edges(&lat_edges, &pool.lat_axis);
-        let mut col_ranges = footprint_edges(&col_edges, &pool.lon_axis);
+        scratch.col_edges.clear();
+        scratch
+            .col_edges
+            .extend((0..=t).map(|j| (tx + j as f64 / tf) / n * 360.0 - 180.0));
+        scratch.lat_edges.clear();
+        scratch.lat_edges.extend((0..=t).map(|i| {
+            let y = 1.0 - 2.0 * (ty + i as f64 / tf) / n;
+            (PI * y).sinh().atan() * (180.0 / PI)
+        }));
+        scratch.row_ranges = footprint_edges(&scratch.lat_edges, &pool.lat_axis);
+        scratch.col_ranges = footprint_edges(&scratch.col_edges, &pool.lon_axis);
         if let Some((row, col)) = self.window {
-            for (a, b) in &mut row_ranges {
+            for (a, b) in &mut scratch.row_ranges {
                 *a = a.saturating_sub(row).min(self.grid.height);
                 *b = b.saturating_sub(row).min(self.grid.height);
             }
-            for (a, b) in &mut col_ranges {
+            for (a, b) in &mut scratch.col_ranges {
                 *a = a.saturating_sub(col).min(self.grid.width);
                 *b = b.saturating_sub(col).min(self.grid.width);
             }
         }
         let (mut rmin, mut rmax) = (usize::MAX, 0usize);
-        for &(a, b) in &row_ranges {
+        for &(a, b) in &scratch.row_ranges {
             if b > a {
                 rmin = rmin.min(a);
                 rmax = rmax.max(b);
@@ -641,38 +705,62 @@ impl<'a> Sampler<'a> {
             return None;
         }
         // Only source rows inside the union of row footprints feed the tile.
-        let rows = row_ranges
-            .iter()
-            .map(|&(a, b)| if b > a { (a - rmin, b - rmin) } else { (0, 0) })
-            .collect();
-        Some(Footprint {
-            rmin,
-            rmax,
-            rows,
-            cols: col_ranges,
-        })
+        for (a, b) in &mut scratch.row_ranges {
+            if *b > *a {
+                *a -= rmin;
+                *b -= rmin;
+            } else {
+                *a = 0;
+                *b = 0;
+            }
+        }
+        Some(FootprintSpan { rmin, rmax })
     }
 
     /// Max-pooled footprint values of a tile (spec 4.4). `false` when no source row is covered.
-    fn footprint_values(&self, pool: &PoolCtx, job: TileJob, out: &mut Vec<f32>) -> Result<bool> {
-        let Some(fp) = self.footprint(pool, job) else {
+    fn footprint_values(
+        &self,
+        pool: &PoolCtx,
+        job: TileJob,
+        out: &mut Vec<f32>,
+        scratch: &mut PoolScratch,
+    ) -> Result<bool> {
+        let Some(fp) = self.footprint(pool, job, scratch) else {
             return Ok(false);
         };
         let w = self.grid.width;
         let values = pool.nan_values.as_deref().unwrap_or(&self.grid.values);
         let rows = &values[fp.rmin * w..fp.rmax * w];
-        let cols = reduce_column_ranges(rows, fp.rmax - fp.rmin, w, &fp.cols);
-        *out = reduce_row_ranges(&cols, fp.cols.len(), &fp.rows);
+        reduce_column_ranges_into(
+            rows,
+            fp.rmax - fp.rmin,
+            w,
+            &scratch.col_ranges,
+            &mut scratch.cols_f32,
+        );
+        reduce_row_ranges_into(
+            &scratch.cols_f32,
+            scratch.col_ranges.len(),
+            &scratch.row_ranges,
+            out,
+        );
         Ok(true)
     }
 }
 
-/// Source footprint of a pooled tile: rows `rmin..rmax` feed it; `rows` are relative to `rmin`.
-struct Footprint {
+struct FootprintSpan {
     rmin: usize,
     rmax: usize,
-    rows: Vec<(usize, usize)>,
-    cols: Vec<(usize, usize)>,
+}
+
+#[derive(Default)]
+struct PoolScratch {
+    cols_f32: Vec<f32>,
+    cols_u8: Vec<u8>,
+    col_edges: Vec<f64>,
+    lat_edges: Vec<f64>,
+    row_ranges: Vec<(usize, usize)>,
+    col_ranges: Vec<(usize, usize)>,
 }
 
 /// Per-frame state shared by every tile worker. Read-only after construction.
@@ -692,6 +780,7 @@ struct Scratch {
     values: Vec<f32>,
     classes: Vec<u8>,
     types: Vec<u8>,
+    pool: PoolScratch,
     encoder: IndexedTileEncoder,
     tail: Vec<u8>,
     file: Vec<u8>,
@@ -706,6 +795,7 @@ impl Scratch {
             values: vec![0.0; tile * tile],
             classes: vec![0; tile * tile],
             types: Vec::new(),
+            pool: PoolScratch::default(),
             encoder: IndexedTileEncoder::new(level),
             tail: Vec::new(),
             file: Vec::new(),
@@ -781,6 +871,81 @@ impl<'a> FrameJob<'a> {
         Ok(vec![count; staged.len()])
     }
 
+    /// Render every tile into memory for the unresolved S3 palettes (`(z, x, y, png_bytes)` per
+    /// palette), skipping `/tmp` PNG filesystem I/O.
+    fn render_bundles(&self, names: &[String]) -> Result<Vec<Vec<BundleTile>>> {
+        let mut palettes: Vec<(&[u8], &[u8])> = Vec::with_capacity(names.len());
+        for name in names {
+            let lut: &PaletteLut = self.model.lut(name).ok_or_else(|| {
+                TilerError::Invalid(format!("missing lookup table for palette {name}"))
+            })?;
+            palettes.push((lut.plte(), lut.trns()));
+        }
+        let (tile, level) = (self.sampler.tile, self.level);
+        let n_palettes = palettes.len();
+        self.sampler
+            .tiles
+            .par_iter()
+            .try_fold(
+                || (Scratch::new(tile, level), vec![Vec::new(); n_palettes]),
+                |(mut s, mut acc), &job| -> Result<_> {
+                    if self.classify_tile(&mut s, job)? {
+                        let t = tile as u32;
+                        s.encoder
+                            .encode_tail(&s.classes, tile, tile, self.depth, &mut s.tail)?;
+                        let hdr = header_bytes(t, t, self.depth);
+                        for (bucket, (plte, trns)) in acc.iter_mut().zip(&palettes) {
+                            let mut png = Vec::with_capacity(
+                                hdr.len() + plte.len() + trns.len() + 24 + s.tail.len(),
+                            );
+                            png.extend_from_slice(&hdr);
+                            append_palette_chunks(&mut png, plte, trns);
+                            png.extend_from_slice(&s.tail);
+                            bucket.push((job.z, job.tx, job.ty, png));
+                        }
+                    }
+                    Ok((s, acc))
+                },
+            )
+            .map(|r| r.map(|(_, acc)| acc))
+            .try_reduce(
+                || vec![Vec::new(); n_palettes],
+                |mut a, b| {
+                    for (dst, src) in a.iter_mut().zip(b) {
+                        dst.extend(src);
+                    }
+                    Ok(a)
+                },
+            )
+    }
+
+    fn classify_tile(&self, s: &mut Scratch, job: TileJob) -> Result<bool> {
+        let sampler = &self.sampler;
+        match job.route {
+            Route::Nearest => {
+                let Some(geom) = sampler.geometry(Sampling::Nearest, job)? else {
+                    return Ok(false);
+                };
+                let w = sampler.grid.width;
+                if region_transparent(&self.class_index, w, geom.row_bounds, geom.col_bounds) {
+                    return Ok(false);
+                }
+                sample_nearest_into(&geom, &self.class_index, w, sampler.tile, &mut s.classes)?;
+            }
+            Route::Bilinear | Route::Footprint => {
+                if !sampler.values_into(job, &mut s.values, &mut s.pool)? {
+                    return Ok(false);
+                }
+                if let Some(types) = &self.types {
+                    sampler.types_into(job, types.classes(), &mut s.types, &mut s.pool)?;
+                    apply_types(&mut s.values, &s.types);
+                }
+                self.model.classify_f32_into(&s.values, &mut s.classes)?;
+            }
+        }
+        Ok(self.keep_transparent || s.classes.iter().any(|&c| c != 0))
+    }
+
     fn render_tile(
         &self,
         s: &mut Scratch,
@@ -788,30 +953,7 @@ impl<'a> FrameJob<'a> {
         roots: &[&Path],
         palettes: &[(&[u8], &[u8])],
     ) -> Result<u64> {
-        let sampler = &self.sampler;
-        match job.route {
-            Route::Nearest => {
-                let Some(geom) = sampler.geometry(Sampling::Nearest, job)? else {
-                    return Ok(0);
-                };
-                let w = sampler.grid.width;
-                if region_transparent(&self.class_index, w, geom.row_bounds, geom.col_bounds) {
-                    return Ok(0);
-                }
-                sample_nearest_into(&geom, &self.class_index, w, sampler.tile, &mut s.classes)?;
-            }
-            Route::Bilinear | Route::Footprint => {
-                if !sampler.values_into(job, &mut s.values)? {
-                    return Ok(0);
-                }
-                if let Some(types) = &self.types {
-                    sampler.types_into(job, types.classes(), &mut s.types)?;
-                    apply_types(&mut s.values, &s.types);
-                }
-                self.model.classify_f32_into(&s.values, &mut s.classes)?;
-            }
-        }
-        if !self.keep_transparent && !s.classes.iter().any(|&c| c != 0) {
+        if !self.classify_tile(s, job)? {
             return Ok(0);
         }
         self.write_tile(s, job, roots, palettes)?;

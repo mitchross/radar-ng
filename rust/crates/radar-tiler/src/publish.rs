@@ -629,18 +629,17 @@ where
     Ok(assemble(outcomes))
 }
 
-/// S3-authoritative pyramid publication (`RADAR_TILES_READ_S3=1`): renders into a local temporary
-/// directory, bundles into a single `RTB1` object, uploads to S3, and removes the local temp dir.
-fn publish_palette_set_s3<F>(
+/// Rendered PNG tile tuple `(z, x, y, png_bytes)` for S3 bundle packing.
+pub type BundleTile = (u32, u32, u32, Vec<u8>);
+/// Result of checking S3 for already-published palette bundles (`outcomes`, `unresolved (idx, key)`).
+pub type S3PaletteCheck = (Vec<Option<PalettePublishOutcome>>, Vec<(usize, String)>);
+
+/// Check S3 for already-published palette bundles (`ExistingValid`), returning the unresolved
+/// `(output_index, s3_key)` pairs.
+pub fn check_s3_palettes(
     s3: &radar_core::object_store::S3Store,
-    outputs: &[(String, PathBuf)],
     finals: &[(String, PathBuf)],
-    keep_empty: bool,
-    render: F,
-) -> Result<MultiPaletteRenderResult>
-where
-    F: FnOnce(&[(String, PathBuf)]) -> Result<Vec<u64>>,
-{
+) -> Result<S3PaletteCheck> {
     let mut outcomes: Vec<Option<PalettePublishOutcome>> = vec![None; finals.len()];
     let mut unresolved: Vec<(usize, String)> = Vec::new();
     for (i, (_, final_path)) in finals.iter().enumerate() {
@@ -663,6 +662,65 @@ where
             unresolved.push((i, key));
         }
     }
+    Ok((outcomes, unresolved))
+}
+
+/// Upload in-memory rendered `(z, x, y, png_bytes)` tile sets as `RTB1` bundles to S3, bypassing
+/// temporary directories and local PNG filesystem I/O.
+pub fn upload_s3_palette_bundles(
+    s3: &radar_core::object_store::S3Store,
+    outputs: &[(String, PathBuf)],
+    mut outcomes: Vec<Option<PalettePublishOutcome>>,
+    unresolved: Vec<(usize, String)>,
+    keep_empty: bool,
+    bundles: &[Vec<BundleTile>],
+) -> Result<MultiPaletteRenderResult> {
+    if bundles.len() != unresolved.len() {
+        return Err(TilerError::Corrupt(
+            "renderer did not report every unresolved palette".into(),
+        ));
+    }
+    for (k, (i, key)) in unresolved.into_iter().enumerate() {
+        let tiles = &bundles[k];
+        let count = tiles.len() as u64;
+        if count == 0 && !keep_empty {
+            outcomes[i] = Some(PalettePublishOutcome {
+                status: PublishStatus::Empty,
+                tile_count: 0,
+            });
+            continue;
+        }
+        let bundle = radar_core::tile_bundle::TileBundle::encode(tiles)
+            .map_err(|e| std::io::Error::other(e.to_string()))?;
+        s3.put_blocking(&key, &bundle, "application/octet-stream")
+            .map_err(|e| std::io::Error::other(e.to_string()))?;
+        outcomes[i] = Some(PalettePublishOutcome {
+            status: PublishStatus::Created,
+            tile_count: count,
+        });
+    }
+    Ok(MultiPaletteRenderResult {
+        outcomes: outputs
+            .iter()
+            .zip(outcomes)
+            .map(|((name, _), o)| (name.clone(), o.expect("every palette is resolved")))
+            .collect(),
+    })
+}
+
+/// S3-authoritative pyramid publication (`RADAR_TILES_READ_S3=1`): renders into a local temporary
+/// directory, bundles into a single `RTB1` object, uploads to S3, and removes the local temp dir.
+fn publish_palette_set_s3<F>(
+    s3: &radar_core::object_store::S3Store,
+    outputs: &[(String, PathBuf)],
+    finals: &[(String, PathBuf)],
+    keep_empty: bool,
+    render: F,
+) -> Result<MultiPaletteRenderResult>
+where
+    F: FnOnce(&[(String, PathBuf)]) -> Result<Vec<u64>>,
+{
+    let (mut outcomes, unresolved) = check_s3_palettes(s3, finals)?;
     let assemble = |outcomes: Vec<Option<PalettePublishOutcome>>| MultiPaletteRenderResult {
         outcomes: outputs
             .iter()

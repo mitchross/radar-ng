@@ -108,6 +108,101 @@ fn percentile_linear(values: &[f64], q: f64) -> f64 {
     }
 }
 
+fn percentile_linear_sorted(sorted: &[f64], q: f64) -> f64 {
+    let n = sorted.len();
+    let vi = q * (n as f64 - 1.0);
+    let lo = vi.floor().max(0.0) as usize;
+    let t = vi - lo as f64;
+    let a = sorted[lo];
+    if lo + 1 >= n || t == 0.0 {
+        return a;
+    }
+    let b = sorted[lo + 1];
+    let diff = b - a;
+    if t >= 0.5 {
+        b - diff * (1.0 - t)
+    } else {
+        a + diff * t
+    }
+}
+
+/// Pre-sorted target distribution for repeated [`cdf_match`] calls against the same observed field.
+pub struct TargetCdf {
+    zt: f64,
+    target_wet: usize,
+    sorted: Vec<f64>,
+}
+
+impl TargetCdf {
+    /// Prepare a reusable CDF for `target` once, amortized across all forecast lead steps.
+    pub fn new(target: &[f64]) -> Result<Self, NowcastError> {
+        if target.is_empty() {
+            return Err(NowcastError::ProbMatch("empty field".into()));
+        }
+        let zt = crate::field::nan_min_f64(target)
+            .ok_or_else(|| NowcastError::ProbMatch("target array contains only NaN".into()))?;
+        let mut sorted: Vec<f64> = target
+            .par_iter()
+            .map(|&v| if v.is_nan() { zt } else { v })
+            .collect();
+        let target_wet = sorted.par_iter().filter(|&&v| v > zt).count();
+        sorted.par_sort_unstable_by_key(|&v| order_key(v));
+        Ok(Self {
+            zt,
+            target_wet,
+            sorted,
+        })
+    }
+
+    /// Match `initial`'s empirical CDF to this pre-sorted target distribution.
+    pub fn match_field(&self, initial: &[f64]) -> Result<Vec<f64>, NowcastError> {
+        let n = initial.len();
+        if n != self.sorted.len() {
+            return Err(NowcastError::ProbMatch(format!(
+                "size mismatch {} vs {}",
+                n,
+                self.sorted.len()
+            )));
+        }
+        let z0 = crate::field::nan_min_f64(initial)
+            .ok_or_else(|| NowcastError::ProbMatch("initial array contains only NaN".into()))?;
+        if initial.iter().any(|v| !v.is_finite()) {
+            return Err(NowcastError::ProbMatch(
+                "initial array has non-finite values".into(),
+            ));
+        }
+        let k = initial.par_iter().filter(|&&v| v > z0).count();
+        let mut out = vec![self.zt; n];
+        if k == 0 {
+            return Ok(out);
+        }
+        let p_clip = (self.target_wet > k).then(|| {
+            let war = k as f64 / n as f64;
+            let pct = 100.0 * (1.0 - war);
+            percentile_linear_sorted(&self.sorted, pct / 100.0)
+        });
+        let top = &self.sorted[n - k..];
+        let mut wet: Vec<(u64, usize)> = initial
+            .iter()
+            .enumerate()
+            .filter(|(_, v)| **v > z0)
+            .map(|(i, &v)| (order_key(v), i))
+            .collect();
+        wet.par_sort_unstable();
+        if let Some(p) = p_clip {
+            for (r, &(_, idx)) in wet.iter().enumerate() {
+                let v = top[r];
+                out[idx] = if v < p { self.zt } else { v };
+            }
+        } else {
+            for (r, &(_, idx)) in wet.iter().enumerate() {
+                out[idx] = top[r];
+            }
+        }
+        Ok(out)
+    }
+}
+
 /// Empirical-CDF matching: remap `initial` so its distribution follows `target`
 /// (pysteps `nonparam_match_empirical_cdf`, without `ignore_indices`).
 ///

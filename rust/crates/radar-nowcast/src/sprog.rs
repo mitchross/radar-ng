@@ -16,7 +16,7 @@
 
 use crate::advection::{Displacement, advect_segment, advect_unit_steps, warp};
 use crate::ar::{self, Ar2State, ArError};
-use crate::cascade::{Fft2, gaussian_bandpass, normalise};
+use crate::cascade::{Fft2, cached_gaussian_bandpass, normalise};
 use crate::error::NowcastError;
 use crate::field::{Field2, nan_min_f64};
 use crate::motion::Velocity;
@@ -170,14 +170,15 @@ pub fn forecast(
             }
         }
     }
-    let precip_0 = p[2].clone();
-    let war = precip_0.iter().filter(|&&v| v >= params.precip_thr).count() as f64 / n as f64;
+    let war = p[2].iter().filter(|&&v| v >= params.precip_thr).count() as f64 / n as f64;
 
     // Step 3: cascade, normalised levels, correlations, AR(2) per level (7.4 to 7.6).
     let levels = params.n_cascade_levels;
-    let fft = Fft2::new(h, w);
-    let bp = gaussian_bandpass(h, w, levels, params.gauss_scale)?;
+    let fft = Fft2::cached(h, w);
+    let bp = cached_gaussian_bandpass(h, w, levels, params.gauss_scale)?;
     let spectra: Vec<_> = p.iter().map(|f| fft.rfft2(f)).collect();
+    let precip_0 = p.pop().expect("three frames");
+    drop(p);
     let mut models: Vec<LevelModel> = Vec::with_capacity(levels);
     for k in 0..levels {
         let mut zs: Vec<Vec<f64>> = Vec::with_capacity(3);
@@ -211,6 +212,9 @@ pub fn forecast(
         });
     }
     drop(spectra);
+    drop(bp);
+
+    let target_cdf = probmatch::TargetCdf::new(&precip_0)?;
 
     // Step 4 and 5: integer AR steps, lead blending and advection (7.7 to 7.8).
     let max_lead = *lead_steps.last().expect("non-empty");
@@ -220,10 +224,10 @@ pub fn forecast(
     for (idx, &t) in lead_steps.iter().enumerate() {
         bins[t.floor() as usize].push(idx);
     }
-    let mut outputs: Vec<Vec<f64>> = vec![Vec::new(); lead_steps.len()];
+    let mut outputs: Vec<Option<Field2<f32>>> = vec![None; lead_steps.len()];
     let mut disp = Displacement::zeros(w, h);
     let mut t_prev = 0.0f64;
-    let mut prev = precip_0.clone(); // F_0: the observed (filled) newest frame.
+    let mut prev = precip_0; // F_0: the observed (filled) newest frame.
     for t in 0..=max_bin {
         let has_fractional = bins[t].iter().any(|&i| lead_steps[i].fract() > 0.0);
         let need_next = t < max_bin || has_fractional;
@@ -232,7 +236,7 @@ pub fn forecast(
                 &mut models,
                 war,
                 precip_min,
-                &precip_0,
+                &target_cdf,
                 &domain_mask,
             )?)
         } else {
@@ -253,7 +257,8 @@ pub fn forecast(
                 };
                 let dt = lead - t_prev;
                 advect_segment(&mut disp, vx, vy, dt);
-                outputs[idx] = warp(&ip, &disp, f64::NAN);
+                let warped = warp(&ip, &disp, f64::NAN);
+                outputs[idx] = Some(Field2::new(w, h, warped).expect("shape").to_f32());
                 t_prev = lead;
             }
         } else {
@@ -268,7 +273,7 @@ pub fn forecast(
 
     let fields = outputs
         .into_iter()
-        .map(|o| Field2::new(w, h, o).expect("shape").to_f32())
+        .map(|o| o.expect("every lead output populated"))
         .collect();
     Ok(Forecast {
         fields,
@@ -281,13 +286,13 @@ fn ar_step(
     models: &mut [LevelModel],
     war: f64,
     precip_min: f64,
-    precip_0: &[f64],
+    target_cdf: &probmatch::TargetCdf,
     domain_mask: &[bool],
 ) -> Result<Vec<f64>, NowcastError> {
     for m in models.iter_mut() {
         m.state.step(m.phi1, m.phi2);
     }
-    let n = precip_0.len();
+    let n = domain_mask.len();
     // (b) recomposition in the normalised domain, then denormalised with the newest stats.
     let mut r = vec![0.0f64; n];
     for m in models.iter() {
@@ -300,7 +305,7 @@ fn ar_step(
     let thr = probmatch::percentile_threshold(&r, war)?;
     probmatch::apply_threshold(&mut r, thr, precip_min);
     // (d) CDF matching to the newest observed frame.
-    let mut matched = probmatch::cdf_match(&r, precip_0)?;
+    let mut matched = target_cdf.match_field(&r)?;
     // (e) domain.
     for (v, &masked) in matched.iter_mut().zip(domain_mask) {
         if masked {
