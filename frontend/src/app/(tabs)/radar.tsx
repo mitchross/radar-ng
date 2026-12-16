@@ -203,7 +203,7 @@ export default function RadarScreen() {
           <WeatherLayerOverlay key={activeLayer} layerId={activeLayer} opacity={layerOpacity} isPacked={inMapPacked} />
         )}
         {/* Radar and weather slots insert under this; everything after it draws above them. */}
-        {/* Fast radar: native GPU Metal/GLES shader when compiled in, else InMapPackedRadar Skia fallback. */}
+        {/* Fast radar: InMapPackedRadar draws packed frames under the anchor; the native GPU driver is opt-in. */}
         {packed ? <NativeGpuPackedRadar packed={packed} opacity={layerOpacity} camera={camera} onFallback={setInMapFallback} /> : null}
         <WeatherAnchor />
         {/* Always mounted: each overlay renders an empty collection / hidden pin when

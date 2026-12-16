@@ -25,7 +25,7 @@ export interface TileCacheOptions<T> {
   now: () => number;
   /** A rejection counts as a failed tile. */
   load: (url: string, signal?: AbortSignal) => Promise<LoadResult<T>>;
-  /** Optional disposal callback when a ready handle is evicted from memory. */
+  /** Disposes a ready handle once, when it is evicted or arrives for an aborted load. */
   onEvict?: (handle: T) => void;
 }
 
@@ -61,11 +61,13 @@ export function createTileCache<T>(opts: TileCacheOptions<T>) {
   async function run(url: string, key: string) {
     const ctrl = new AbortController();
     controllers.set(url, ctrl);
+    // setWanted drops an aborted load's controller, so a newer load of the URL owns its marker.
+    const owns = () => controllers.get(url) === ctrl;
     inFlight++;
     try {
       const result = await load(url, ctrl.signal);
-      if (ctrl.signal.aborted) {
-        if (cache.get(url)?.state === "loading") cache.delete(url);
+      if (!owns()) {
+        if (result.kind === "ready") onEvict?.(result.handle);
         return;
       }
       if (result.kind === "empty") {
@@ -78,13 +80,9 @@ export function createTileCache<T>(opts: TileCacheOptions<T>) {
         cachedBytes += result.bytes;
       }
     } catch {
-      if (ctrl.signal.aborted) {
-        if (cache.get(url)?.state === "loading") cache.delete(url);
-      } else {
-        cache.set(url, { state: "error", at: now() });
-      }
+      if (owns()) cache.set(url, { state: "error", at: now() });
     } finally {
-      if (controllers.get(url) === ctrl) controllers.delete(url);
+      if (owns()) controllers.delete(url);
       inFlight--;
       evict();
       listeners.forEach((l) => l());
@@ -119,6 +117,7 @@ export function createTileCache<T>(opts: TileCacheOptions<T>) {
       for (const [url, ctrl] of controllers) {
         if (!wantedSet.has(url)) {
           ctrl.abort();
+          controllers.delete(url);
           if (cache.get(url)?.state === "loading") cache.delete(url);
         }
       }

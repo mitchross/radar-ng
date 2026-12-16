@@ -340,6 +340,64 @@ describe("session lifecycle", () => {
     s.stop();
   });
 
+  it("shares one sites request across viewport updates", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    let aborts = 0;
+    const s = new Level2Session({
+      now: () => now,
+      request: async (path, init) => {
+        if (path !== "/api/level2/sites") {
+          if (init.body) lastBody = init.body;
+          const key = path.endsWith("manifest.json") ? "manifest" : path.startsWith("/api/level2/views/") ? "status" : `${init.method} ${path}`;
+          return routes[key](init.body);
+        }
+        calls.push(path);
+        await new Promise<void>((resolve, reject) => {
+          init.signal.addEventListener("abort", () => {
+            aborts++;
+            reject(new Error("aborted"));
+          });
+          void gate.then(resolve);
+        });
+        return sitesReply();
+      },
+    });
+    s.update(vp());
+    s.update(vp({ zoom: 11 }));
+    await settle();
+    expect(calls).toHaveLength(1);
+    expect(aborts).toBe(0);
+    release();
+    await settle();
+    expect(s.snapshot().phase).toBe("ready");
+    expect(calls).toHaveLength(1);
+    expect(aborts).toBe(0);
+    s.stop();
+  });
+
+  it("retries a failed sites list on the refresh tick, not on every camera move", async () => {
+    let fail = true;
+    routes["GET /api/level2/sites"] = () => {
+      if (fail) throw new Error("offline");
+      return sitesReply();
+    };
+    const s = make();
+    s.update(vp());
+    await settle();
+    s.update(vp({ zoom: 11 }));
+    s.update(vp({ zoom: 10.5 }));
+    await settle();
+    expect(calls.filter((c) => c.includes("sites"))).toHaveLength(1);
+    fail = false;
+    now += 15_000;
+    await vi.advanceTimersByTimeAsync(15_000);
+    await settle();
+    expect(calls.filter((c) => c.includes("sites"))).toHaveLength(2);
+    expect(s.snapshot().phase).toBe("ready");
+    s.stop();
+  });
+
   it("stays off for five minutes after a 404 gate", async () => {
     routes["GET /api/level2/sites"] = () => ({ status: 404, json: { detail: "Not Found" } });
     const s = make();

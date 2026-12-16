@@ -527,6 +527,8 @@ export class Level2Session {
   private token = 0;
   private ctl: AbortController | null = null;
   private sitesCtl: AbortController | null = null;
+  private sitesReq: Promise<boolean> | null = null;
+  private sitesRetryAt = 0;
   private tick: ReturnType<typeof setTimeout> | null = null;
   private debounce: ReturnType<typeof setTimeout> | null = null;
   private expiry: ReturnType<typeof setTimeout> | null = null;
@@ -582,6 +584,9 @@ export class Level2Session {
   stop(): void {
     this.stopped = true;
     this.cancel();
+    this.sitesCtl?.abort();
+    this.sitesCtl = null;
+    this.sitesReq = null;
     for (const t of [this.tick, this.debounce, this.expiry]) if (t) clearTimeout(t);
     this.tick = this.debounce = this.expiry = null;
     this.listeners.clear();
@@ -591,8 +596,6 @@ export class Level2Session {
     this.token++;
     this.ctl?.abort();
     this.ctl = null;
-    this.sitesCtl?.abort();
-    this.sitesCtl = null;
     this.pending = null;
   }
 
@@ -644,29 +647,46 @@ export class Level2Session {
     this.reconcile(true);
   }
 
-  private async loadSites() {
-    this.sitesCtl?.abort();
+  /** Joins the in-flight sites request, if any; resolves true when a fresh list arrived. */
+  private loadSites(): Promise<boolean> {
+    if (this.sitesReq) return this.sitesReq;
     const ctl = new AbortController();
     this.sitesCtl = ctl;
+    const req = this.fetchSites(ctl).finally(() => {
+      if (this.sitesCtl !== ctl) return;
+      this.sitesCtl = null;
+      this.sitesReq = null;
+    });
+    this.sitesReq = req;
+    return req;
+  }
+
+  private async fetchSites(ctl: AbortController): Promise<boolean> {
+    const current = () => this.sitesCtl === ctl && !this.stopped;
     try {
       const res = await this.call("/api/level2/sites", "GET", undefined, ctl);
-      if (this.sitesCtl === ctl) this.sitesCtl = null;
+      if (!current()) return false;
       if (res.status === 404) {
         this.disabledUntil = this.deps.now() + DISABLED_RETRY_MS;
         this.sites = null;
         this.dropView(null);
         this.notify();
-        return;
+        return false;
       }
       if (res.status !== 200) throw new Error(`sites ${res.status}`);
       this.sites = parseSites(res.json);
       this.sitesAt = this.deps.now();
+      return true;
     } catch {
+      if (!current()) return false;
+      // Camera moves wait for the refresh tick instead of retrying a failed list at once.
+      this.sitesRetryAt = this.deps.now() + REFRESH_MS;
       // Keep the last list only while it is within two refreshes; after that Level II is unavailable.
       if (this.sites && this.deps.now() - this.sitesAt > 2 * REFRESH_MS) {
         this.sites = null;
         this.dropView("unreachable");
       }
+      return false;
     }
   }
 
@@ -691,7 +711,11 @@ export class Level2Session {
     }
     this.armTick();
     if (!this.sites) {
-      if (!this.pending) void this.loadSites().then(() => this.reconcile());
+      if (!this.sitesReq && this.deps.now() >= this.sitesRetryAt) {
+        void this.loadSites().then((ok) => {
+          if (ok) this.reconcile();
+        });
+      }
       this.notify();
       return;
     }

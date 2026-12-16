@@ -9,7 +9,14 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import java.util.concurrent.Executors
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.FutureTask
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 object PackedRadarGlesRenderer {
   const val VERTEX_SHADER = """#version 300 es
@@ -120,15 +127,20 @@ void main() {
   fragColor = vec4(color.rgb * a, a);
 }"""
 
-  private val ioExecutor = Executors.newFixedThreadPool(4)
+  // Full queue rejects new prefetches instead of growing without bound.
+  private val ioExecutor = ThreadPoolExecutor(4, 4, 0L, TimeUnit.MILLISECONDS, ArrayBlockingQueue(64))
+  private val inflight = ConcurrentHashMap<String, FutureTask<Unit>>()
+  private val generation = AtomicInteger(0)
+  private val deadTextureKeys = ConcurrentLinkedQueue<String>()
   private val bitmaps = object : LruCache<String, Bitmap>(64 * 1024 * 1024) {
     override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
     override fun entryRemoved(evicted: Boolean, key: String, oldValue: Bitmap, newValue: Bitmap?) {
+      deadTextureKeys.add(key)
       if (!oldValue.isRecycled) oldValue.recycle()
     }
   }
   private val glTextures = HashMap<String, Int>()
-  private var lutBytes: ByteArray? = null
+  @Volatile private var lutBytes: ByteArray? = null
   private var lutTextureId: Int = 0
   private var programId: Int = 0
 
@@ -143,7 +155,8 @@ void main() {
   @Volatile var smoothMode: Int = 1
   @Volatile var opacity: Float = 0.8f
 
-  fun configure(serverUrl: String, urlTemplate: String, tileSize: Int, cols: Int, stride: Int, smooth: Boolean, lutData: ByteArray) {
+  fun configure(serverUrl: String, urlTemplate: String, tileSize: Int, cols: Int, stride: Int, smooth: Boolean, lutData: ByteArray): Boolean {
+    if (serverUrl.isEmpty() || urlTemplate.isEmpty() || tileSize <= 0 || lutData.size < 256 * 4) return false
     this.serverUrl = serverUrl
     this.urlTemplate = urlTemplate
     this.tileSize = tileSize
@@ -151,6 +164,7 @@ void main() {
     this.stride = stride
     this.smoothMode = if (smooth) 1 else 0
     this.lutBytes = lutData
+    return true
   }
 
   fun setFrame(layer: String, bucket: String, slot: Int, smooth: Boolean, opacity: Float) {
@@ -158,10 +172,6 @@ void main() {
     this.currentBucket = bucket
     this.currentSlot = slot
     this.smoothMode = if (smooth) 1 else 0
-    this.opacity = opacity
-  }
-
-  fun setOpacity(opacity: Float) {
     this.opacity = opacity
   }
 
@@ -175,25 +185,47 @@ void main() {
       .replace("{x}", x.toString())
       .replace("{y}", y.toString())
       .replace("{v}", v.toString())
-    ioExecutor.execute {
+    val url = "$serverUrl$resolved"
+    val gen = generation.get()
+    lateinit var task: FutureTask<Unit>
+    task = FutureTask(Runnable {
       try {
-        val conn = (URL("$serverUrl$resolved").openConnection() as HttpURLConnection).apply {
-          connectTimeout = 8000
-          readTimeout = 10000
-        }
-        try {
-          if (conn.responseCode == 200) {
-            val opts = BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.ARGB_8888 }
-            BitmapFactory.decodeStream(conn.inputStream, null, opts)?.let { bmp -> bitmaps.put(key, bmp) }
-          }
-        } finally {
-          conn.disconnect()
-        }
-      } catch (_: Throwable) {}
+        download(url, key, gen)
+      } finally {
+        inflight.remove(url, task)
+      }
+    }, Unit)
+    if (inflight.putIfAbsent(url, task) != null) return
+    try {
+      ioExecutor.execute(task)
+    } catch (_: RejectedExecutionException) {
+      inflight.remove(url, task)
     }
   }
 
+  private fun download(url: String, key: String, gen: Int) {
+    try {
+      val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+        connectTimeout = 8000
+        readTimeout = 10000
+      }
+      try {
+        if (conn.responseCode != 200) return
+        val opts = BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.ARGB_8888 }
+        val bmp = BitmapFactory.decodeStream(conn.inputStream, null, opts) ?: return
+        // A download that outlived clear() must not refill the cache.
+        if (gen == generation.get()) bitmaps.put(key, bmp) else bmp.recycle()
+      } finally {
+        conn.disconnect()
+      }
+    } catch (_: Throwable) {}
+  }
+
   fun clear() {
+    generation.incrementAndGet()
+    inflight.values.forEach { it.cancel(true) }
+    inflight.clear()
+    ioExecutor.purge()
     bitmaps.evictAll()
     lutBytes = null
     currentLayer = ""
@@ -216,7 +248,20 @@ void main() {
     return lutTextureId
   }
 
+  // GL thread only: deletes textures whose bitmap left the cache, and the LUT after clear().
+  fun releaseDeadTextures() {
+    while (true) {
+      val key = deadTextureKeys.poll() ?: break
+      glTextures.remove(key)?.let { GLES30.glDeleteTextures(1, intArrayOf(it), 0) }
+    }
+    if (lutBytes == null && lutTextureId != 0) {
+      GLES30.glDeleteTextures(1, intArrayOf(lutTextureId), 0)
+      lutTextureId = 0
+    }
+  }
+
   fun bindAtlasTexture(key: String): Int {
+    releaseDeadTextures()
     glTextures[key]?.let { return it }
     val bmp = bitmaps.get(key) ?: return 0
     val ids = IntArray(1)

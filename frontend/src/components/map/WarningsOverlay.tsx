@@ -14,7 +14,8 @@ import { useAlerts } from "../../hooks/useAlerts";
 import { useReplayWarningsQuery } from "../../hooks/useReplay";
 import { useWeatherStore } from "../../stores/useWeatherStore";
 import { useBasemapStyle } from "../../hooks/useBasemapStyle";
-import { warningTagExpression } from "../../lib/warningTags";
+import { isLiveWarning, warningTagExpression } from "../../lib/warningTags";
+import { useSpcNow } from "../../hooks/useSpcNow";
 import type { PinnedPoint } from "../inspector/Eyedropper";
 import { EMPTY_FEATURE_COLLECTION } from "../../lib/emptyGeoJSON";
 import { replayWarningCollection, replayWarningCopy, replayWarningKey, type ReplayWarningCopy, type ReplayWarningProps } from "../../lib/replaySource";
@@ -63,6 +64,7 @@ export function WarningsOverlay({ onSelect }: { onSelect?: (w: WarningDetails, p
     staleTime: 60_000,
   });
   const { data: history } = useReplayWarningsQuery();
+  const now = useSpcNow(extrasVisible && focused);
 
   // Versions in force at the playhead; the same key reuses the object so the source redraws only on change.
   const replayFc = replaying ? replayWarningCollection(history ?? null, playheadMs ?? NaN) : null;
@@ -73,8 +75,8 @@ export function WarningsOverlay({ onSelect }: { onSelect?: (w: WarningDetails, p
   const liveGeo = useMemo<GeoJSON.FeatureCollection>(() => {
     if (!extrasVisible || !data?.features?.length) return EMPTY_FEATURE_COLLECTION;
     const drawn = new Set((local?.features ?? []).map((f) => f.properties.id));
-    return { type: "FeatureCollection", features: data.features.filter((f) => !drawn.has(String(f.properties?.id))) };
-  }, [data, local, extrasVisible]);
+    return { type: "FeatureCollection", features: data.features.filter((f) => !drawn.has(String(f.properties?.id)) && isLiveWarning(f.properties, now)) };
+  }, [data, local, extrasVisible, now]);
   const geojson = replaying ? (replayGeo?.features.length ? replayGeo : EMPTY_FEATURE_COLLECTION) : liveGeo;
 
   return (

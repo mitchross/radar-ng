@@ -201,7 +201,9 @@ final class RadarParentTiles: @unchecked Sendable {
 
     private func finish(_ key: String, _ entry: Entry) {
         if entry.status != .failure {
-            cache.setObject(entry, forKey: key as NSString, cost: entry.data?.count ?? 64)  // failures retry
+            // Charge the decoded bitmap as well as the PNG.
+            let decoded = entry.image.map { $0.bytesPerRow * $0.height } ?? 0
+            cache.setObject(entry, forKey: key as NSString, cost: max(64, (entry.data?.count ?? 0) + decoded))  // failures retry
         }
         lock.lock()
         let callbacks = waiting.removeValue(forKey: key) ?? []

@@ -1,11 +1,7 @@
-/**
- * Tier-3 native GPU packed radar layer wrapper: drives the Metal (iOS) / GLES 3.0 (Android)
- * `radar-gpu-layer` Expo module directly from packed frames + LUT, falling back seamlessly to
- * `InMapPackedRadar` whenever the native module is absent (Jest, web, Expo Go, or uncompiled builds)
- * or fails at runtime.
- */
+// InMapPackedRadar draws packed frames. EXPO_PUBLIC_NATIVE_GPU_RADAR=1 also runs the native
+// Metal/GLES driver beside it; that renderer does not draw to the map yet.
 import { useIsFocused } from "expo-router";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useWindowDimensions } from "react-native";
 import { useSharedValue } from "react-native-reanimated";
 import {
@@ -34,11 +30,16 @@ export interface NativeGpuPackedRadarProps {
 
 const NATIVE_SETTLE_MS = 120;
 
-export function selectNativeGpuBackend(nativeAvailable: boolean, nativeFailed: boolean): "native" | "in-map" {
-  return nativeAvailable && !nativeFailed ? "native" : "in-map";
+export const NATIVE_GPU_RADAR_ENABLED = process.env.EXPO_PUBLIC_NATIVE_GPU_RADAR === "1";
+
+interface NativeGpuDriverProps {
+  packed: PackedFrames;
+  camera: SharedCamera;
+  opacity?: number;
+  onFailure: () => void;
 }
 
-function NativeGpuDriver({ packed, camera, opacity: layerOpacity, onFallback }: NativeGpuPackedRadarProps) {
+function NativeGpuDriver({ packed, camera, opacity: layerOpacity, onFailure }: NativeGpuDriverProps) {
   const active = useAppActive();
   const focused = useIsFocused();
   const serverUrl = useWeatherStore((s) => s.serverUrl);
@@ -93,16 +94,12 @@ function NativeGpuDriver({ packed, camera, opacity: layerOpacity, onFallback }: 
       smooth,
       lutRgbaBase64: lutBase64,
     });
-    if (!ok) {
-      onFallback?.("native gpu layer unavailable");
-      return;
-    }
-    onFallback?.(null);
-  }, [paused, serverUrl, currentLoc, lutBase64, smooth, onFallback]);
+    if (!ok) onFailure();
+  }, [paused, serverUrl, currentLoc, lutBase64, smooth, onFailure]);
 
   useEffect(() => {
     if (paused || !currentLoc) return;
-    setNativeGpuFrame(
+    const ok = setNativeGpuFrame(
       currentLoc.layer,
       currentLoc.bucket,
       currentLoc.slot,
@@ -110,11 +107,12 @@ function NativeGpuDriver({ packed, camera, opacity: layerOpacity, onFallback }: 
       smooth,
       radarOpacity,
     );
-  }, [paused, currentLoc, smooth, radarOpacity]);
+    if (!ok) onFailure();
+  }, [paused, currentLoc, smooth, radarOpacity, onFailure]);
 
   useEffect(() => {
-    if (!paused) setNativeGpuOpacity(radarOpacity);
-  }, [paused, radarOpacity]);
+    if (!paused && !setNativeGpuOpacity(radarOpacity)) onFailure();
+  }, [paused, radarOpacity, onFailure]);
 
   useEffect(() => {
     if (paused || !settled || !currentLoc) return;
@@ -124,7 +122,7 @@ function NativeGpuDriver({ packed, camera, opacity: layerOpacity, onFallback }: 
       currentLoc.meta.min_zoom,
       currentLoc.meta.max_zoom,
     );
-    prefetchNativeGpuTiles(
+    const ok = prefetchNativeGpuTiles(
       tiles.map((t) => ({
         layer: currentLoc.layer,
         bucket: currentLoc.bucket,
@@ -134,33 +132,26 @@ function NativeGpuDriver({ packed, camera, opacity: layerOpacity, onFallback }: 
         y: t.y,
       })),
     );
-  }, [paused, settled, currentLoc]);
+    if (!ok) onFailure();
+  }, [paused, settled, currentLoc, onFailure]);
 
-  useEffect(() => {
-    return () => {
-      clearNativeGpuLayer();
-      onFallback?.(null);
-    };
-  }, [onFallback]);
+  useEffect(() => clearNativeGpuLayer, []);
 
   return null;
 }
 
 export function NativeGpuPackedRadar(props: NativeGpuPackedRadarProps) {
   const [nativeFailed, setNativeFailed] = useState(false);
-  const backend = selectNativeGpuBackend(isNativeGpuRadarAvailable(), nativeFailed);
+  const onNativeFailure = useCallback(() => setNativeFailed(true), []);
+  const runNative = NATIVE_GPU_RADAR_ENABLED && !nativeFailed && isNativeGpuRadarAvailable();
 
-  if (backend === "in-map") {
-    return <InMapPackedRadar {...props} />;
-  }
-
+  // Only InMap reports fallback, so rasters drop packed frames only after InMap draws them.
   return (
-    <NativeGpuDriver
-      {...props}
-      onFallback={(reason) => {
-        if (reason) setNativeFailed(true);
-        props.onFallback?.(reason);
-      }}
-    />
+    <>
+      <InMapPackedRadar {...props} />
+      {runNative ? (
+        <NativeGpuDriver packed={props.packed} camera={props.camera} opacity={props.opacity} onFailure={onNativeFailure} />
+      ) : null}
+    </>
   );
 }

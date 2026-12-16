@@ -1,5 +1,7 @@
 package com.vanillax.radarng.gpulayer
 
+import android.app.ActivityManager
+import android.content.Context
 import android.util.Base64
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
@@ -9,18 +11,23 @@ class RadarGpuLayerModule : Module() {
     Name("RadarGpuLayer")
 
     Function("isSupported") {
-      true
+      val am = appContext.reactContext?.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+      (am?.deviceConfigurationInfo?.reqGlEsVersion ?: 0) >= 0x30000
     }
 
     Function("configure") { cfg: Map<String, Any?> ->
-      val serverUrl = cfg["serverUrl"] as? String ?: return@Function
-      val urlTemplate = cfg["urlTemplate"] as? String ?: return@Function
+      val serverUrl = cfg["serverUrl"] as? String ?: return@Function false
+      val urlTemplate = cfg["urlTemplate"] as? String ?: return@Function false
       val tileSize = (cfg["tileSize"] as? Number)?.toInt() ?: 512
       val cols = (cfg["cols"] as? Number)?.toInt() ?: 2
       val stride = (cfg["stride"] as? Number)?.toInt() ?: 0
       val smooth = cfg["smooth"] as? Boolean ?: true
-      val lutB64 = cfg["lutRgbaBase64"] as? String ?: return@Function
-      val lutData = Base64.decode(lutB64, Base64.DEFAULT)
+      val lutB64 = cfg["lutRgbaBase64"] as? String ?: return@Function false
+      val lutData = try {
+        Base64.decode(lutB64, Base64.DEFAULT)
+      } catch (_: IllegalArgumentException) {
+        return@Function false
+      }
       PackedRadarGlesRenderer.configure(serverUrl, urlTemplate, tileSize, cols, stride, smooth, lutData)
     }
 
@@ -29,7 +36,7 @@ class RadarGpuLayerModule : Module() {
     }
 
     Function("setOpacity") { opacity: Double ->
-      PackedRadarGlesRenderer.setOpacity(opacity.toFloat())
+      PackedRadarGlesRenderer.opacity = opacity.toFloat()
     }
 
     Function("prefetch") { tiles: List<Map<String, Any?>> ->
