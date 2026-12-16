@@ -9,7 +9,7 @@ public class RadarGpuLayerModule: Module {
       PackedRadarMetalRenderer.shared.isSupported
     }
 
-    Function("configure") { (cfg: [String: Any]) in
+    Function("configure") { (cfg: [String: Any]) -> Bool in
       guard let serverUrl = cfg["serverUrl"] as? String,
             let urlTemplate = cfg["urlTemplate"] as? String,
             let tileSize = cfg["tileSize"] as? Int,
@@ -17,10 +17,10 @@ public class RadarGpuLayerModule: Module {
             let stride = cfg["stride"] as? Int,
             let lutB64 = cfg["lutRgbaBase64"] as? String,
             let lutData = Data(base64Encoded: lutB64) else {
-        return
+        return false
       }
       let smooth = (cfg["smooth"] as? Bool) ?? true
-      PackedRadarMetalRenderer.shared.configure(
+      return PackedRadarMetalRenderer.shared.configure(
         serverUrl: serverUrl,
         urlTemplate: urlTemplate,
         tileSize: tileSize,

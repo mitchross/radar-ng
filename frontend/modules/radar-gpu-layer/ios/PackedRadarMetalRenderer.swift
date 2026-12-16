@@ -82,14 +82,16 @@ final class PackedRadarMetalRenderer {
     vertexBuffer = device.makeBuffer(bytes: quad, length: MemoryLayout<SIMD2<Float>>.stride * 4, options: [])
   }
 
-  func configure(serverUrl: String, urlTemplate: String, tileSize: Int, cols: Int, stride: Int, smooth: Bool, lutData: Data) {
+  func configure(serverUrl: String, urlTemplate: String, tileSize: Int, cols: Int, stride: Int, smooth: Bool, lutData: Data) -> Bool {
     self.serverUrl = serverUrl
     self.urlTemplate = urlTemplate
     self.tileSize = Int32(tileSize)
     self.cols = Int32(max(1, cols))
     self.stride = Int32(stride)
     self.smoothMode = smooth ? 1 : 0
+    lutTexture = nil
     uploadLut(lutData)
+    return isSupported && lutTexture != nil
   }
 
   func setFrame(layer: String, bucket: String, slot: Int, v: Int, smooth: Bool, opacity: Float) {
