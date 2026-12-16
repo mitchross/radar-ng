@@ -4,8 +4,8 @@ use serde::{Deserialize, Serialize};
 
 use super::codec::finite_f64;
 
-/// Stream duration passed to `lightning_consume_stream` as a bare JSON integer (50 min).
-pub const RUN_DURATION_S: i64 = 3000;
+/// Stream duration passed to `lightning_consume_stream` as a bare JSON integer (59 m 45 s).
+pub const RUN_DURATION_S: i64 = 3585;
 
 /// `LightningRunResult`: output of `lightning_consume_stream`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

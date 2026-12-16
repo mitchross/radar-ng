@@ -88,15 +88,19 @@ pub const FAST_JITTER_S: u64 = 20;
 pub const DEFAULT_CATCHUP_S: u64 = 60 * 60;
 /// MRMS poll interval: 1 minute.
 pub const MRMS_POLL_INTERVAL_S: u64 = 60;
+/// Severe MRMS product poll interval: 2 minutes (products update on a 2-minute cycle).
+pub const MRMS_SEVERE_POLL_INTERVAL_S: u64 = 120;
 /// MRMS QPE poll interval: 5 minutes (the product is hourly).
 pub const MRMS_QPE_POLL_INTERVAL_S: u64 = 5 * 60;
 
-/// Overlap policy of a schedule. The only policy used is `SKIP` (a slow run
-/// means the next fire is dropped).
+/// Overlap policy of a schedule. Most schedules use `Skip` (a slow run drops the next fire);
+/// continuous stream schedules use `BufferOne` so the next hour starts cleanly as soon as the active run exits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OverlapPolicy {
     /// `ScheduleOverlapPolicy.SKIP`.
     Skip,
+    /// `ScheduleOverlapPolicy.BUFFER_ONE`.
+    BufferOne,
 }
 
 /// One Temporal Schedule definition (spec-temporal section 6.1).
@@ -163,6 +167,11 @@ impl ScheduleDef {
 
     fn with_args(mut self, args: Vec<Value>) -> Self {
         self.args = args;
+        self
+    }
+
+    fn with_overlap(mut self, overlap: OverlapPolicy) -> Self {
+        self.overlap = overlap;
         self
     }
 
@@ -237,9 +246,10 @@ pub fn all_schedules() -> Vec<ScheduleDef> {
             SCHEDULE_INGEST_LIGHTNING,
             wire::WORKFLOW_INGEST_LIGHTNING,
             60 * 60,
-            56 * 60,
+            62 * 60,
             AUX_TASK_QUEUE,
-        ),
+        )
+        .with_overlap(OverlapPolicy::BufferOne),
         ScheduleDef::new(
             SCHEDULE_INGEST_TROPICAL,
             wire::WORKFLOW_INGEST_TROPICAL,
@@ -331,12 +341,12 @@ pub fn all_schedules() -> Vec<ScheduleDef> {
             HRRR_TASK_QUEUE,
         )
         .with_args(vec![json!("uv")]),
-        // Severe-weather MRMS products (2-minute cadence like reflectivity); the worker skips them
+        // Severe-weather MRMS products (2-minute cadence); the worker skips them
         // unless `MRMS_SEVERE_ENABLED` is set.
         ScheduleDef::new(
             SCHEDULE_INGEST_MRMS_HAIL,
             wire::WORKFLOW_INGEST_MRMS,
-            MRMS_POLL_INTERVAL_S,
+            MRMS_SEVERE_POLL_INTERVAL_S,
             6 * 60,
             MRMS_TASK_QUEUE,
         )
@@ -348,7 +358,7 @@ pub fn all_schedules() -> Vec<ScheduleDef> {
         ScheduleDef::new(
             SCHEDULE_INGEST_MRMS_ROTATION,
             wire::WORKFLOW_INGEST_MRMS,
-            MRMS_POLL_INTERVAL_S,
+            MRMS_SEVERE_POLL_INTERVAL_S,
             6 * 60,
             MRMS_TASK_QUEUE,
         )
@@ -360,7 +370,7 @@ pub fn all_schedules() -> Vec<ScheduleDef> {
         ScheduleDef::new(
             SCHEDULE_INGEST_MRMS_ECHO_TOP,
             wire::WORKFLOW_INGEST_MRMS,
-            MRMS_POLL_INTERVAL_S,
+            MRMS_SEVERE_POLL_INTERVAL_S,
             6 * 60,
             MRMS_TASK_QUEUE,
         )

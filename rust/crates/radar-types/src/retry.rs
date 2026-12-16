@@ -208,10 +208,10 @@ pub const AQM_CLEANUP: ActivityCallSpec = ActivityCallSpec {
     retry: DEFAULT_RETRY,
 };
 
-/// `lightning_consume_stream` (argument `3000`).
+/// `lightning_consume_stream` (argument `3585`).
 pub const LIGHTNING_CONSUME_STREAM: ActivityCallSpec = ActivityCallSpec {
-    start_to_close_s: 3060,
-    schedule_to_close_s: Some(3300),
+    start_to_close_s: 3645,
+    schedule_to_close_s: Some(3690),
     heartbeat_s: Some(90),
     retry: LIGHTNING_RETRY,
 };
@@ -375,7 +375,7 @@ mod tests {
         assert_eq!(HRRR_PROCESS_FORECAST_HOUR.heartbeat_s, Some(90));
         assert_eq!(HRRR_PROCESS_FORECAST_HOUR.retry.max_attempts, 2);
         assert_eq!(NOWCAST_RUN.retry.max_attempts, 1);
-        assert_eq!(LIGHTNING_CONSUME_STREAM.start_to_close_s, 3060);
+        assert_eq!(LIGHTNING_CONSUME_STREAM.start_to_close_s, 3645);
         assert_eq!(OPEN_METEO_SYNC.retry, RetryPolicySpec::new(10, 2.0, 300, 3));
         assert_eq!(WATCH_PUSH_RETRY, RetryPolicySpec::new(1, 2.0, 30, 3));
     }

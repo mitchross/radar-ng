@@ -196,6 +196,7 @@ pub fn json_payload(value: &Value) -> Payload {
 fn overlap_proto(policy: OverlapPolicy) -> ScheduleOverlapPolicy {
     match policy {
         OverlapPolicy::Skip => ScheduleOverlapPolicy::Skip,
+        OverlapPolicy::BufferOne => ScheduleOverlapPolicy::BufferOne,
     }
 }
 
@@ -639,6 +640,21 @@ mod tests {
     }
 
     #[test]
+    fn lightning_schedule_uses_buffer_one_overlap() {
+        let d = def("ingest-lightning");
+        let s = desired_schedule(&d, true);
+        let policies = s.policies.as_ref().unwrap();
+        assert_eq!(
+            policies.overlap_policy,
+            ScheduleOverlapPolicy::BufferOne as i32
+        );
+        assert_eq!(
+            comparable(&s).overlap,
+            ScheduleOverlapPolicy::BufferOne as i32
+        );
+    }
+
+    #[test]
     fn legacy_queue_rule_applies_without_isolation() {
         let d = def("ingest-hrrr");
         let Some(schedule_action::Action::StartWorkflow(info)) =
@@ -763,14 +779,14 @@ mod tests {
     }
 
     #[test]
-    fn overlap_policy_is_skip_for_every_definition() {
+    fn overlap_policy_matches_schedule_intent() {
         for d in all_schedules() {
-            assert_eq!(
-                overlap_proto(d.overlap),
-                ScheduleOverlapPolicy::Skip,
-                "{}",
-                d.id
-            );
+            let want = if d.id == "ingest-lightning" {
+                ScheduleOverlapPolicy::BufferOne
+            } else {
+                ScheduleOverlapPolicy::Skip
+            };
+            assert_eq!(overlap_proto(d.overlap), want, "{}", d.id);
         }
     }
 }

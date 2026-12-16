@@ -15,6 +15,8 @@ use crate::activities::mrms::MrmsActivities;
 
 /// Concurrent frame renders per run (2 slots).
 pub const FRAME_CONCURRENCY: usize = 2;
+/// Temporal patch skipping cleanup when no MRMS frame was rendered.
+pub const PATCH_SKIP_EMPTY_CLEANUP_V1: &str = "mrms-skip-empty-cleanup-v1";
 
 /// Placeholder for a frame whose activity failed. It is not marked processed, so the next run retries it.
 pub fn unrendered(key: String) -> ProcessFrameResult {
@@ -62,12 +64,16 @@ impl IngestMrmsWorkflow {
             .await?;
 
         if listing.keys.is_empty() {
-            let cleanup = cleanup(ctx, &layer).await?;
+            let cleanup = if ctx.patched(PATCH_SKIP_EMPTY_CLEANUP_V1) {
+                None
+            } else {
+                Some(cleanup(ctx, &layer).await?)
+            };
             return Ok(IngestMrmsResult {
                 layer,
                 backlog_total: listing.backlog_total,
                 rendered_count: 0,
-                cleanup: Some(cleanup),
+                cleanup,
             });
         }
 

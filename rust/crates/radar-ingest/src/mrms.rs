@@ -245,6 +245,49 @@ pub async fn process_frame(
         });
     }
 
+    let grid = if layer == RADAR_LAYER {
+        let grid_for_input = grid;
+        let cfg_for_input = cfg.clone();
+        let ts_for_input = timestamp.clone();
+        let types_for_input = types.clone();
+        // Kick nowcast before packing, grid dumps, and storm detection so it overlaps with them.
+        // Not guarded (D12): a failure here fails the frame activity. Retry converges.
+        let grid = heartbeat::blocking(
+            RENDER_BEAT,
+            hb,
+            serde_json::json!({"phase": "grid", "timestamp": timestamp}),
+            move || -> anyhow::Result<Grid> {
+                let (lats, lons) = common::regular_axes(&grid_for_input)?;
+                if cfg_for_input.precip_type {
+                    crate::precip_type::dump_observed_types(
+                        &cfg_for_input.grid,
+                        &ts_for_input,
+                        types_for_input.as_ref(),
+                        (lats, lons),
+                        cfg_for_input.nowcast_science_grid_max_cells,
+                    );
+                }
+                let input = GridInput {
+                    max_cells: Some(cfg_for_input.nowcast_science_grid_max_cells),
+                    ..GridInput::new(&grid_for_input.values, lats, lons, "dBZ")
+                };
+                grid_dump::write_grid(
+                    &cfg_for_input.grid,
+                    NOWCAST_INPUT_LAYER,
+                    &ts_for_input,
+                    &input,
+                )?;
+                grid_dump::prune_grid_layer(&cfg_for_input.grid, NOWCAST_INPUT_LAYER, None);
+                Ok(grid_for_input)
+            },
+        )
+        .await?;
+        ctx::kick_nowcast(ctx, &timestamp).await;
+        grid
+    } else {
+        grid
+    };
+
     // Packed buckets are best effort: a failure leaves the frame on the PNG path only.
     let (grid, packed) = if cfg.packed_tiles {
         let paths = cfg.paths.clone();
@@ -273,7 +316,7 @@ pub async fn process_frame(
     hb(serde_json::json!({"phase": "grid", "timestamp": timestamp}));
     let state_dir = cfg.paths.state_dir.clone();
     let storms_cfg = cfg.storms.clone();
-    let grid = heartbeat::blocking(
+    heartbeat::blocking(
         RENDER_BEAT,
         hb,
         serde_json::json!({"phase": "grid", "timestamp": timestamp}),
@@ -300,50 +343,10 @@ pub async fn process_frame(
                         Err(err) => tracing::warn!(err = %err, "storm_detect_failed"),
                     }
                 }
-                grid
             }
         },
     )
     .await;
-
-    if layer == RADAR_LAYER {
-        let grid_for_input = grid;
-        let cfg_for_input = cfg.clone();
-        let ts_for_input = timestamp.clone();
-        let types_for_input = types.clone();
-        // Not guarded (D12): a failure here fails the frame activity. Retry converges.
-        heartbeat::blocking(
-            RENDER_BEAT,
-            hb,
-            serde_json::json!({"phase": "grid", "timestamp": timestamp}),
-            move || -> anyhow::Result<()> {
-                let (lats, lons) = common::regular_axes(&grid_for_input)?;
-                if cfg_for_input.precip_type {
-                    crate::precip_type::dump_observed_types(
-                        &cfg_for_input.grid,
-                        &ts_for_input,
-                        types_for_input.as_ref(),
-                        (lats, lons),
-                        cfg_for_input.nowcast_science_grid_max_cells,
-                    );
-                }
-                let input = GridInput {
-                    max_cells: Some(cfg_for_input.nowcast_science_grid_max_cells),
-                    ..GridInput::new(&grid_for_input.values, lats, lons, "dBZ")
-                };
-                grid_dump::write_grid(
-                    &cfg_for_input.grid,
-                    NOWCAST_INPUT_LAYER,
-                    &ts_for_input,
-                    &input,
-                )?;
-                grid_dump::prune_grid_layer(&cfg_for_input.grid, NOWCAST_INPUT_LAYER, None);
-                Ok(())
-            },
-        )
-        .await?;
-        ctx::kick_nowcast(ctx, &timestamp).await;
-    }
 
     let frame = FrameSpec {
         timestamp: timestamp.clone(),
