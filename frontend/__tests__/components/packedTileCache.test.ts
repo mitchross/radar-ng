@@ -219,3 +219,45 @@ describe("tile cache retry", () => {
     expect(t.cache.get("a")?.state).toBe("empty");
   });
 });
+
+describe("tile cache abort and eviction disposal", () => {
+  it("aborts obsolete in-flight requests when wanted changes and notifies onEvict", async () => {
+    const aborted: string[] = [];
+    const evicted: string[] = [];
+    const signals = new Map<string, AbortSignal | undefined>();
+    const pending = new Map<string, (r: LoadResult<Handle>) => void>();
+    const cache = createTileCache<Handle>({
+      budgetBytes: 50,
+      maxInFlight: 6,
+      errorRetryMs: 30_000,
+      maxEntries: 2000,
+      now: () => 1_000,
+      load: (url, signal) => {
+        signals.set(url, signal);
+        signal?.addEventListener("abort", () => aborted.push(url));
+        return new Promise((resolve) => pending.set(url, resolve));
+      },
+      onEvict: (h) => evicted.push(h.id),
+    });
+
+    cache.setWanted(["a"], new Map([["a", "k:a"]]));
+    expect(signals.get("a")?.aborted).toBe(false);
+
+    // Changing wanted aborts "a" immediately and drops its loading entry so it can be re-wanted later.
+    cache.setWanted(["b"], new Map([["b", "k:b"]]));
+    expect(aborted).toEqual(["a"]);
+    expect(cache.get("a")).toBeUndefined();
+
+    pending.get("a")?.({ kind: "ready", handle: { id: "a" }, height: 512, bytes: 40 });
+    pending.get("b")?.({ kind: "ready", handle: { id: "b" }, height: 512, bytes: 40 });
+    for (let i = 0; i < 5; i++) await Promise.resolve();
+
+    expect(cache.get("a")).toBeUndefined();
+    expect(cache.get("b")?.state).toBe("ready");
+
+    cache.setWanted(["c"], new Map([["c", "k:c"]]));
+    pending.get("c")?.({ kind: "ready", handle: { id: "c" }, height: 512, bytes: 40 });
+    for (let i = 0; i < 5; i++) await Promise.resolve();
+    expect(evicted).toEqual(["b"]);
+  });
+});

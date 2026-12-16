@@ -24,16 +24,19 @@ export interface TileCacheOptions<T> {
   maxEntries: number;
   now: () => number;
   /** A rejection counts as a failed tile. */
-  load: (url: string) => Promise<LoadResult<T>>;
+  load: (url: string, signal?: AbortSignal) => Promise<LoadResult<T>>;
+  /** Optional disposal callback when a ready handle is evicted from memory. */
+  onEvict?: (handle: T) => void;
 }
 
 export function createTileCache<T>(opts: TileCacheOptions<T>) {
-  const { budgetBytes, maxInFlight, errorRetryMs, maxEntries, now, load } = opts;
+  const { budgetBytes, maxInFlight, errorRetryMs, maxEntries, now, load, onEvict } = opts;
 
   /** Map order = LRU order. */
   const cache = new Map<string, Entry<T>>();
   /** layer/bucket/z/x/y → URL of the newest ready version, for showing an older `v` while a new one loads. */
   const newestReady = new Map<string, string>();
+  const controllers = new Map<string, AbortController>();
   let cachedBytes = 0;
   let wanted: string[] = [];
   let wantedSet = new Set<string>();
@@ -49,15 +52,22 @@ export function createTileCache<T>(opts: TileCacheOptions<T>) {
       if (entry.state === "ready") {
         if (cachedBytes <= budgetBytes) continue;
         cachedBytes -= entry.bytes;
+        onEvict?.(entry.handle);
       }
       cache.delete(url);
     }
   }
 
   async function run(url: string, key: string) {
+    const ctrl = new AbortController();
+    controllers.set(url, ctrl);
     inFlight++;
     try {
-      const result = await load(url);
+      const result = await load(url, ctrl.signal);
+      if (ctrl.signal.aborted) {
+        if (cache.get(url)?.state === "loading") cache.delete(url);
+        return;
+      }
       if (result.kind === "empty") {
         cache.set(url, { state: "empty" });
       } else if (result.kind === "error") {
@@ -68,8 +78,13 @@ export function createTileCache<T>(opts: TileCacheOptions<T>) {
         cachedBytes += result.bytes;
       }
     } catch {
-      cache.set(url, { state: "error", at: now() });
+      if (ctrl.signal.aborted) {
+        if (cache.get(url)?.state === "loading") cache.delete(url);
+      } else {
+        cache.set(url, { state: "error", at: now() });
+      }
     } finally {
+      if (controllers.get(url) === ctrl) controllers.delete(url);
       inFlight--;
       evict();
       listeners.forEach((l) => l());
@@ -96,11 +111,17 @@ export function createTileCache<T>(opts: TileCacheOptions<T>) {
       cache.set(url, entry);
     },
     newestReadyUrl: (key: string) => newestReady.get(key),
-    /** Replace the wanted set (priority order) and start loading it. */
+    /** Replace the wanted set (priority order), abort obsolete in-flight requests, and start loading. */
     setWanted(urls: string[], keys: Map<string, string>) {
       wanted = urls;
       wantedSet = new Set(urls);
       wantedKeys = keys;
+      for (const [url, ctrl] of controllers) {
+        if (!wantedSet.has(url)) {
+          ctrl.abort();
+          if (cache.get(url)?.state === "loading") cache.delete(url);
+        }
+      }
       pump();
     },
     /** Called after every finished load; returns the unsubscribe. */

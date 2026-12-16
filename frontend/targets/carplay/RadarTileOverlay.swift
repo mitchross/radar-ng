@@ -121,27 +121,31 @@ final class RadarTileOverlay: MKTileOverlay {
 
     /// Draws z4 child tiles into one 256x256 PNG so wide views keep showing radar.
     private static func composite(_ images: [(dx: Int, dy: Int, image: CGImage)], factor: Int) -> Data? {
-        let format = UIGraphicsImageRendererFormat()
-        format.scale = 1
-        return UIGraphicsImageRenderer(size: CGSize(width: 256, height: 256), format: format).pngData { context in
-            context.cgContext.interpolationQuality = .high
-            for item in images {
-                let cell = RadarMapViewport.underzoomCell(dx: item.dx, dy: item.dy, factor: factor, targetSize: 256)
-                UIImage(cgImage: item.image).draw(in: CGRect(x: cell.x, y: cell.y, width: cell.size, height: cell.size))
+        autoreleasepool {
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = 1
+            return UIGraphicsImageRenderer(size: CGSize(width: 256, height: 256), format: format).pngData { context in
+                context.cgContext.interpolationQuality = .high
+                for item in images {
+                    let cell = RadarMapViewport.underzoomCell(dx: item.dx, dy: item.dy, factor: factor, targetSize: 256)
+                    UIImage(cgImage: item.image).draw(in: CGRect(x: cell.x, y: cell.y, width: cell.size, height: cell.size))
+                }
             }
         }
     }
 
     /// Crops the child's square out of the parent before scaling, so the work is one 256x256 bitmap.
     private static func crop(_ image: CGImage, x: Int, y: Int, factor: Int) -> Data? {
-        let square = RadarMapViewport.overzoomCrop(childX: x, childY: y, factor: factor, sourceSize: image.width)
-        guard let piece = image.cropping(to: CGRect(x: square.x, y: square.y, width: square.size, height: square.size))
-        else { return nil }
-        let format = UIGraphicsImageRendererFormat()
-        format.scale = 1
-        return UIGraphicsImageRenderer(size: CGSize(width: 256, height: 256), format: format).pngData { context in
-            context.cgContext.interpolationQuality = .high  // smooth the enlarged radar cells
-            UIImage(cgImage: piece).draw(in: CGRect(x: 0, y: 0, width: 256, height: 256))
+        autoreleasepool {
+            let square = RadarMapViewport.overzoomCrop(childX: x, childY: y, factor: factor, sourceSize: image.width)
+            guard let piece = image.cropping(to: CGRect(x: square.x, y: square.y, width: square.size, height: square.size))
+            else { return nil }
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = 1
+            return UIGraphicsImageRenderer(size: CGSize(width: 256, height: 256), format: format).pngData { context in
+                context.cgContext.interpolationQuality = .high  // smooth the enlarged radar cells
+                UIImage(cgImage: piece).draw(in: CGRect(x: 0, y: 0, width: 256, height: 256))
+            }
         }
     }
 }
@@ -160,10 +164,19 @@ final class RadarParentTiles: @unchecked Sendable {
     }
 
     private let cache = NSCache<NSString, Entry>()
+    private let session: URLSession
     private let lock = NSLock()
     private var waiting: [String: [(Entry) -> Void]] = [:]
 
-    private init() { cache.countLimit = 128 }  // URLs carry the frame path, so old frames age out
+    private init() {
+        cache.countLimit = 128  // URLs carry the frame path, so old frames age out
+        cache.totalCostLimit = 24 * 1024 * 1024
+        let config = URLSessionConfiguration.default
+        config.httpMaximumConnectionsPerHost = 6
+        config.timeoutIntervalForRequest = 8
+        config.timeoutIntervalForResource = 12
+        self.session = URLSession(configuration: config)
+    }
 
     func fetch(_ url: URL, completion: @escaping (Entry) -> Void) {
         let key = url.absoluteString
@@ -176,7 +189,7 @@ final class RadarParentTiles: @unchecked Sendable {
         var request = URLRequest(url: url)
         request.timeoutInterval = 8
         request.setValue(RadarTileOverlay.userAgent, forHTTPHeaderField: "User-Agent")
-        URLSession.shared.dataTask(with: request) { [weak self] data, response, error in
+        session.dataTask(with: request) { [weak self] data, response, error in
             let status = error == nil ? RadarTileStatus.of((response as? HTTPURLResponse)?.statusCode) : .failure
             var entry = Entry(status: status == .image ? .failure : status)
             if status == .image, let data, let image = UIImage(data: data)?.cgImage {
@@ -187,7 +200,9 @@ final class RadarParentTiles: @unchecked Sendable {
     }
 
     private func finish(_ key: String, _ entry: Entry) {
-        if entry.status != .failure { cache.setObject(entry, forKey: key as NSString) }  // failures retry
+        if entry.status != .failure {
+            cache.setObject(entry, forKey: key as NSString, cost: entry.data?.count ?? 64)  // failures retry
+        }
         lock.lock()
         let callbacks = waiting.removeValue(forKey: key) ?? []
         lock.unlock()

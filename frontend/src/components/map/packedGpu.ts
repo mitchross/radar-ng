@@ -56,8 +56,9 @@ function decode(buf: ArrayBuffer): Decoded | null {
   return { image, shader };
 }
 
-async function loadTile(url: string): Promise<LoadResult<Decoded>> {
-  const res = await fetchWithTimeout(url);
+async function loadTile(url: string, signal?: AbortSignal): Promise<LoadResult<Decoded>> {
+  const res = await fetchWithTimeout(url, {}, signal);
+  if (signal?.aborted) return { kind: "error" };
   if (res.status === 204) return { kind: "empty" };
   if (!res.ok) return { kind: "error" };
   const decoded = decode(await res.arrayBuffer());
@@ -90,6 +91,10 @@ export const tiles = createTileCache<Decoded>({
   maxEntries: 2000,
   now: Date.now,
   load: loadTile,
+  onEvict: (decoded) => {
+    decoded.shader.dispose?.();
+    decoded.image.dispose?.();
+  },
 });
 
 /** Rough decoded size of a bucket's atlas, from its slot count. */

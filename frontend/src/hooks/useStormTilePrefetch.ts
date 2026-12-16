@@ -4,6 +4,7 @@ import { fetchStormPrefetchPlan } from "../lib/api";
 import { locationKey, PRECISION } from "../lib/coordinates";
 import { logEvent } from "../lib/telemetry";
 import { telemetryErrorType } from "../lib/telemetryPrivacy";
+import { useAppActive } from "./useAppActive";
 import { useWeatherStore } from "../stores/useWeatherStore";
 
 const PREFETCH_ZOOM = 6;
@@ -15,6 +16,7 @@ const PACK_KIND = "radar-ng-storm-prefetch";
  * would not help the RasterSource on iOS.
  */
 export function useStormTilePrefetch() {
+  const active = useAppActive();
   const serverUrl = useWeatherStore((state) => state.serverUrl);
   const latitude = useWeatherStore((state) => state.latitude);
   const longitude = useWeatherStore((state) => state.longitude);
@@ -35,13 +37,14 @@ export function useStormTilePrefetch() {
       PREFETCH_ZOOM,
       signal,
     ),
-    enabled: extrasVisible && latitude != null && longitude != null,
+    enabled: active && extrasVisible && latitude != null && longitude != null,
     staleTime: 5 * 60_000,
-    refetchInterval: extrasVisible ? 5 * 60_000 : false,
+    refetchInterval: active && extrasVisible ? 5 * 60_000 : false,
+    refetchIntervalInBackground: false,
   });
 
   useEffect(() => {
-    if (!extrasVisible) return;
+    if (!active || !extrasVisible) return;
     const plan = query.data;
     if (!plan?.plan_id || plan.bboxes.length !== 3) return;
     const currentPlan = plan;
@@ -104,7 +107,7 @@ export function useStormTilePrefetch() {
     return () => {
       cancelled = true;
     };
-  }, [extrasVisible, query.data]);
+  }, [active, extrasVisible, query.data]);
 
   return query;
 }
