@@ -27,7 +27,7 @@ export interface NativeGpuTileCoord {
 
 interface RadarGpuLayerNative {
   isSupported(): boolean;
-  configure(config: NativeGpuLayerConfig): void;
+  configure(config: NativeGpuLayerConfig): boolean;
   setFrame(layer: string, bucket: string, slot: number, v: number, smooth: boolean, opacity: number): void;
   setOpacity(opacity: number): void;
   prefetch(tiles: NativeGpuTileCoord[]): void;
@@ -64,9 +64,11 @@ export function isNativeGpuRadarAvailable(): boolean {
 }
 
 export function configureNativeGpuLayer(config: NativeGpuLayerConfig): boolean {
-  if (!native) return false;
-  native.configure(config);
-  return true;
+  try {
+    return native?.configure(config) === true;
+  } catch {
+    return false;
+  }
 }
 
 export function setNativeGpuFrame(
@@ -78,19 +80,39 @@ export function setNativeGpuFrame(
   opacity: number,
 ): boolean {
   if (!native) return false;
-  native.setFrame(layer, bucket, slot, v, smooth, opacity);
-  return true;
+  try {
+    native.setFrame(layer, bucket, slot, v, smooth, opacity);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
-export function setNativeGpuOpacity(opacity: number): void {
-  native?.setOpacity(opacity);
+export function setNativeGpuOpacity(opacity: number): boolean {
+  if (!native) return false;
+  try {
+    native.setOpacity(opacity);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
-export function prefetchNativeGpuTiles(tiles: NativeGpuTileCoord[]): void {
-  if (!native || tiles.length === 0) return;
-  native.prefetch(tiles);
+export function prefetchNativeGpuTiles(tiles: NativeGpuTileCoord[]): boolean {
+  if (!native) return false;
+  if (tiles.length === 0) return true;
+  try {
+    native.prefetch(tiles);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export function clearNativeGpuLayer(): void {
-  native?.clear();
+  try {
+    native?.clear();
+  } catch {
+    // Teardown has no fallback left to switch to.
+  }
 }
