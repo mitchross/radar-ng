@@ -153,7 +153,7 @@ pub struct Inner {
     /// NWS zones by 3-dp point key (TTL one day).
     pub alert_zones: AsyncCache<String, Arc<PointZones>>,
     /// Direct `?point=` alert bodies by 3-dp point key, for points without zones.
-    pub alerts_cache: AsyncCache<String, Bytes>,
+    pub alerts_cache: AsyncCache<String, (Bytes, std::time::Instant)>,
     /// Encoded SPC outlook responses by day (1..=3).
     pub outlook_cache: AsyncCache<i64, Bytes>,
     /// Last-good SPC products; each lock coalesces refreshes for one product kind.
@@ -353,7 +353,7 @@ impl AppState {
                 .build(),
             alerts_cache: AsyncCache::builder()
                 .max_capacity(config.alerts_cache_max_bytes)
-                .weigher(|k: &String, v: &Bytes| weight(k.len() + v.len()))
+                .weigher(|k: &String, v: &(Bytes, std::time::Instant)| weight(k.len() + v.0.len()))
                 .time_to_live(ttl(config.alerts_ttl_s))
                 .build(),
             spc_products: std::array::from_fn(|_| AsyncMutex::new(crate::spc::Snapshot::default())),

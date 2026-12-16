@@ -1405,10 +1405,8 @@ async fn alerts_match_points_from_one_shared_feed_and_fail_closed() {
         body["title"],
         json!("Current watches, warnings, and advisories for 42.963 N, 85.668 W")
     );
-    assert_eq!(
-        header_str(&headers, "cache-control"),
-        "public, max-age=60, stale-while-revalidate=60"
-    );
+    // Warnings are never served stale: no stale-while-revalidate.
+    assert_eq!(header_str(&headers, "cache-control"), "public, max-age=60");
     // Same zones, outside the polygon: the polygon warning is left out, as NWS's ?point= does.
     let (_, _, outside) = get_json(&app, "/api/alerts?lat=43.5&lon=-85.5").await;
     assert_eq!(feature_ids(&outside), vec!["zone"]);
@@ -1432,8 +1430,13 @@ async fn alerts_match_points_from_one_shared_feed_and_fail_closed() {
     assert_eq!(point_calls.load(Ordering::SeqCst), 1);
 
     // The map comes from the same feed: polygons only, nine properties.
-    let (map, _, map_body) = get_json(&app, "/api/alerts/map").await;
+    let (map, map_headers, map_body) = get_json(&app, "/api/alerts/map").await;
     assert_eq!(map, StatusCode::OK);
+    let map_cc = header_str(&map_headers, "cache-control");
+    assert!(
+        map_cc.starts_with("public, max-age=") && !map_cc.contains("stale"),
+        "{map_cc}"
+    );
     let features = map_body["features"].as_array().expect("features");
     assert_eq!(features.len(), 1, "zone-only alerts are dropped");
     let props = features[0]["properties"].as_object().expect("props");
