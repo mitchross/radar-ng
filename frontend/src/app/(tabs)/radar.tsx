@@ -44,7 +44,7 @@ import type { StormCellInfo } from "../../lib/stormTracks";
 import { WindParticlesOverlay, useSharedCamera } from "../../components/map/WindParticlesOverlay";
 import { WeatherAnchor } from "../../components/map/RasterFrameCarousel";
 import { useInMapFrameState } from "../../hooks/useInMapStats";
-import { InMapPackedRadar } from "../../components/map/InMapPackedRadar";
+import { NativeGpuPackedRadar } from "../../components/map/NativeGpuPackedRadar";
 import { SatelliteOverlay } from "../../components/map/SatelliteOverlay";
 import { DEFAULTS, MAP_CHROME_MAX_FONT_SCALE } from "../../lib/constants";
 import { LayerLegendCard } from "../../components/map/LayerLegendCard";
@@ -203,8 +203,8 @@ export default function RadarScreen() {
           <WeatherLayerOverlay key={activeLayer} layerId={activeLayer} opacity={layerOpacity} isPacked={inMapPacked} />
         )}
         {/* Radar and weather slots insert under this; everything after it draws above them. */}
-        {/* Fast radar: packed frames as raster sources, inserted under the anchor like the raster frames. */}
-        {packed ? <InMapPackedRadar packed={packed} opacity={layerOpacity} camera={camera} onFallback={setInMapFallback} /> : null}
+        {/* Fast radar: native GPU Metal/GLES shader when compiled in, else InMapPackedRadar Skia fallback. */}
+        {packed ? <NativeGpuPackedRadar packed={packed} opacity={layerOpacity} camera={camera} onFallback={setInMapFallback} /> : null}
         <WeatherAnchor />
         {/* Always mounted: each overlay renders an empty collection / hidden pin when
             it has nothing to show, so the map's native child count never churns. */}
