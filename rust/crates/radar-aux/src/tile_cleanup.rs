@@ -14,14 +14,12 @@ use std::time::{Duration, Instant, SystemTime};
 
 use chrono::{DateTime, NaiveDate, Utc};
 use radar_core::grid_dump::{GridConfig, GridError, cleanup_old_grids};
+use radar_core::manifest::delisted::Delisted;
 use radar_core::manifest::packed::{observation_bucket_start, packed_buckets, run_of_bucket};
 use radar_core::manifest::{ManifestError, read_manifest, remove_frame, remove_frames};
 use radar_core::time::parse_iso_as_utc;
 use radar_types::payloads::cleanup::TileCleanupResult;
 use tracing::info;
-
-/// Grace period after manifest de-listing before deleting tile directories/bundles on disk or S3.
-const DELETE_GRACE_SECS: f64 = 120.0;
 
 /// Per-layer retention in minutes (`LAYER_RETENTION_MIN`, verbatim, plus `precip-24h` and the two
 /// global-model layers (`temp-anomaly` too), whose run directories `global_model_cleanup` owns, plus the
@@ -142,6 +140,7 @@ pub fn tile_cleanup_sweep_at(
     now: SystemTime,
 ) -> Result<TileCleanupResult, CleanupError> {
     let deadline = Instant::now() + SWEEP_BUDGET;
+    let mut delisted = Delisted::load(&cfg.state_dir, "tile-cleanup", unix_secs(now))?;
     let mut total = 0i64;
     let mut layers_swept = 0i64;
     for (layer, retention_min) in LAYER_RETENTION_MIN {
@@ -154,12 +153,13 @@ pub fn tile_cleanup_sweep_at(
             break;
         }
         layers_swept += 1;
-        let removed = sweep_layer(cfg, layer, retention_min, now, deadline)?;
+        let removed = sweep_layer(cfg, layer, retention_min, now, deadline, &mut delisted)?;
         if removed > 0 {
             info!(layer, removed, retention_min, "layer_swept");
         }
         total += removed;
     }
+    delisted.save()?;
     let grid_files_removed = cleanup_old_grids(&cfg.grid)?;
     Ok(TileCleanupResult {
         layers_swept,
@@ -173,7 +173,8 @@ pub fn tile_cleanup_sweep_at(
 /// Two layouts are handled: legacy `<layer>/<ts>/` and palette `<layer>/<palette>/<ts>/`. Versioned runs
 /// live in `<layer>/<palette>/runs/<run>/`. Removal rules:
 /// - a versioned run older than the cutoff goes, unless it is the layer's current manifest run (no manifest edit);
-/// - a timestamp directory older than the cutoff: manifest `remove` first, then delete;
+/// - a timestamp directory older than the cutoff: manifest `remove` first, then delete once it has
+///   been de-listed for the grace period ([`Delisted`]);
 /// - a `.tmp-` or `.tmp` staging directory goes when its mtime is over an hour old;
 /// - a name that does not parse as a timestamp is left alone.
 pub fn sweep_layer(
@@ -182,9 +183,10 @@ pub fn sweep_layer(
     retention_min: i64,
     now: SystemTime,
     deadline: Instant,
+    delisted: &mut Delisted,
 ) -> Result<i64, CleanupError> {
     if let Some(s3) = radar_core::object_store::global().filter(|s| s.read_tiles_s3()) {
-        return sweep_layer_s3(s3, cfg, layer, retention_min, now, true, deadline);
+        return sweep_layer_s3(s3, cfg, layer, retention_min, now, true, deadline, delisted);
     }
     let base = cfg.tile_dir.join(layer);
     if !base.exists() {
@@ -256,23 +258,31 @@ pub fn sweep_layer(
             continue;
         };
         if unix_secs_of(&valid) < cutoff {
-            // De-list from manifest at cutoff, but defer physical deletion by DELETE_GRACE_SECS
-            // so clients holding a cached manifest don't hit 404 on the oldest frame.
             remove_frame(&cfg.state_dir, layer, &name)?;
-            if unix_secs_of(&valid) < cutoff - DELETE_GRACE_SECS {
+            if delisted.grace_over(&format!("{layer}/{name}")) {
                 let _ = fs::remove_dir_all(&ts_dir);
                 removed += 1;
             }
         }
     }
     if let Some(s3) = radar_core::object_store::global()
-        && let Err(err) = sweep_layer_s3(s3, cfg, layer, retention_min, now, false, deadline)
+        && let Err(err) = sweep_layer_s3(
+            s3,
+            cfg,
+            layer,
+            retention_min,
+            now,
+            false,
+            deadline,
+            delisted,
+        )
     {
         tracing::warn!(layer, err = %err, "s3_shadow_tile_cleanup_failed");
     }
     Ok(removed)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn sweep_layer_s3(
     s3: &radar_core::object_store::S3Store,
     cfg: &TileCleanupConfig,
@@ -281,6 +291,7 @@ fn sweep_layer_s3(
     now: SystemTime,
     update_manifest: bool,
     deadline: Instant,
+    delisted: &mut Delisted,
 ) -> Result<i64, CleanupError> {
     let now_secs = unix_secs(now);
     let cutoff = now_secs - (retention_min as f64) * 60.0;
@@ -326,7 +337,7 @@ fn sweep_layer_s3(
             && unix_secs_of(&valid) < cutoff
         {
             expired_frames.insert(ts.to_string());
-            if unix_secs_of(&valid) < cutoff - DELETE_GRACE_SECS {
+            if delisted.grace_over(&format!("{layer}/{ts}")) {
                 expired.push(obj.key);
             }
         }
@@ -342,8 +353,9 @@ fn sweep_layer_s3(
         &manifest,
         layer,
         current_run.as_deref(),
-        cutoff - DELETE_GRACE_SECS,
+        cutoff,
         deadline,
+        delisted,
     )?;
     Ok(removed)
 }
@@ -365,9 +377,9 @@ fn packed_object_stem(rel: &str) -> Option<&str> {
 }
 
 /// Delete `tiles/packed/<layer>/<bucket>.{rtb,bucket.json}` and `.s<NN>.rts` objects older than
-/// `cutoff`. The ingest cleanups only remove local bucket directories, so without this the S3
-/// copies are never deleted. A bucket the manifest still lists, or one of the layer's current run,
-/// is kept.
+/// `cutoff` once their grace period has run out. The ingest cleanups only remove local bucket
+/// directories, so without this the S3 copies are never deleted. A bucket the manifest still
+/// lists, or one of the layer's current run, is kept.
 fn sweep_packed_s3(
     s3: &radar_core::object_store::S3Store,
     manifest: &radar_core::manifest::Manifest,
@@ -375,6 +387,7 @@ fn sweep_packed_s3(
     current_run: Option<&str>,
     cutoff: f64,
     deadline: Instant,
+    delisted: &mut Delisted,
 ) -> Result<i64, CleanupError> {
     let listed: std::collections::BTreeSet<String> = packed_buckets(manifest, layer)
         .into_iter()
@@ -392,7 +405,9 @@ fn sweep_packed_s3(
         if listed.contains(id) || current_run == Some(run_of_bucket(id)) {
             continue;
         }
-        if packed_bucket_time(id).is_some_and(|t| unix_secs_of(&t) < cutoff) {
+        if packed_bucket_time(id).is_some_and(|t| unix_secs_of(&t) < cutoff)
+            && delisted.grace_over(&format!("packed/{layer}/{id}"))
+        {
             expired.push(obj.key);
         }
     }
@@ -635,17 +650,25 @@ mod tests {
         let manifest = read_manifest(dir.path()).unwrap();
         let cutoff = unix_secs_of(&parse_stamp("2026-12-10T04:00:00+00:00").unwrap());
 
-        let removed = sweep_packed_s3(
-            &s3,
-            &manifest,
-            "radar",
-            Some("20261128_21"),
-            cutoff,
-            Instant::now() + SWEEP_BUDGET,
-        )
-        .unwrap();
-
-        assert_eq!(removed, 5);
+        let sweep = |now: f64| {
+            let mut delisted = Delisted::load(dir.path(), "test", now).unwrap();
+            let removed = sweep_packed_s3(
+                &s3,
+                &manifest,
+                "radar",
+                Some("20261128_21"),
+                cutoff,
+                Instant::now() + SWEEP_BUDGET,
+                &mut delisted,
+            )
+            .unwrap();
+            delisted.save().unwrap();
+            removed
+        };
+        assert_eq!(sweep(0.0), 0, "first sighting starts the grace clock");
+        assert_eq!(objects.lock().unwrap().len(), keys.len());
+        let grace = radar_core::manifest::delisted::DELETE_GRACE_SECS;
+        assert_eq!(sweep(grace), 5);
         assert_eq!(
             *objects.lock().unwrap(),
             [

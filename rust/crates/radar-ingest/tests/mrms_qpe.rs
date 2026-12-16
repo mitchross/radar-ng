@@ -128,16 +128,38 @@ async fn enabled_layer_lists_renders_and_publishes_in_inches() {
     );
     assert!(!h.paths.grid_layer_dir("radar-nowcast-input").exists());
 
-    let r = mrms::cleanup(
+    let r = cleanup_after_grace(
         &h.ctx,
+        &h.paths.state_dir,
         &CleanupInput {
             layer_name: QPE_24H_LAYER.into(),
             retention_hours: 4,
         },
     )
-    .await
-    .unwrap();
+    .await;
     assert_eq!(r.tile_dirs_removed, 2, "one directory per palette");
     let manifest = radar_core::manifest::read_manifest(&h.paths.state_dir).unwrap();
     assert!(!manifest.layers.contains_key(QPE_24H_LAYER));
+}
+
+/// Run MRMS cleanup twice: the first run de-lists, then the grace clocks are aged past the grace
+/// period, and the second run deletes.
+async fn cleanup_after_grace(
+    ctx: &radar_ingest::IngestCtx,
+    state_dir: &std::path::Path,
+    input: &CleanupInput,
+) -> radar_types::payloads::mrms::CleanupResult {
+    let first = mrms::cleanup(ctx, input).await.unwrap();
+    assert_eq!(
+        first.tile_dirs_removed, 0,
+        "de-listed first, deleted after the grace period"
+    );
+    let path = state_dir.join(format!("cleanup-delisted-mrms-{}.json", input.layer_name));
+    let clocks: std::collections::BTreeMap<String, f64> =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert!(!clocks.is_empty());
+    let aged: std::collections::BTreeMap<String, f64> =
+        clocks.into_keys().map(|k| (k, 0.0)).collect();
+    std::fs::write(&path, serde_json::to_vec(&aged).unwrap()).unwrap();
+    mrms::cleanup(ctx, input).await.unwrap()
 }
