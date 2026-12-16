@@ -4,9 +4,32 @@
 //! `(method, route template, status)` and by `(method, route template)` for durations. Route
 //! labels are the matched template (`/api/forecast/{lat}/{lon}`) or `unmatched`, never a raw URL.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+
+const NUM_SHARDS: usize = 64;
+static NEXT_SHARD: AtomicUsize = AtomicUsize::new(0);
+std::thread_local! {
+    static TLS_SHARD: usize = NEXT_SHARD.fetch_add(1, Ordering::Relaxed) & (NUM_SHARDS - 1);
+}
+
+const METHODS: [&str; 8] = [
+    "GET", "HEAD", "POST", "PUT", "DELETE", "PATCH", "OPTIONS", "OTHER",
+];
+
+fn method_index(method: &str) -> usize {
+    match method {
+        "GET" => 0,
+        "HEAD" => 1,
+        "POST" => 2,
+        "PUT" => 3,
+        "DELETE" => 4,
+        "PATCH" => 5,
+        "OPTIONS" => 6,
+        _ => 7,
+    }
+}
 
 /// Named counters in the order `/api/metrics` prints them.
 #[derive(Debug, Default)]
@@ -62,18 +85,74 @@ impl Counters {
     }
 }
 
-/// Everything the registry holds.
-#[derive(Debug, Default)]
+/// Everything the registry holds. Uses thread-sharded HTTP stats so hot-path recording avoids
+/// cross-core lock contention and repeat-hit String allocations while keeping `/api/metrics` exact.
+#[derive(Debug)]
 pub struct Metrics {
     /// Named counters.
     pub counters: Counters,
-    http: Mutex<HttpStats>,
+    shards: [Mutex<ShardStats>; NUM_SHARDS],
+}
+
+impl Default for Metrics {
+    fn default() -> Self {
+        Self {
+            counters: Counters::default(),
+            shards: std::array::from_fn(|_| Mutex::new(ShardStats::default())),
+        }
+    }
 }
 
 #[derive(Debug, Default)]
-struct HttpStats {
-    counts: BTreeMap<(String, String, u16), u64>,
-    durations: BTreeMap<(String, String), f64>,
+struct RouteStats {
+    // Fast slots for common HTTP statuses: [200, 204, 304, 404, 502, 503].
+    common: [u64; 6],
+    extra: Vec<(u16, u64)>,
+    duration_secs: f64,
+}
+
+impl RouteStats {
+    fn bump(&mut self, status: u16, elapsed_secs: f64) {
+        self.duration_secs += elapsed_secs;
+        match status {
+            200 => self.common[0] += 1,
+            204 => self.common[1] += 1,
+            304 => self.common[2] += 1,
+            404 => self.common[3] += 1,
+            502 => self.common[4] += 1,
+            503 => self.common[5] += 1,
+            other => {
+                if let Some((_, count)) = self.extra.iter_mut().find(|(code, _)| *code == other) {
+                    *count += 1;
+                } else {
+                    self.extra.push((other, 1));
+                }
+            }
+        }
+    }
+
+    fn push_counts(
+        &self,
+        method: &'static str,
+        path: &str,
+        counts: &mut BTreeMap<(&'static str, String, u16), u64>,
+    ) {
+        const COMMON_CODES: [u16; 6] = [200, 204, 304, 404, 502, 503];
+        for (idx, code) in COMMON_CODES.into_iter().enumerate() {
+            let n = self.common[idx];
+            if n > 0 {
+                *counts.entry((method, path.to_string(), code)).or_insert(0) += n;
+            }
+        }
+        for &(code, n) in &self.extra {
+            *counts.entry((method, path.to_string(), code)).or_insert(0) += n;
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+struct ShardStats {
+    by_method: [HashMap<String, RouteStats>; 8],
 }
 
 /// Inputs that come from application state at scrape time.
@@ -87,35 +166,22 @@ pub struct Snapshot {
     pub skill_lines: Vec<String>,
 }
 
-fn normalize_method(method: &str) -> &'static str {
-    match method {
-        "GET" => "GET",
-        "HEAD" => "HEAD",
-        "POST" => "POST",
-        "PUT" => "PUT",
-        "DELETE" => "DELETE",
-        "PATCH" => "PATCH",
-        "OPTIONS" => "OPTIONS",
-        _ => "OTHER",
-    }
-}
-
 impl Metrics {
     /// Record one finished request. Called after the handler, so a scrape never counts itself.
     pub fn record(&self, method: &str, route: &str, status: u16, elapsed_secs: f64) {
-        let method = normalize_method(method);
-        let mut http = self
-            .http
+        let method_idx = method_index(method);
+        let shard_idx = TLS_SHARD.with(|i| *i);
+        let mut shard = self.shards[shard_idx]
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        *http
-            .counts
-            .entry((method.to_string(), route.to_string(), status))
-            .or_insert(0) += 1;
-        *http
-            .durations
-            .entry((method.to_string(), route.to_string()))
-            .or_insert(0.0) += elapsed_secs;
+        let map = &mut shard.by_method[method_idx];
+        if let Some(stats) = map.get_mut(route) {
+            stats.bump(status, elapsed_secs);
+        } else {
+            let mut stats = RouteStats::default();
+            stats.bump(status, elapsed_secs);
+            map.insert(route.to_string(), stats);
+        }
     }
 
     /// The exact `/api/metrics` body: `"\n".join(lines) + "\n"`.
@@ -138,18 +204,28 @@ impl Metrics {
         }
         lines.extend(snap.skill_lines.iter().cloned());
 
-        let http = self
-            .http
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut counts: BTreeMap<(&'static str, String, u16), u64> = BTreeMap::new();
+        let mut durations: BTreeMap<(&'static str, String), f64> = BTreeMap::new();
+        for shard_lock in &self.shards {
+            let shard = shard_lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            for (method_idx, map) in shard.by_method.iter().enumerate() {
+                let method = METHODS[method_idx];
+                for (path, stats) in map {
+                    stats.push_counts(method, path, &mut counts);
+                    *durations.entry((method, path.clone())).or_insert(0.0) += stats.duration_secs;
+                }
+            }
+        }
         lines.push("# TYPE radar_ng_http_requests_total counter".into());
-        for ((method, path, status), count) in &http.counts {
+        for ((method, path, status), count) in &counts {
             lines.push(format!(
                 "radar_ng_http_requests_total{{method=\"{method}\",path=\"{path}\",status=\"{status}\"}} {count}"
             ));
         }
         lines.push("# TYPE radar_ng_http_request_duration_seconds_sum counter".into());
-        for ((method, path), duration) in &http.durations {
+        for ((method, path), duration) in &durations {
             lines.push(format!(
                 "radar_ng_http_request_duration_seconds_sum{{method=\"{method}\",path=\"{path}\"}} {duration:.6}"
             ));

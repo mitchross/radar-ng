@@ -320,7 +320,7 @@ fn ok_json(body: Bytes, max_age: u64) -> Response {
     respond::json_bytes(
         StatusCode::OK,
         body,
-        Some(&respond::public_max_age(max_age)),
+        Some(&respond::public_max_age_swr(max_age, 60)),
     )
 }
 

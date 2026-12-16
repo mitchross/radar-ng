@@ -69,21 +69,54 @@ pub async fn get_normals(
     let (Some(lat), Some(lon), Some(date)) = (lat, lon, date) else {
         return respond::internal_error();
     };
-    let state_dir = state.config.state_dir.clone();
-    let got = tokio::task::spawn_blocking(move || -> std::io::Result<Option<Option<DayNormal>>> {
-        let Some(n) = Normals::open(&state_dir)? else {
-            return Ok(None);
+    let cached = state
+        .normals_store
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    if let Some(cached) = cached {
+        let got = tokio::task::spawn_blocking(move || cached.point(lat, lon, date)).await;
+        return match got {
+            Ok(Ok(Some(n))) => respond::json(
+                StatusCode::OK,
+                &body(lat, lon, date, n),
+                Some(&respond::public_max_age(TTL_S)),
+            ),
+            Ok(Ok(None)) => respond::error_code(StatusCode::NOT_FOUND, "no_normal_here", false),
+            Ok(Err(err)) => {
+                tracing::warn!(err = %err, "normals_read_failed");
+                respond::internal_error()
+            }
+            Err(_) => respond::internal_error(),
         };
-        Ok(Some(n.point(lat, lon, date)?))
-    })
+    }
+    let state_dir = state.config.state_dir.clone();
+    let got = tokio::task::spawn_blocking(
+        move || -> std::io::Result<Option<(std::sync::Arc<Normals>, Option<DayNormal>)>> {
+            let Some(n) = Normals::open(&state_dir)? else {
+                return Ok(None);
+            };
+            let arc = std::sync::Arc::new(n);
+            let pt = arc.point(lat, lon, date)?;
+            Ok(Some((arc, pt)))
+        },
+    )
     .await;
     match got {
-        Ok(Ok(Some(Some(n)))) => respond::json(
-            StatusCode::OK,
-            &body(lat, lon, date, n),
-            Some(&respond::public_max_age(TTL_S)),
-        ),
-        Ok(Ok(Some(None))) => respond::error_code(StatusCode::NOT_FOUND, "no_normal_here", false),
+        Ok(Ok(Some((arc, pt)))) => {
+            *state
+                .normals_store
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(arc);
+            match pt {
+                Some(n) => respond::json(
+                    StatusCode::OK,
+                    &body(lat, lon, date, n),
+                    Some(&respond::public_max_age(TTL_S)),
+                ),
+                None => respond::error_code(StatusCode::NOT_FOUND, "no_normal_here", false),
+            }
+        }
         Ok(Ok(None)) => {
             respond::error_code(StatusCode::SERVICE_UNAVAILABLE, "normals_not_ready", true)
         }

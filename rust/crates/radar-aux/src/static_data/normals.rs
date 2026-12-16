@@ -149,10 +149,11 @@ pub struct DayNormal {
     pub low_c: f64,
 }
 
-/// An opened, complete normals store.
+/// An opened, complete normals store (local disk or S3 read-through).
 #[derive(Debug, Clone)]
 pub struct Normals {
     dir: PathBuf,
+    s3_backed: bool,
     /// The marker contents.
     pub meta: NormalsMeta,
 }
@@ -162,12 +163,22 @@ fn decode(v: i16) -> Option<f64> {
 }
 
 impl Normals {
-    /// The store under `state_dir`, or `None` until the marker exists.
+    /// The store under `state_dir` (or S3 `static/normals/` when local files are absent), or `None`
+    /// until the marker exists.
     pub fn open(state_dir: &Path) -> io::Result<Option<Normals>> {
         let dir = store_dir(state_dir);
-        let bytes = match fs::read(dir.join(META_FILE)) {
-            Ok(b) => b,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        let (bytes, s3_backed) = match fs::read(dir.join(META_FILE)) {
+            Ok(b) => (b, false),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                let Some(s3) = radar_core::object_store::global() else {
+                    return Ok(None);
+                };
+                let key = format!("{NORMALS_DIR}/{META_FILE}");
+                let Some(b) = s3.get_blocking(&key).map_err(io::Error::other)? else {
+                    return Ok(None);
+                };
+                (b, true)
+            }
             Err(e) => return Err(e),
         };
         let meta: NormalsMeta = serde_json::from_slice(&bytes)
@@ -175,13 +186,48 @@ impl Normals {
         if meta.version != FORMAT_VERSION || meta.days != DAYS {
             return Ok(None);
         }
-        Ok(Some(Normals { dir, meta }))
+        Ok(Some(Normals {
+            dir,
+            s3_backed,
+            meta,
+        }))
     }
 
     fn read_cells(&self, var: Var, day: usize, cells: &[(usize, usize)]) -> io::Result<Vec<i16>> {
+        let g = &self.meta.grid;
+        if self.s3_backed {
+            if cells.is_empty() {
+                return Ok(Vec::new());
+            }
+            let s3 = radar_core::object_store::global()
+                .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "S3 store unavailable"))?;
+            let key = format!("{NORMALS_DIR}/{}", var.file());
+            let mut min_off = u64::MAX;
+            let mut max_end = 0u64;
+            for &(r, c) in cells {
+                let off = day as u64 * g.plane_bytes() + ((r * g.cols + c) * 2) as u64;
+                min_off = min_off.min(off);
+                max_end = max_end.max(off + 2);
+            }
+            let span = (max_end - min_off) as usize;
+            let buf = s3
+                .get_range_blocking(&key, min_off, span)
+                .map_err(io::Error::other)?
+                .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("missing {key}")))?;
+            return cells
+                .iter()
+                .map(|&(r, c)| {
+                    let off = day as u64 * g.plane_bytes() + ((r * g.cols + c) * 2) as u64;
+                    let idx = (off - min_off) as usize;
+                    let pair: [u8; 2] = buf[idx..idx + 2]
+                        .try_into()
+                        .map_err(|_| io::Error::new(io::ErrorKind::UnexpectedEof, "short cell"))?;
+                    Ok(i16::from_le_bytes(pair))
+                })
+                .collect();
+        }
         use std::os::unix::fs::FileExt;
         let f = File::open(self.dir.join(var.file()))?;
-        let g = &self.meta.grid;
         cells
             .iter()
             .map(|&(r, c)| {

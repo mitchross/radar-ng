@@ -125,19 +125,35 @@ fn pyramid_root(rel: &str) -> Option<PathBuf> {
     Some(pyramid.split('/').collect())
 }
 
-async fn in_complete_pyramid(root: &FsPath, rel: &str) -> bool {
+async fn in_complete_pyramid(
+    cache: &moka::sync::Cache<String, bool>,
+    root: &FsPath,
+    rel: &str,
+) -> bool {
     let Some(pyramid) = pyramid_root(rel) else {
         return false;
     };
+    let cache_key = pyramid.to_string_lossy().into_owned();
+    if cache.get(&cache_key) == Some(true) {
+        return true;
+    }
     for marker in PYRAMID_COMPLETE_FILES {
         if tokio::fs::try_exists(root.join(&pyramid).join(marker))
             .await
             .unwrap_or(false)
         {
+            cache.insert(cache_key, true);
             return true;
         }
     }
     false
+}
+
+fn valid_packed_version(v: &str) -> bool {
+    !v.is_empty()
+        && v.len() <= 32
+        && v.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
 /// Byte-weighted singleflight cache of S3 `RTB1` tile bundles for `/tiles/*`.
@@ -147,6 +163,8 @@ struct S3TileCache {
     immutable: moka::future::Cache<String, Arc<radar_core::tile_bundle::TileBundle>>,
     /// Unversioned packed bucket requests (short 5 s TTL so new slots appear promptly).
     packed_live: moka::future::Cache<String, Arc<radar_core::tile_bundle::TileBundle>>,
+    /// Short negative cache for 404 S3 bundle lookups so missing pyramids don't stampede RustFS.
+    not_found: moka::sync::Cache<String, ()>,
 }
 
 impl S3TileCache {
@@ -170,6 +188,10 @@ impl S3TileCache {
                 .weigher(weigh)
                 .time_to_live(Duration::from_secs(5))
                 .build(),
+            not_found: moka::sync::Cache::builder()
+                .max_capacity(4096)
+                .time_to_live(Duration::from_secs(5))
+                .build(),
         }
     }
 
@@ -184,11 +206,15 @@ impl S3TileCache {
         };
         let s3_key = radar_core::object_store::tile_bundle_key_for_rel(&pyramid_rel);
         let is_packed = pyramid_rel.starts_with("packed/");
-        let version = query.and_then(|q| {
-            q.split('&')
-                .find_map(|p| p.strip_prefix("v="))
-                .filter(|v| !v.is_empty())
-        });
+        let version = is_packed
+            .then(|| {
+                query.and_then(|q| {
+                    q.split('&')
+                        .find_map(|p| p.strip_prefix("v="))
+                        .filter(|v| valid_packed_version(v))
+                })
+            })
+            .flatten();
         let (cache, cache_key) = if is_packed && version.is_none() {
             (&self.packed_live, s3_key.clone())
         } else if let Some(v) = version {
@@ -197,13 +223,22 @@ impl S3TileCache {
             (&self.immutable, s3_key.clone())
         };
 
+        if self.not_found.contains_key(&s3_key) {
+            return StatusCode::NOT_FOUND.into_response();
+        }
+
+        let nf_cache = self.not_found.clone();
+        let s3_key_for_fetch = s3_key.clone();
         let fetched = cache
             .try_get_with(cache_key, async move {
                 let raw = s3
-                    .get(&s3_key)
+                    .get(&s3_key_for_fetch)
                     .await
                     .map_err(|e| format!("s3 get failed: {e}"))?
-                    .ok_or_else(|| "not_found".to_string())?;
+                    .ok_or_else(|| {
+                        nf_cache.insert(s3_key_for_fetch, ());
+                        "not_found".to_string()
+                    })?;
                 let bundle = radar_core::tile_bundle::TileBundle::parse_vec(raw)
                     .map_err(|e| format!("corrupt tile bundle: {e}"))?;
                 Ok::<_, String>(Arc::new(bundle))
@@ -246,13 +281,24 @@ pub fn static_router(tile_dir: PathBuf, basemap_root: PathBuf) -> Router<AppStat
                 HeaderValue::from_static("*"),
             ))
     };
-    let serve_tiles = with_headers(TILE_CC).service(ServeDir::new(&tile_dir).precompressed_gzip());
+    let serve_png_tiles = with_headers(TILE_CC).service(ServeDir::new(&tile_dir));
+    let serve_other_tiles =
+        with_headers(TILE_CC).service(ServeDir::new(&tile_dir).precompressed_gzip());
     let tile_root = Arc::new(tile_dir);
     let s3_cache = S3TileCache::new();
+    let complete_cache: moka::sync::Cache<String, bool> = moka::sync::Cache::builder()
+        .max_capacity(4096)
+        .time_to_live(Duration::from_secs(15))
+        .build();
     let tiles = tower::service_fn(move |req: Request| {
-        let serve = serve_tiles.clone();
+        let serve = if req.uri().path().ends_with(".png") {
+            serve_png_tiles.clone()
+        } else {
+            serve_other_tiles.clone()
+        };
         let root = Arc::clone(&tile_root);
         let s3_cache = s3_cache.clone();
+        let complete_cache = complete_cache.clone();
         async move {
             let rel = req.uri().path().to_owned();
             let query = req.uri().query().map(str::to_owned);
@@ -263,7 +309,9 @@ pub fn static_router(tile_dir: PathBuf, basemap_root: PathBuf) -> Router<AppStat
                 return Ok::<_, Infallible>(s3_cache.serve(s3, &rel, query.as_deref()).await);
             }
             let resp = serve.oneshot(req).await?.into_response();
-            if resp.status() == StatusCode::NOT_FOUND && in_complete_pyramid(&root, &rel).await {
+            if resp.status() == StatusCode::NOT_FOUND
+                && in_complete_pyramid(&complete_cache, &root, &rel).await
+            {
                 return Ok::<_, Infallible>(empty_tile());
             }
             Ok(resp)
@@ -365,10 +413,13 @@ pub async fn get_imagery(
         return bare_404();
     }
     let key = (zoom, xn, yn);
-    // Serialize lookups per tile, including disk reads and inactivity expiry.
+    let now = unix_now();
+    if let Some(hit) = state.imagery_cache.get_ram_if_fresh(key, now) {
+        return cached_imagery_response(hit);
+    }
+    // Serialize misses/disk reads per tile, including inactivity expiry.
     let key_lock = state.imagery_cache.key_lock(key);
     let mut failure = key_lock.lock().await;
-    let now = unix_now();
     let reader = state.clone();
     let stale = match tokio::task::spawn_blocking(move || reader.imagery_cache.get(key, now)).await
     {
@@ -558,9 +609,11 @@ impl FileIdentity {
     }
 }
 
+type PmTilesReader = AsyncPmTilesReader<FileBackend, pmtiles::MokaCache>;
+
 /// The archive reader and the identity of the file it was opened from (F6).
 pub struct OpenArchive {
-    reader: Arc<AsyncPmTilesReader<FileBackend>>,
+    reader: Arc<PmTilesReader>,
     identity: FileIdentity,
     /// When the identity was last checked.
     checked: Instant,
@@ -577,7 +630,10 @@ async fn open_fresh(path: PathBuf) -> Result<OpenArchive, String> {
     .await
     .map_err(|e| e.to_string())?;
     let (backend, identity) = opened.map_err(|e| e.to_string())?;
-    let reader = AsyncPmTilesReader::try_from_source(backend)
+    let cache = pmtiles::MokaCache {
+        cache: moka::future::Cache::builder().max_capacity(2048).build(),
+    };
+    let reader = AsyncPmTilesReader::try_from_cached_source(backend, cache)
         .await
         .map_err(|e| e.to_string())?;
     Ok(OpenArchive {
@@ -590,11 +646,28 @@ async fn open_fresh(path: PathBuf) -> Result<OpenArchive, String> {
 /// The basemap archive reader. Opened on first use. Its file identity is checked at most every
 /// `BASEMAP_PMTILES_RECHECK_S` seconds. A replaced or rewritten archive is reopened at that check, so a rename
 /// over the file is picked up without a restart (F6). A failed reopen keeps the reader that is already open.
-async fn open_archive(state: &AppState) -> Option<Arc<AsyncPmTilesReader<FileBackend>>> {
-    let mut slot = state.pmtiles.lock().await;
-    let path = state.config.pmtiles_path.clone();
+async fn open_archive(state: &AppState) -> Option<Arc<PmTilesReader>> {
     let recheck = Duration::from_secs(state.config.pmtiles_recheck_s);
     let proxying = !state.config.basemap_tiles_upstream.is_empty();
+    {
+        let read_guard = state.pmtiles.read().await;
+        if let Some(open) = read_guard.as_ref()
+            && open.checked.elapsed() < recheck
+        {
+            return Some(open.reader.clone());
+        }
+        if read_guard.is_none() && proxying {
+            let missing = *state
+                .pmtiles_missing
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if missing.is_some_and(|at| at.elapsed() < recheck) {
+                return None;
+            }
+        }
+    }
+    let mut slot = state.pmtiles.write().await;
+    let path = state.config.pmtiles_path.clone();
     if slot.is_none() && proxying {
         let missing = *state
             .pmtiles_missing

@@ -118,9 +118,13 @@ pub async fn serve(config: Config) -> Result<()> {
     let state = AppState::new(config)?;
     attach_level2(&state);
     let app = router(state).into_make_service_with_connect_info::<SocketAddr>();
+    use axum::serve::ListenerExt;
     let listener = tokio::net::TcpListener::bind(addr)
         .await
-        .with_context(|| format!("binding {addr}"))?;
+        .with_context(|| format!("binding {addr}"))?
+        .tap_io(|stream| {
+            let _ = stream.set_nodelay(true);
+        });
     tracing::info!("radar-api listening on {addr}");
     axum::serve(listener, app)
         .with_graceful_shutdown(shutdown_signal())

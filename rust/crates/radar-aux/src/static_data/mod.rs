@@ -184,6 +184,41 @@ pub fn build_normals(
     Ok(meta)
 }
 
+async fn mirror_normals_to_s3(state_dir: &std::path::Path) {
+    let Some(s3) = radar_core::object_store::global() else {
+        return;
+    };
+    let meta_key = format!("{}/{}", normals::NORMALS_DIR, normals::META_FILE);
+    if s3.head(&meta_key).await.ok().flatten().is_some() {
+        return;
+    }
+    let dir = normals::store_dir(state_dir);
+    for var in Var::ALL {
+        let file_name = var.file();
+        let key = format!("{}/{}", normals::NORMALS_DIR, file_name);
+        if s3.head(&key).await.ok().flatten().is_some() {
+            continue;
+        }
+        match tokio::fs::read(dir.join(&file_name)).await {
+            Ok(bytes) => {
+                if let Err(err) = s3.put(&key, &bytes, "application/octet-stream").await {
+                    tracing::warn!(key, err = %err, "normals_s3_mirror_failed");
+                    return;
+                }
+            }
+            Err(err) => {
+                tracing::warn!(file = file_name, err = %err, "normals_s3_mirror_read_failed");
+                return;
+            }
+        }
+    }
+    if let Ok(meta_bytes) = tokio::fs::read(dir.join(normals::META_FILE)).await
+        && let Err(err) = s3.put(&meta_key, &meta_bytes, "application/json").await
+    {
+        tracing::warn!(key = meta_key, err = %err, "normals_s3_mirror_meta_failed");
+    }
+}
+
 /// `static_data_ensure`: build `product` if its marker is missing, else do nothing.
 pub async fn ensure_static_data(
     config: &StaticDataConfig,
@@ -196,6 +231,7 @@ pub async fn ensure_static_data(
     }
     let io_err = |e| StaticDataError::Io(PRODUCT_NORMALS, e);
     if let Some(n) = Normals::open(&config.state_dir).map_err(io_err)? {
+        mirror_normals_to_s3(&config.state_dir).await;
         return Ok(StaticDataResult {
             product: product.into(),
             outcome: "present".into(),
@@ -219,6 +255,7 @@ pub async fn ensure_static_data(
     .await
     .map_err(|e| StaticDataError::Join(e.to_string()))?
     .map_err(io_err)?;
+    mirror_normals_to_s3(&config.state_dir).await;
     tracing::info!(bytes = meta.bytes, "normals_built");
     Ok(StaticDataResult {
         product: product.into(),

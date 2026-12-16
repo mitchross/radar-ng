@@ -20,6 +20,9 @@ use radar_core::time::parse_iso_as_utc;
 use radar_types::payloads::cleanup::TileCleanupResult;
 use tracing::info;
 
+/// Grace period after manifest de-listing before deleting tile directories/bundles on disk or S3.
+const DELETE_GRACE_SECS: f64 = 120.0;
+
 /// Per-layer retention in minutes (`LAYER_RETENTION_MIN`, verbatim, plus `precip-24h` and the two
 /// global-model layers (`temp-anomaly` too), whose run directories `global_model_cleanup` owns, plus the
 /// winter layers).
@@ -253,10 +256,13 @@ pub fn sweep_layer(
             continue;
         };
         if unix_secs_of(&valid) < cutoff {
-            // Manifest first: de-list the frame before its tiles disappear.
+            // De-list from manifest at cutoff, but defer physical deletion by DELETE_GRACE_SECS
+            // so clients holding a cached manifest don't hit 404 on the oldest frame.
             remove_frame(&cfg.state_dir, layer, &name)?;
-            let _ = fs::remove_dir_all(&ts_dir);
-            removed += 1;
+            if unix_secs_of(&valid) < cutoff - DELETE_GRACE_SECS {
+                let _ = fs::remove_dir_all(&ts_dir);
+                removed += 1;
+            }
         }
     }
     if let Some(s3) = radar_core::object_store::global()
@@ -320,7 +326,9 @@ fn sweep_layer_s3(
             && unix_secs_of(&valid) < cutoff
         {
             expired_frames.insert(ts.to_string());
-            expired.push(obj.key);
+            if unix_secs_of(&valid) < cutoff - DELETE_GRACE_SECS {
+                expired.push(obj.key);
+            }
         }
     }
     // Manifest first, in one locked write: de-list the frames before their tiles disappear.
@@ -334,7 +342,7 @@ fn sweep_layer_s3(
         &manifest,
         layer,
         current_run.as_deref(),
-        cutoff,
+        cutoff - DELETE_GRACE_SECS,
         deadline,
     )?;
     Ok(removed)

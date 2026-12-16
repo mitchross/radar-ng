@@ -165,6 +165,17 @@ impl ImageryStore {
         mutex
     }
 
+    /// Lock-free async-safe RAM lookup for fresh tiles; avoids spawning a blocking task or
+    /// touching the disk mutex on steady-state RAM hits.
+    #[must_use]
+    pub fn get_ram_if_fresh(&self, key: ImageryKey, now: u64) -> Option<CachedEntry> {
+        let entry = self.ram.get(&key)?;
+        if entry.is_inactive(now, &self.policy) {
+            return None;
+        }
+        entry.is_fresh(now, &self.policy).then_some(entry)
+    }
+
     /// Look up `key` in RAM first, then on disk. Returns `None` if absent or past inactivity expiry.
     #[must_use]
     pub fn get(&self, key: ImageryKey, now: u64) -> Option<CachedEntry> {
@@ -172,9 +183,12 @@ impl ImageryStore {
             if entry.is_inactive(now, &self.policy) {
                 self.ram.invalidate(&key);
             } else {
-                entry.last_access = now;
-                self.ram.insert(key, entry.clone());
-                self.touch_disk_index(key, now);
+                let stale_touch = now.saturating_sub(entry.last_access) >= 60;
+                if stale_touch {
+                    entry.last_access = now;
+                    self.ram.insert(key, entry.clone());
+                    self.touch_disk_index(key, now);
+                }
                 return Some(entry);
             }
         }

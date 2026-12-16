@@ -22,7 +22,7 @@ use radar_core::nowcast_skill::SkillConfig;
 use radar_core::push_tokens::PushTokenStore;
 use radar_storms::StormConfig;
 use serde_json::Value;
-use tokio::sync::{Mutex as AsyncMutex, Semaphore, watch};
+use tokio::sync::{Mutex as AsyncMutex, RwLock as AsyncRwLock, Semaphore, watch};
 
 use crate::alerts::{AlertFeed, PointZones, ZONES_TTL};
 use crate::client_ip::TrustedProxies;
@@ -126,6 +126,14 @@ pub struct Inner {
     pub marine_cache: AsyncCache<String, Bytes>,
     /// NOAA CO-OPS tide prediction station catalog (TTL 24 h).
     pub tide_stations_cache: AsyncCache<(), Arc<Vec<crate::tides::TideStation>>>,
+    /// Pre-encoded GeoJSON FeatureCollection for `/api/tides/stations` (TTL 24 h).
+    pub tide_stations_geojson: AsyncCache<(), Bytes>,
+    /// Validated worker state files (`/api/lightning`, `/api/storms`, `/api/tropical`).
+    pub worker_files: Cache<&'static str, (Instant, Bytes)>,
+    /// Cached opened 1991-2020 normals handle once built (never negative-cached).
+    pub normals_store: Mutex<Option<Arc<radar_aux::static_data::normals::Normals>>>,
+    /// Short-TTL cache of parsed grid metadata files for S3 point/nowcast sampling.
+    pub grid_meta_cache: Cache<PathBuf, Arc<radar_core::grid_read::GridMeta>>,
     /// NOAA CO-OPS tide predictions by `station:YYYYMMDD` (TTL 60 min).
     pub tides_cache: AsyncCache<String, Bytes>,
     /// GeoJSON 4 hPa MSLP isobar contours (TTL 30 min).
@@ -139,7 +147,7 @@ pub struct Inner {
     /// The newest timestamp present in both wind grids, one entry (TTL `MANIFEST_TTL`).
     pub wind_latest: Cache<(), String>,
     /// Nowcast point bodies (without `skill`) by `(run_id, lat3, lon3)`. No TTL.
-    pub nowcast_cache: Cache<(String, String, String), Bytes>,
+    pub nowcast_cache: AsyncCache<(String, String, String), Bytes>,
     /// The national NWS alert feed, one entry (TTL `ALERTS_TTL_S`).
     pub alert_feed: AsyncCache<(), Arc<AlertFeed>>,
     /// NWS zones by 3-dp point key (TTL one day).
@@ -147,13 +155,13 @@ pub struct Inner {
     /// Direct `?point=` alert bodies by 3-dp point key, for points without zones.
     pub alerts_cache: AsyncCache<String, Bytes>,
     /// Encoded SPC outlook responses by day (1..=3).
-    pub outlook_cache: Cache<i64, Bytes>,
+    pub outlook_cache: AsyncCache<i64, Bytes>,
     /// Last-good SPC products; each lock coalesces refreshes for one product kind.
     pub spc_products: [AsyncMutex<crate::spc::Snapshot>; 2],
     /// Geocoder search results by `query|limit`.
-    pub geocode_cache: Cache<String, Bytes>,
+    pub geocode_cache: AsyncCache<String, Bytes>,
     /// Reverse-geocode results by 3-dp point.
-    pub reverse_cache: Cache<String, Bytes>,
+    pub reverse_cache: AsyncCache<String, Bytes>,
     /// Briefing and explainer bodies (TTL `BRIEFING_TTL_S`, max 512).
     pub briefing_cache: Cache<String, Arc<Value>>,
     /// The LLM breaker.
@@ -174,7 +182,7 @@ pub struct Inner {
     /// Lazily connected Temporal client. Reset to `None` after an RPC failure.
     pub temporal: AsyncMutex<Option<temporalio_client::Client>>,
     /// The basemap archive, opened on first use and reopened when the file is replaced (F6).
-    pub pmtiles: AsyncMutex<Option<crate::basemap::OpenArchive>>,
+    pub pmtiles: AsyncRwLock<Option<crate::basemap::OpenArchive>>,
     /// When the archive file was last found missing while an upstream is set. Requests proxy without
     /// retrying `open` until the recheck interval passes. `None` once the archive opens.
     pub pmtiles_missing: Mutex<Option<Instant>>,
@@ -290,6 +298,16 @@ impl AppState {
                 .max_capacity(1)
                 .time_to_live(ttl(crate::tides::STATIONS_TTL_S))
                 .build(),
+            tide_stations_geojson: AsyncCache::builder()
+                .max_capacity(1)
+                .time_to_live(ttl(crate::tides::STATIONS_TTL_S))
+                .build(),
+            worker_files: Cache::builder().max_capacity(8).build(),
+            normals_store: Mutex::new(None),
+            grid_meta_cache: Cache::builder()
+                .max_capacity(512)
+                .time_to_live(ttl(30))
+                .build(),
             tides_cache: AsyncCache::builder()
                 .max_capacity(16 << 20)
                 .weigher(|k: &String, v: &Bytes| weight(k.len() + v.len()))
@@ -318,7 +336,7 @@ impl AppState {
                 .max_capacity(1)
                 .time_to_live(crate::manifest::MANIFEST_TTL)
                 .build(),
-            nowcast_cache: Cache::builder()
+            nowcast_cache: AsyncCache::builder()
                 .max_capacity(config.nowcast_point_cache_max_bytes)
                 .weigher(|k: &(String, String, String), v: &Bytes| {
                     weight(k.0.len() + k.1.len() + k.2.len() + v.len())
@@ -339,16 +357,16 @@ impl AppState {
                 .time_to_live(ttl(config.alerts_ttl_s))
                 .build(),
             spc_products: std::array::from_fn(|_| AsyncMutex::new(crate::spc::Snapshot::default())),
-            outlook_cache: Cache::builder()
+            outlook_cache: AsyncCache::builder()
                 .max_capacity(3)
                 .time_to_live(ttl(crate::outlooks::OUTLOOK_TTL_S))
                 .build(),
-            geocode_cache: Cache::builder()
+            geocode_cache: AsyncCache::builder()
                 .max_capacity(config.geocode_cache_max_bytes)
                 .weigher(|k: &String, v: &Bytes| weight(k.len() + v.len()))
                 .time_to_live(ttl(config.geocode_ttl_s))
                 .build(),
-            reverse_cache: Cache::builder()
+            reverse_cache: AsyncCache::builder()
                 .max_capacity(config.geocode_cache_max_bytes)
                 .weigher(|k: &String, v: &Bytes| weight(k.len() + v.len()))
                 .time_to_live(ttl(config.geocode_ttl_s))
@@ -368,7 +386,7 @@ impl AppState {
             archive_radar_tiles,
             satellite_domain: crate::satellite::DomainCache::default(),
             temporal: AsyncMutex::new(None),
-            pmtiles: AsyncMutex::new(None),
+            pmtiles: AsyncRwLock::new(None),
             pmtiles_missing: Mutex::new(None),
             push_tokens: PushTokenStore::new(config.state_dir.clone()),
             level2: std::sync::OnceLock::new(),
@@ -400,8 +418,8 @@ impl AppState {
 mod tests {
     use super::*;
 
-    #[test]
-    fn response_caches_are_bounded_by_bytes_not_entries() {
+    #[tokio::test]
+    async fn response_caches_are_bounded_by_bytes_not_entries() {
         let dir = std::env::temp_dir();
         let mut config = Config::defaults_for(dir.clone(), dir.clone(), dir);
         config.geocode_cache_max_bytes = 10_000;
@@ -409,17 +427,19 @@ mod tests {
         for i in 0..40 {
             state
                 .geocode_cache
-                .insert(format!("q{i}"), Bytes::from(vec![b'x'; 1000]));
+                .insert(format!("q{i}"), Bytes::from(vec![b'x'; 1000]))
+                .await;
         }
-        state.geocode_cache.run_pending_tasks();
+        state.geocode_cache.run_pending_tasks().await;
         assert!(state.geocode_cache.weighted_size() <= 10_000);
         assert!(state.geocode_cache.entry_count() < 10);
         // One body larger than the whole budget is not kept.
         state
             .geocode_cache
-            .insert("big".into(), Bytes::from(vec![b'x'; 20_000]));
-        state.geocode_cache.run_pending_tasks();
-        assert!(state.geocode_cache.get("big").is_none());
+            .insert("big".into(), Bytes::from(vec![b'x'; 20_000]))
+            .await;
+        state.geocode_cache.run_pending_tasks().await;
+        assert!(state.geocode_cache.get("big").await.is_none());
     }
 
     #[test]

@@ -9,11 +9,11 @@
 
 use std::io;
 use std::path::Path;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex as StdMutex, OnceLock};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail, ensure};
-use tokio::sync::Mutex;
+use tokio::sync::{OnceCell, Semaphore};
 use tokio_postgres::{Client, NoTls};
 
 use crate::push_tokens::PushToken;
@@ -25,6 +25,8 @@ pub type PgError = anyhow::Error;
 pub const DEFAULT_SCHEMA: &str = "radar";
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const KEEPALIVE_IDLE: Duration = Duration::from_secs(30);
+/// Maximum pooled async Postgres connections per `PgStateStore` instance.
+const POOL_SIZE: usize = 8;
 /// Advisory lock namespace for `state_docs` key-level read-modify-write transactions.
 const STATE_DOC_LOCK_NS: i32 = 291;
 
@@ -129,63 +131,133 @@ pub fn schema_ddl(schema: &str) -> Result<String> {
     ))
 }
 
-async fn open_client(url: &str) -> Result<Client> {
+async fn open_client(url: &str, driver_rt: &tokio::runtime::Runtime) -> Result<Client> {
     let mut config: tokio_postgres::Config =
         url.parse().context("invalid RADAR_STATE_DATABASE_URL")?;
     if config.get_connect_timeout().is_none() {
         config.connect_timeout(CONNECT_TIMEOUT);
     }
     config.keepalives(true).keepalives_idle(KEEPALIVE_IDLE);
-    let (client, connection) = tokio::time::timeout(CONNECT_TIMEOUT, config.connect(NoTls))
-        .await
-        .context("state Postgres connect timed out")?
-        .context("state Postgres connect failed")?;
-    tokio::spawn(async move {
-        if let Err(err) = connection.await {
-            tracing::warn!(err = %err, "state_pg_connection_closed");
+    // Spawn connection driver onto `driver_rt` (multi-threaded) so it stays alive even when
+    // opened from another runtime or blocking thread.
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    driver_rt.spawn(async move {
+        let res = async {
+            let (client, connection) = tokio::time::timeout(CONNECT_TIMEOUT, config.connect(NoTls))
+                .await
+                .context("state Postgres connect timed out")?
+                .context("state Postgres connect failed")?;
+            tokio::spawn(async move {
+                if let Err(err) = connection.await {
+                    tracing::warn!(err = %err, "state_pg_connection_closed");
+                }
+            });
+            client
+                .batch_execute("SET statement_timeout = '15s'; SET lock_timeout = '10s'")
+                .await
+                .context("setting state Postgres timeouts")?;
+            Ok::<_, anyhow::Error>(client)
         }
+        .await;
+        let _ = tx.send(res);
     });
-    client
-        .batch_execute("SET statement_timeout = '15s'; SET lock_timeout = '10s'")
-        .await
-        .context("setting state Postgres timeouts")?;
-    Ok(client)
+    rx.await
+        .map_err(|_| anyhow::anyhow!("state Postgres connect driver cancelled"))?
 }
 
 struct Inner {
     url: String,
     schema: String,
+    idle: StdMutex<Vec<Client>>,
+    initialized: OnceCell<()>,
+}
+
+struct PooledClient<'a> {
+    inner: &'a Inner,
     client: Option<Client>,
-    initialized: bool,
+    _permit: tokio::sync::OwnedSemaphorePermit,
+}
+
+impl std::ops::Deref for PooledClient<'_> {
+    type Target = Client;
+    fn deref(&self) -> &Self::Target {
+        self.client.as_ref().expect("pooled client active")
+    }
+}
+
+impl std::ops::DerefMut for PooledClient<'_> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.client.as_mut().expect("pooled client active")
+    }
+}
+
+impl Drop for PooledClient<'_> {
+    fn drop(&mut self) {
+        if let Some(client) = self.client.take()
+            && !client.is_closed()
+        {
+            self.inner
+                .idle
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(client);
+        }
+    }
 }
 
 impl Inner {
-    async fn client(&mut self) -> Result<&mut Client> {
-        let needs_open = self.client.as_ref().is_none_or(Client::is_closed);
-        if needs_open {
-            let client = open_client(&self.url).await?;
-            self.client = Some(client);
+    async fn client(
+        &self,
+        permits: &Arc<Semaphore>,
+        driver_rt: &tokio::runtime::Runtime,
+    ) -> Result<PooledClient<'_>> {
+        let permit = Arc::clone(permits)
+            .acquire_owned()
+            .await
+            .context("state_pg pool closed")?;
+        let popped = {
+            let mut idle = self
+                .idle
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut found = None;
+            while let Some(c) = idle.pop() {
+                if !c.is_closed() {
+                    found = Some(c);
+                    break;
+                }
+            }
+            found
+        };
+        let client = match popped {
+            Some(c) => c,
+            None => open_client(&self.url, driver_rt).await?,
+        };
+        if self.initialized.get().is_none() {
+            self.initialized
+                .get_or_try_init(|| async {
+                    let ddl = schema_ddl(&self.schema)?;
+                    client
+                        .batch_execute(&ddl)
+                        .await
+                        .context("initializing radar state Postgres schema")?;
+                    Ok::<(), anyhow::Error>(())
+                })
+                .await?;
         }
-        let client = self
-            .client
-            .as_mut()
-            .context("state Postgres client missing")?;
-        if !self.initialized {
-            let ddl = schema_ddl(&self.schema)?;
-            client
-                .batch_execute(&ddl)
-                .await
-                .context("initializing radar state Postgres schema")?;
-            self.initialized = true;
-        }
-        Ok(client)
+        Ok(PooledClient {
+            inner: self,
+            client: Some(client),
+            _permit: permit,
+        })
     }
 }
 
 /// Postgres-backed state store usable from both async tasks and synchronous blocking threads.
 #[derive(Clone)]
 pub struct PgStateStore {
-    inner: Arc<Mutex<Inner>>,
+    inner: Arc<Inner>,
+    permits: Arc<Semaphore>,
     schema: String,
     read_pg: bool,
     rt: Arc<tokio::runtime::Runtime>,
@@ -195,22 +267,39 @@ impl PgStateStore {
     /// Create a lazy-connecting store from `cfg` (connects and initializes schema on first use).
     pub fn new(cfg: PgStateConfig) -> Result<Self> {
         validate_schema(&cfg.schema)?;
-        let rt = tokio::runtime::Builder::new_current_thread()
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
             .enable_all()
             .thread_name("radar-state-pg")
             .build()
             .context("building state_pg runtime")?;
         Ok(Self {
-            inner: Arc::new(Mutex::new(Inner {
+            inner: Arc::new(Inner {
                 url: cfg.database_url,
                 schema: cfg.schema.clone(),
-                client: None,
-                initialized: false,
-            })),
+                idle: StdMutex::new(Vec::new()),
+                initialized: OnceCell::new(),
+            }),
+            permits: Arc::new(Semaphore::new(POOL_SIZE)),
             schema: cfg.schema,
             read_pg: cfg.read_pg,
             rt: Arc::new(rt),
         })
+    }
+
+    fn run_blocking<T, F, Fut>(&self, label: &'static str, op: F) -> Result<T>
+    where
+        T: Send + 'static,
+        F: FnOnce(Self) -> Fut,
+        Fut: std::future::Future<Output = Result<T>> + Send + 'static,
+    {
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        let fut = op(self.clone());
+        self.rt.spawn(async move {
+            let _ = tx.send(fut.await);
+        });
+        rx.recv()
+            .map_err(|_| anyhow::anyhow!("state_pg {label} task panicked or cancelled"))?
     }
 
     /// True when `RADAR_STATE_READ_PG` is enabled for this store.
@@ -222,8 +311,7 @@ impl PgStateStore {
     /// Upsert `key` with `body`, bumping `revision` atomically. Returns the new revision.
     pub async fn put(&self, key: &str, body: &[u8]) -> Result<i64> {
         validate_key(key)?;
-        let mut guard = self.inner.lock().await;
-        let client = guard.client().await?;
+        let client = self.inner.client(&self.permits, &self.rt).await?;
         let sql = format!(
             "INSERT INTO {}.state_docs (key, body, revision, updated_at)
              VALUES ($1, $2, 1, now())
@@ -241,8 +329,7 @@ impl PgStateStore {
     /// Fetch `(body, revision)` for `key`, or `None` when absent.
     pub async fn get(&self, key: &str) -> Result<Option<(Vec<u8>, i64)>> {
         validate_key(key)?;
-        let mut guard = self.inner.lock().await;
-        let client = guard.client().await?;
+        let client = self.inner.client(&self.permits, &self.rt).await?;
         let sql = format!(
             "SELECT body, revision FROM {}.state_docs WHERE key = $1",
             self.schema
@@ -254,8 +341,7 @@ impl PgStateStore {
     /// Delete `key`. Returns `true` if a row was removed.
     pub async fn delete(&self, key: &str) -> Result<bool> {
         validate_key(key)?;
-        let mut guard = self.inner.lock().await;
-        let client = guard.client().await?;
+        let client = self.inner.client(&self.permits, &self.rt).await?;
         let sql = format!("DELETE FROM {}.state_docs WHERE key = $1", self.schema);
         Ok(client.execute(&sql, &[&key]).await? > 0)
     }
@@ -263,8 +349,7 @@ impl PgStateStore {
     /// Fetch only the current `revision` for `key`, or `None` when absent.
     pub async fn get_revision(&self, key: &str) -> Result<Option<i64>> {
         validate_key(key)?;
-        let mut guard = self.inner.lock().await;
-        let client = guard.client().await?;
+        let client = self.inner.client(&self.permits, &self.rt).await?;
         let sql = format!(
             "SELECT revision FROM {}.state_docs WHERE key = $1",
             self.schema
@@ -279,8 +364,7 @@ impl PgStateStore {
             !prefix.is_empty() && !prefix.contains('\0') && !prefix.contains('\\'),
             "invalid state_docs prefix {prefix:?}"
         );
-        let mut guard = self.inner.lock().await;
-        let client = guard.client().await?;
+        let client = self.inner.client(&self.permits, &self.rt).await?;
         let escaped = prefix.replace('%', "\\%").replace('_', "\\_");
         let pattern = format!("{escaped}%");
         let sql = format!(
@@ -324,8 +408,7 @@ impl PgStateStore {
         E: From<anyhow::Error>,
     {
         validate_key(key)?;
-        let mut guard = self.inner.lock().await;
-        let client = guard.client().await?;
+        let mut client = self.inner.client(&self.permits, &self.rt).await?;
         let tx = client
             .transaction()
             .await
@@ -375,8 +458,7 @@ impl PgStateStore {
         platform: &str,
         created_at: f64,
     ) -> Result<()> {
-        let mut guard = self.inner.lock().await;
-        let client = guard.client().await?;
+        let client = self.inner.client(&self.permits, &self.rt).await?;
         let sql = format!(
             "INSERT INTO {}.push_tokens (token, user_id, platform, created_at, updated_at)
              VALUES ($1, $2, $3, $4, now())
@@ -394,16 +476,14 @@ impl PgStateStore {
 
     /// Delete every row with `token`. Returns the number of rows removed.
     pub async fn push_token_delete_by_token(&self, token: &str) -> Result<usize> {
-        let mut guard = self.inner.lock().await;
-        let client = guard.client().await?;
+        let client = self.inner.client(&self.permits, &self.rt).await?;
         let sql = format!("DELETE FROM {}.push_tokens WHERE token = $1", self.schema);
         Ok(client.execute(&sql, &[&token]).await? as usize)
     }
 
     /// Delete the row matching `(user_id, token)`. Returns the number of rows removed.
     pub async fn push_token_delete_for_user(&self, user_id: &str, token: &str) -> Result<usize> {
-        let mut guard = self.inner.lock().await;
-        let client = guard.client().await?;
+        let client = self.inner.client(&self.permits, &self.rt).await?;
         let sql = format!(
             "DELETE FROM {}.push_tokens WHERE user_id = $1 AND token = $2",
             self.schema
@@ -413,8 +493,7 @@ impl PgStateStore {
 
     /// List all tokens belonging to `user_id`.
     pub async fn push_token_list_for_user(&self, user_id: &str) -> Result<Vec<PushToken>> {
-        let mut guard = self.inner.lock().await;
-        let client = guard.client().await?;
+        let client = self.inner.client(&self.permits, &self.rt).await?;
         let sql = format!(
             "SELECT user_id, token, platform, created_at FROM {}.push_tokens WHERE user_id = $1",
             self.schema
@@ -433,46 +512,36 @@ impl PgStateStore {
 
     /// Blocking wrapper around [`Self::put`] safe to call from `spawn_blocking` or plain threads.
     pub fn put_blocking(&self, key: &str, body: &[u8]) -> Result<i64> {
-        std::thread::scope(|s| {
-            s.spawn(|| self.rt.block_on(self.put(key, body)))
-                .join()
-                .map_err(|_| anyhow::anyhow!("state_pg put thread panicked"))?
-        })
+        let key = key.to_owned();
+        let body = body.to_vec();
+        self.run_blocking("put", move |s| async move { s.put(&key, &body).await })
     }
 
     /// Blocking wrapper around [`Self::get`] safe to call from `spawn_blocking` or plain threads.
     pub fn get_blocking(&self, key: &str) -> Result<Option<(Vec<u8>, i64)>> {
-        std::thread::scope(|s| {
-            s.spawn(|| self.rt.block_on(self.get(key)))
-                .join()
-                .map_err(|_| anyhow::anyhow!("state_pg get thread panicked"))?
-        })
+        let key = key.to_owned();
+        self.run_blocking("get", move |s| async move { s.get(&key).await })
     }
 
     /// Blocking wrapper around [`Self::get_revision`].
     pub fn get_revision_blocking(&self, key: &str) -> Result<Option<i64>> {
-        std::thread::scope(|s| {
-            s.spawn(|| self.rt.block_on(self.get_revision(key)))
-                .join()
-                .map_err(|_| anyhow::anyhow!("state_pg get_revision thread panicked"))?
+        let key = key.to_owned();
+        self.run_blocking("get_revision", move |s| async move {
+            s.get_revision(&key).await
         })
     }
 
     /// Blocking wrapper around [`Self::delete`].
     pub fn delete_blocking(&self, key: &str) -> Result<bool> {
-        std::thread::scope(|s| {
-            s.spawn(|| self.rt.block_on(self.delete(key)))
-                .join()
-                .map_err(|_| anyhow::anyhow!("state_pg delete thread panicked"))?
-        })
+        let key = key.to_owned();
+        self.run_blocking("delete", move |s| async move { s.delete(&key).await })
     }
 
     /// Blocking wrapper around [`Self::list_prefix`].
     pub fn list_prefix_blocking(&self, prefix: &str) -> Result<Vec<String>> {
-        std::thread::scope(|s| {
-            s.spawn(|| self.rt.block_on(self.list_prefix(prefix)))
-                .join()
-                .map_err(|_| anyhow::anyhow!("state_pg list_prefix thread panicked"))?
+        let prefix = prefix.to_owned();
+        self.run_blocking("list_prefix", move |s| async move {
+            s.list_prefix(&prefix).await
         })
     }
 
@@ -518,43 +587,35 @@ impl PgStateStore {
         platform: &str,
         created_at: f64,
     ) -> Result<()> {
-        std::thread::scope(|s| {
-            s.spawn(|| {
-                self.rt
-                    .block_on(self.push_token_upsert(user_id, token, platform, created_at))
-            })
-            .join()
-            .map_err(|_| anyhow::anyhow!("state_pg push_token_upsert thread panicked"))?
+        let (user_id, token, platform) =
+            (user_id.to_owned(), token.to_owned(), platform.to_owned());
+        self.run_blocking("push_token_upsert", move |s| async move {
+            s.push_token_upsert(&user_id, &token, &platform, created_at)
+                .await
         })
     }
 
     /// Blocking wrapper around [`Self::push_token_delete_by_token`].
     pub fn push_token_delete_by_token_blocking(&self, token: &str) -> Result<usize> {
-        std::thread::scope(|s| {
-            s.spawn(|| self.rt.block_on(self.push_token_delete_by_token(token)))
-                .join()
-                .map_err(|_| anyhow::anyhow!("state_pg push_token_delete thread panicked"))?
+        let token = token.to_owned();
+        self.run_blocking("push_token_delete", move |s| async move {
+            s.push_token_delete_by_token(&token).await
         })
     }
 
     /// Blocking wrapper around [`Self::push_token_delete_for_user`].
     pub fn push_token_delete_for_user_blocking(&self, user_id: &str, token: &str) -> Result<usize> {
-        std::thread::scope(|s| {
-            s.spawn(|| {
-                self.rt
-                    .block_on(self.push_token_delete_for_user(user_id, token))
-            })
-            .join()
-            .map_err(|_| anyhow::anyhow!("state_pg push_token_delete_for_user thread panicked"))?
+        let (user_id, token) = (user_id.to_owned(), token.to_owned());
+        self.run_blocking("push_token_delete_for_user", move |s| async move {
+            s.push_token_delete_for_user(&user_id, &token).await
         })
     }
 
     /// Blocking wrapper around [`Self::push_token_list_for_user`].
     pub fn push_token_list_for_user_blocking(&self, user_id: &str) -> Result<Vec<PushToken>> {
-        std::thread::scope(|s| {
-            s.spawn(|| self.rt.block_on(self.push_token_list_for_user(user_id)))
-                .join()
-                .map_err(|_| anyhow::anyhow!("state_pg push_token_list thread panicked"))?
+        let user_id = user_id.to_owned();
+        self.run_blocking("push_token_list", move |s| async move {
+            s.push_token_list_for_user(&user_id).await
         })
     }
 }

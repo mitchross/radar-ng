@@ -2470,6 +2470,7 @@ dependencies = [
  "fast_hilbert",
  "flate2",
  "futures-util",
+ "moka",
  "thiserror",
  "tokio",
  "twox-hash",

@@ -13,8 +13,9 @@ use std::os::unix::fs::FileExt;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime};
 
+use axum::body::Bytes;
 use axum::extract::{Path as AxPath, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
@@ -98,11 +99,14 @@ fn log_stamp(path: &Path) -> Option<LogStamp> {
     })
 }
 
+const SKILL_CHECK_TTL: Duration = Duration::from_secs(15);
+
 /// The cached summary, the log stamp it was read from, and when it stops being exact.
 #[derive(Debug)]
 pub struct SkillCache {
     stamp: Option<LogStamp>,
     expires: Option<DateTime<Utc>>,
+    checked_at: Instant,
     skill: Arc<Skill>,
 }
 
@@ -115,13 +119,22 @@ impl SkillCache {
 /// The skill summary, from the cache or the skill log. Synchronous (stats and may read a file).
 #[must_use]
 pub fn skill_summary_blocking(state: &AppState) -> Arc<Skill> {
-    let path = nowcast_skill::skill_path(&state.config.state_dir);
     let now = Utc::now();
+    let pg_backed = radar_core::state_pg::global().is_some_and(|s| s.read_pg());
+    if pg_backed
+        && let Some(cached) = lock(&state.skill).as_ref()
+        && cached.checked_at.elapsed() < SKILL_CHECK_TTL
+        && cached.expires.is_none_or(|t| now < t)
+    {
+        return cached.skill.clone();
+    }
+    let path = nowcast_skill::skill_path(&state.config.state_dir);
     // Stat before reading, so a rewrite during the read is picked up by the next call.
     let stamp = log_stamp(&path);
-    if let Some(cached) = lock(&state.skill).as_ref()
+    if let Some(cached) = lock(&state.skill).as_mut()
         && cached.is_current(stamp.as_ref(), now)
     {
+        cached.checked_at = Instant::now();
         return cached.skill.clone();
     }
     let log = nowcast_skill::read_log(&state.config.state_dir, &state.skill_cfg);
@@ -132,6 +145,7 @@ pub fn skill_summary_blocking(state: &AppState) -> Arc<Skill> {
     *lock(&state.skill) = Some(SkillCache {
         stamp,
         expires,
+        checked_at: Instant::now(),
         skill: skill.clone(),
     });
     skill
@@ -182,15 +196,21 @@ fn read_status(state: &AppState) -> Option<Map<String, Value>> {
     }
 }
 
-/// The nowcast point for a validated `(lat, lon)`. Shared by the route and the briefing.
-///
-/// # Errors
-/// Returns the 503 response when the manifest is unreadable and has no last-good copy.
+enum PointOutcome {
+    Ready { encoded: Bytes, max_age: u64 },
+    Cached { encoded: Bytes, max_age: u64 },
+    Static(PointResult),
+}
+
 #[allow(
     clippy::result_large_err,
-    reason = "the Err is the ready-made HTTP response; boxing it would add a deref at about 50 call sites for no gain on this cold path"
+    reason = "the Err is the ready-made HTTP response; boxing it would add a deref for no gain on this cold path"
 )]
-pub async fn nowcast_point(state: &AppState, lat: f64, lon: f64) -> Result<PointResult, Response> {
+async fn compute_nowcast_point(
+    state: &AppState,
+    lat: f64,
+    lon: f64,
+) -> Result<PointOutcome, Response> {
     state
         .metrics
         .counters
@@ -219,18 +239,18 @@ pub async fn nowcast_point(state: &AppState, lat: f64, lon: f64) -> Result<Point
             .cloned()
             .unwrap_or_else(|| json!("no_frames"));
         let detail = status.get("detail").cloned().unwrap_or(Value::Null);
-        return Ok(PointResult {
+        return Ok(PointOutcome::Static(PointResult {
             body: json!({ "status": "unavailable", "reason": reason, "detail": detail, "points": [] }),
             max_age: 15,
-        });
+        }));
     };
 
     // Check before the cache: a cached run can expire without a manifest update.
     if run_expired(layer, Utc::now()) {
-        return Ok(PointResult {
+        return Ok(PointOutcome::Static(PointResult {
             body: json!({"status": "unavailable", "reason": "nowcast_expired", "points": []}),
             max_age: 15,
-        });
+        }));
     }
 
     let run_id = {
@@ -244,23 +264,20 @@ pub async fn nowcast_point(state: &AppState, lat: f64, lon: f64) -> Result<Point
     let glon = round_digits(lon, 3);
     let cache_key = (run_id.clone(), float_repr(glat), float_repr(glon));
 
-    if let Some(cached) = state
-        .nowcast_cache
-        .get(&cache_key)
-        .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
-    {
+    if let Some(hit) = state.nowcast_cache.get(&cache_key).await {
         state
             .metrics
             .counters
             .nowcast_point_cache_hits_total
             .fetch_add(1, Ordering::Relaxed);
-        return Ok(PointResult {
-            body: with_skill(cached, state).await,
+        return Ok(PointOutcome::Cached {
+            encoded: hit,
             max_age: 30,
         });
     }
 
-    // Each frame: (timestamp, grid_key). Frames without a timestamp are skipped.
+    // Coalesce concurrent cold misses for the same `(run_id, lat3, lon3)` without caching
+    // transient `unavailable` responses.
     let mut requests: Vec<(String, Option<String>)> = Vec::new();
     for frame in &frames {
         let Some(obj) = frame.as_object() else {
@@ -275,97 +292,174 @@ pub async fn nowcast_point(state: &AppState, lat: f64, lon: f64) -> Result<Point
             .map(str::to_string);
         requests.push((py_str(ts), grid_key));
     }
-    let dir = state.config.grid_dir.clone();
-    let anchor = parse_iso_as_utc(&run_id);
-    let (samples, class): (Vec<Value>, Option<&'static str>) =
-        tokio::task::spawn_blocking(move || {
-            let samples = requests
-                .iter()
-                .map(|(ts, key)| {
-                    grid::sample_point(&dir, "nowcast", ts, glat, glon, key.as_deref())
-                })
-                .collect();
-            let class = anchor.and_then(|t| point_class(&dir, &input_layer(), t, glat, glon));
-            (samples, class)
-        })
-        .await
-        .unwrap_or_default();
-
-    let mut points: Vec<Value> = Vec::new();
-    let mut missing = 0usize;
-    let mut out_of_bounds = 0usize;
-    let mut sample_iter = samples.into_iter();
-    for frame in frames.iter().filter(|f| {
-        f.as_object()
-            .is_some_and(|o| o.get("timestamp").is_some_and(|t| !is_falsy(t)))
-    }) {
-        let Some(sample) = sample_iter.next() else {
-            break;
-        };
-        let obj = frame.as_object().expect("filtered to objects");
-        if sample.get("ok") != Some(&Value::Bool(true)) {
-            missing += 1;
-            if sample.get("reason") == Some(&json!("out_of_bounds")) {
-                out_of_bounds += 1;
-            }
-            continue;
-        }
-        let dbz = sample.get("value").and_then(Value::as_f64);
-        let mut point = json!({
-            "timestamp": py_str(obj.get("timestamp").unwrap_or(&Value::Null)),
-            "lead_minutes": obj.get("lead_minutes").cloned().unwrap_or(Value::Null),
-            "dbz": dbz,
-            "precipitation_mm_h": dbz.map_or_default(dbz_to_rain_rate),
-        });
-        if let Some(class) = class {
-            point["precip_class"] = json!(class);
-        }
-        points.push(point);
-    }
-
-    if points.is_empty() {
-        let reason = if out_of_bounds > 0 && out_of_bounds == missing {
-            "out_of_bounds"
-        } else {
-            "grids_warming_up"
-        };
-        return Ok(PointResult {
-            body: json!({
-                "status": "unavailable",
-                "reason": reason,
-                "issued_at": layer.get("run_id").cloned().unwrap_or(Value::Null),
-                "points": [],
-            }),
-            max_age: 15,
-        });
-    }
-
-    let spatial = frames
-        .iter()
-        .filter_map(Value::as_object)
-        .filter_map(|f| f.get("spatial_resolution_km").filter(|v| !v.is_null()))
-        .next()
-        .cloned()
-        .unwrap_or(Value::Null);
-    let body = json!({
-        "status": if missing == 0 { "ok" } else { "degraded" },
-        "source": "mrms-nowcast",
-        "method": layer.get("method").cloned().unwrap_or(Value::Null),
-        "issued_at": layer.get("run_id").cloned().unwrap_or(Value::Null),
-        "horizon_minutes": layer.get("horizon_minutes").cloned().unwrap_or(json!(60)),
-        "step_minutes": layer.get("step_minutes").cloned().unwrap_or(json!(5)),
-        "spatial_resolution_km": spatial,
-        "latitude": glat,
-        "longitude": glon,
-        "points": points,
-    });
-    state
+    struct Unavailable(PointResult);
+    let state_cl = state.clone();
+    let built = state
         .nowcast_cache
-        .insert(cache_key, respond::encode(&body));
-    Ok(PointResult {
-        body: with_skill(body, state).await,
-        max_age: 30,
-    })
+        .try_get_with(cache_key, async move {
+            let dir = state_cl.config.grid_dir.clone();
+            let anchor = parse_iso_as_utc(&run_id);
+            let meta_cache = state_cl.grid_meta_cache.clone();
+
+            let mut set = tokio::task::JoinSet::new();
+            for (idx, (ts, key)) in requests.into_iter().enumerate() {
+                let d = dir.clone();
+                let mc = meta_cache.clone();
+                set.spawn_blocking(move || {
+                    (
+                        idx,
+                        grid::sample_point_cached(
+                            &mc,
+                            &d,
+                            "nowcast",
+                            &ts,
+                            glat,
+                            glon,
+                            key.as_deref(),
+                        ),
+                    )
+                });
+            }
+            let class_dir = dir.clone();
+            let class_task = tokio::task::spawn_blocking(move || {
+                anchor.and_then(|t| point_class(&class_dir, &input_layer(), t, glat, glon))
+            });
+
+            let mut indexed: Vec<(usize, Value)> = Vec::new();
+            while let Some(res) = set.join_next().await {
+                if let Ok(pair) = res {
+                    indexed.push(pair);
+                }
+            }
+            indexed.sort_by_key(|(idx, _)| *idx);
+            let samples: Vec<Value> = indexed.into_iter().map(|(_, v)| v).collect();
+            let class = class_task.await.ok().flatten();
+
+            let mut points: Vec<Value> = Vec::new();
+            let mut missing = 0usize;
+            let mut out_of_bounds = 0usize;
+            let mut sample_iter = samples.into_iter();
+            for frame in frames.iter().filter(|f| {
+                f.as_object()
+                    .is_some_and(|o| o.get("timestamp").is_some_and(|t| !is_falsy(t)))
+            }) {
+                let Some(sample) = sample_iter.next() else {
+                    break;
+                };
+                let obj = frame.as_object().expect("filtered to objects");
+                if sample.get("ok") != Some(&Value::Bool(true)) {
+                    missing += 1;
+                    if sample.get("reason") == Some(&json!("out_of_bounds")) {
+                        out_of_bounds += 1;
+                    }
+                    continue;
+                }
+                let dbz = sample.get("value").and_then(Value::as_f64);
+                let mut point = json!({
+                    "timestamp": py_str(obj.get("timestamp").unwrap_or(&Value::Null)),
+                    "lead_minutes": obj.get("lead_minutes").cloned().unwrap_or(Value::Null),
+                    "dbz": dbz,
+                    "precipitation_mm_h": dbz.map_or_default(dbz_to_rain_rate),
+                });
+                if let Some(class) = class {
+                    point["precip_class"] = json!(class);
+                }
+                points.push(point);
+            }
+
+            if points.is_empty() {
+                let reason = if out_of_bounds > 0 && out_of_bounds == missing {
+                    "out_of_bounds"
+                } else {
+                    "grids_warming_up"
+                };
+                return Err(Unavailable(PointResult {
+                    body: json!({
+                        "status": "unavailable",
+                        "reason": reason,
+                        "issued_at": layer.get("run_id").cloned().unwrap_or(Value::Null),
+                        "points": [],
+                    }),
+                    max_age: 15,
+                }));
+            }
+
+            let spatial = frames
+                .iter()
+                .filter_map(Value::as_object)
+                .filter_map(|f| f.get("spatial_resolution_km").filter(|v| !v.is_null()))
+                .next()
+                .cloned()
+                .unwrap_or(Value::Null);
+            let body = json!({
+                "status": if missing == 0 { "ok" } else { "degraded" },
+                "source": "mrms-nowcast",
+                "method": layer.get("method").cloned().unwrap_or(Value::Null),
+                "issued_at": layer.get("run_id").cloned().unwrap_or(Value::Null),
+                "horizon_minutes": layer.get("horizon_minutes").cloned().unwrap_or(json!(60)),
+                "step_minutes": layer.get("step_minutes").cloned().unwrap_or(json!(5)),
+                "spatial_resolution_km": spatial,
+                "latitude": glat,
+                "longitude": glon,
+                "points": points,
+            });
+            Ok::<_, Unavailable>(respond::encode(&body))
+        })
+        .await;
+
+    match built {
+        Ok(encoded) => Ok(PointOutcome::Ready {
+            encoded,
+            max_age: 30,
+        }),
+        Err(arc_err) => Ok(PointOutcome::Static(PointResult {
+            body: arc_err.0.body.clone(),
+            max_age: arc_err.0.max_age,
+        })),
+    }
+}
+
+/// The nowcast point for a validated `(lat, lon)`. Shared by the route and the briefing.
+///
+/// # Errors
+/// Returns the 503 response when the manifest is unreadable and has no last-good copy.
+#[allow(
+    clippy::result_large_err,
+    reason = "the Err is the ready-made HTTP response; boxing it would add a deref at about 50 call sites for no gain on this cold path"
+)]
+pub async fn nowcast_point(state: &AppState, lat: f64, lon: f64) -> Result<PointResult, Response> {
+    match compute_nowcast_point(state, lat, lon).await? {
+        PointOutcome::Static(res) => Ok(res),
+        PointOutcome::Ready { encoded, max_age } | PointOutcome::Cached { encoded, max_age } => {
+            let body = serde_json::from_slice::<Value>(&encoded).unwrap_or(Value::Null);
+            Ok(PointResult {
+                body: with_skill(body, state).await,
+                max_age,
+            })
+        }
+    }
+}
+
+fn splice_skill_bytes(cached: &Bytes, headline_val: &Value) -> Bytes {
+    if let Some(idx) = cached.iter().rposition(|&b| b == b'}') {
+        let mut out = Vec::with_capacity(cached.len() + 64);
+        out.extend_from_slice(&cached[..idx]);
+        let has_fields = cached[..idx]
+            .iter()
+            .any(|&b| b != b'{' && !b.is_ascii_whitespace());
+        if has_fields {
+            out.extend_from_slice(b",");
+        }
+        out.extend_from_slice(b"\"skill\":");
+        if let Ok(h_bytes) = serde_json::to_vec(headline_val) {
+            out.extend_from_slice(&h_bytes);
+        } else {
+            out.extend_from_slice(b"null");
+        }
+        out.push(b'}');
+        return Bytes::from(out);
+    }
+    cached.clone()
 }
 
 /// Search radius for the echoes that set a point's class: about how far an echo moves in the
@@ -396,15 +490,15 @@ pub fn point_class(
     lat: f64,
     lon: f64,
 ) -> Option<&'static str> {
-    let types = Dump::open(&nearest_observed_types(grid_dir, anchor)?)?;
-    let echo = Dump::open(&nearest_grid_meta(
+    let mut types = Dump::open(&nearest_observed_types(grid_dir, anchor)?)?;
+    let mut echo = Dump::open(&nearest_grid_meta(
         grid_dir,
         input_layer,
         anchor,
         MAX_OBSERVED_TYPE_DELTA,
     )?)?;
-    let m = &types.meta;
-    let (row, col) = nearest_cell(m, lat, lon)?;
+    let m = types.meta.clone();
+    let (row, col) = nearest_cell(&m, lat, lon)?;
     let dlat = (m.lat_max - m.lat_min) / (m.height - 1) as f64;
     let dlon = (m.lon_max - m.lon_min) / (m.width - 1) as f64;
     let km_lat = 111.2;
@@ -415,8 +509,21 @@ pub fn point_class(
         col.saturating_sub(reach_c),
         (col + reach_c).min(m.width - 1),
     );
+    let (r0, r1) = (
+        row.saturating_sub(reach_r),
+        (row + reach_r).min(m.height - 1),
+    );
+    types.prefetch_s3_window(r0, r1);
+    let lat_hi = m.lat_max - r0 as f64 * dlat;
+    let lat_lo = m.lat_max - r1 as f64 * dlat;
+    if let (Some((er_a, _)), Some((er_b, _))) = (
+        nearest_cell(&echo.meta, lat_hi, echo.meta.lon_min),
+        nearest_cell(&echo.meta, lat_lo, echo.meta.lon_min),
+    ) {
+        echo.prefetch_s3_window(er_a.min(er_b), er_a.max(er_b));
+    }
     let mut votes = [0usize; 4];
-    for r in row.saturating_sub(reach_r)..=(row + reach_r).min(m.height - 1) {
+    for r in r0..=r1 {
         let cell_lat = m.lat_max - r as f64 * dlat;
         let classes = types.row_span(r, c0, c1)?;
         let lon0 = (m.lon_min + c0 as f64 * dlon).clamp(echo.meta.lon_min, echo.meta.lon_max);
@@ -459,9 +566,16 @@ pub fn point_class(
     (total > 0).then_some(CLASS_NAMES[class])
 }
 
+struct S3Window {
+    r0: usize,
+    r1: usize,
+    data: Vec<f32>,
+}
+
 enum DumpBacking {
     File(File),
     S3(std::path::PathBuf),
+    S3Prefetched(S3Window),
 }
 
 /// A grid dump read a few cells at a time.
@@ -488,28 +602,64 @@ impl Dump {
         Some(Self { meta, backing })
     }
 
+    fn prefetch_s3_window(&mut self, r0: usize, r1: usize) {
+        let DumpBacking::S3(ref path) = self.backing else {
+            return;
+        };
+        if r1 < r0 || r1 >= self.meta.height {
+            return;
+        }
+        let offset = (r0 * self.meta.width * 4) as u64;
+        let len = (r1 + 1 - r0) * self.meta.width * 4;
+        if let Ok(buf) = radar_core::grid_read::read_grid_range(path, offset, len) {
+            let data = buf
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|b| f32::from_le_bytes(*b))
+                .collect();
+            self.backing = DumpBacking::S3Prefetched(S3Window { r0, r1, data });
+        }
+    }
+
     /// Cells `c0..=c1` of row `r`.
     fn row_span(&self, r: usize, c0: usize, c1: usize) -> Option<Vec<f32>> {
         let len = (c1 + 1 - c0) * 4;
         let offset = ((r * self.meta.width + c0) * 4) as u64;
-        let buf = match &self.backing {
+        match &self.backing {
+            DumpBacking::S3Prefetched(win) if r >= win.r0 && r <= win.r1 => {
+                let start = (r - win.r0) * self.meta.width + c0;
+                let end = start + (c1 + 1 - c0);
+                win.data.get(start..end).map(str_or_slice_to_vec)
+            }
+            DumpBacking::S3Prefetched(_) => None,
             DumpBacking::File(file) => {
                 let mut buf = vec![0u8; len];
                 file.read_exact_at(&mut buf, offset).ok()?;
-                buf
+                Some(
+                    buf.as_chunks::<4>()
+                        .0
+                        .iter()
+                        .map(|b| f32::from_le_bytes(*b))
+                        .collect(),
+                )
             }
             DumpBacking::S3(path) => {
-                radar_core::grid_read::read_grid_range(path, offset, len).ok()?
+                let buf = radar_core::grid_read::read_grid_range(path, offset, len).ok()?;
+                Some(
+                    buf.as_chunks::<4>()
+                        .0
+                        .iter()
+                        .map(|b| f32::from_le_bytes(*b))
+                        .collect(),
+                )
             }
-        };
-        Some(
-            buf.as_chunks::<4>()
-                .0
-                .iter()
-                .map(|b| f32::from_le_bytes(*b))
-                .collect(),
-        )
+        }
     }
+}
+
+fn str_or_slice_to_vec(s: &[f32]) -> Vec<f32> {
+    s.to_vec()
 }
 
 /// Append the current skill headline to a body as its last key.
@@ -538,12 +688,23 @@ pub async fn get_nowcast_point(
     if !(-90.0..=90.0).contains(&lat) || !(-180.0..=180.0).contains(&lon) {
         return respond::detail(StatusCode::UNPROCESSABLE_ENTITY, "lat/lon out of range");
     }
-    match nowcast_point(&state, lat, lon).await {
-        Ok(result) => respond::json(
+    match compute_nowcast_point(&state, lat, lon).await {
+        Ok(PointOutcome::Static(result)) => respond::json(
             StatusCode::OK,
             &result.body,
             Some(&respond::public_max_age(result.max_age)),
         ),
+        Ok(
+            PointOutcome::Ready { encoded, max_age } | PointOutcome::Cached { encoded, max_age },
+        ) => {
+            let skill = skill_summary(&state).await;
+            let body = splice_skill_bytes(&encoded, &headline(&skill.value));
+            respond::json_bytes(
+                StatusCode::OK,
+                body,
+                Some(&respond::public_max_age(max_age)),
+            )
+        }
         Err(resp) => resp,
     }
 }

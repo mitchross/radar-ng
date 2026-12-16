@@ -41,7 +41,7 @@ rustix.workspace = true
 hex.workspace = true
 temporalio-client.workspace = true
 temporalio-common.workspace = true
-pmtiles = { version = "0.24", default-features = false, features = ["iter-async", "write"] }
+pmtiles = { version = "0.24", default-features = false, features = ["iter-async", "write", "moka"] }
 lru = "0.18"
 percent-encoding = "2"
 

@@ -6,7 +6,9 @@
 //! with `200`. Only the lightning `no_data` body carries `generated_at`.
 
 use std::path::Path;
+use std::time::{Duration, Instant};
 
+use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
@@ -17,8 +19,8 @@ use crate::state::AppState;
 
 /// The outcome of reading one worker file.
 enum Read {
-    /// The file parsed to this value.
-    Value(Value),
+    /// The file validated as JSON and retains its raw encoded bytes.
+    Value(Bytes),
     /// The file does not exist.
     Missing,
     /// The file could not be read or parsed.
@@ -27,8 +29,8 @@ enum Read {
 
 fn read_file(path: &Path, key: &str) -> Read {
     match radar_core::state_pg::read_doc_or_disk(path, Some(key)) {
-        Ok(Some(bytes)) => match serde_json::from_slice::<Value>(&bytes) {
-            Ok(value) => Read::Value(value),
+        Ok(Some(bytes)) => match serde_json::from_slice::<serde::de::IgnoredAny>(&bytes) {
+            Ok(_) => Read::Value(Bytes::from(bytes)),
             Err(_) => Read::Failed,
         },
         Ok(None) => Read::Missing,
@@ -43,25 +45,40 @@ async fn passthrough(
     missing: Value,
     cache_max_age: u64,
 ) -> Response {
+    if let Some((fetched_at, cached)) = state.worker_files.get(&file)
+        && fetched_at.elapsed() < Duration::from_secs(cache_max_age)
+    {
+        return respond::json_bytes(
+            StatusCode::OK,
+            cached,
+            Some(&respond::public_max_age(cache_max_age)),
+        )
+        .into_response();
+    }
     let path = state.state_file(file);
     let outcome = tokio::task::spawn_blocking(move || read_file(&path, file))
         .await
         .unwrap_or(Read::Failed);
-    let body = match outcome {
-        Read::Value(value) => value,
-        Read::Missing => missing,
-        Read::Failed => json!({
-            "type": "FeatureCollection",
-            "features": [],
-            "reason": "state_read_failed",
-        }),
-    };
-    respond::json(
-        StatusCode::OK,
-        &body,
-        Some(&respond::public_max_age(cache_max_age)),
-    )
-    .into_response()
+    let cc = respond::public_max_age(cache_max_age);
+    match outcome {
+        Read::Value(bytes) => {
+            state
+                .worker_files
+                .insert(file, (Instant::now(), bytes.clone()));
+            respond::json_bytes(StatusCode::OK, bytes, Some(&cc)).into_response()
+        }
+        Read::Missing => respond::json(StatusCode::OK, &missing, Some(&cc)).into_response(),
+        Read::Failed => respond::json(
+            StatusCode::OK,
+            &json!({
+                "type": "FeatureCollection",
+                "features": [],
+                "reason": "state_read_failed",
+            }),
+            Some(&cc),
+        )
+        .into_response(),
+    }
 }
 
 /// `GET /api/lightning` (CC 10).
@@ -100,7 +117,10 @@ mod tests {
         ));
         std::fs::write(tmp.path().join("ok.json"), "[1,2]").expect("write");
         match read_file(&tmp.path().join("ok.json"), "ok.json") {
-            Read::Value(v) => assert_eq!(v, json!([1, 2])),
+            Read::Value(b) => {
+                let v: Value = serde_json::from_slice(&b).unwrap();
+                assert_eq!(v, json!([1, 2]));
+            }
             _ => panic!("expected a value"),
         }
     }

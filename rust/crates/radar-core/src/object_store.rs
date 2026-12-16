@@ -33,9 +33,12 @@ type HmacSha256 = Hmac<Sha256>;
 /// Default S3 signing region for RustFS / MinIO.
 pub const DEFAULT_REGION: &str = "us-east-1";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+const GET_ATTEMPT_TIMEOUT: Duration = Duration::from_secs(10);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// Waits before each PUT retry; a transient RustFS 503 or stall otherwise fails a whole nowcast run.
 const PUT_RETRY_BACKOFF: [Duration; 2] = [Duration::from_millis(250), Duration::from_secs(1)];
+/// Waits before each GET/HEAD retry so transient RustFS HDD stalls recover instead of bubbling 502s.
+const GET_RETRY_BACKOFF: [Duration; 2] = [Duration::from_millis(100), Duration::from_millis(300)];
 /// DELETE requests [`S3Store::delete_many`] keeps in flight.
 const DELETE_CONCURRENCY: usize = 32;
 
@@ -198,13 +201,30 @@ impl S3Store {
         if let Some(rt) = self.rt.get() {
             return Ok(rt);
         }
-        let rt = tokio::runtime::Builder::new_current_thread()
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
             .enable_all()
             .thread_name("radar-s3")
             .build()
             .context("building S3 runtime")?;
         let _ = self.rt.set(rt);
         Ok(self.rt.get().expect("OnceLock initialized"))
+    }
+
+    fn run_blocking<T, F, Fut>(&self, label: &'static str, op: F) -> Result<T>
+    where
+        T: Send + 'static,
+        F: FnOnce(Self) -> Fut,
+        Fut: std::future::Future<Output = Result<T>> + Send + 'static,
+    {
+        let rt = self.blocking_rt()?;
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        let fut = op(self.clone());
+        rt.spawn(async move {
+            let _ = tx.send(fut.await);
+        });
+        rx.recv()
+            .map_err(|_| anyhow::anyhow!("{label} S3 task panicked or cancelled"))?
     }
 
     /// True when `RADAR_GRIDS_READ_S3=1`.
@@ -473,58 +493,119 @@ impl S3Store {
         }
     }
 
-    /// Download `key`, returning `Ok(None)` on 404.
+    async fn retry_read<T, F, Fut>(&self, key: &str, op_name: &str, mut op: F) -> Result<T>
+    where
+        F: FnMut() -> Fut,
+        Fut: std::future::Future<Output = std::result::Result<T, PutError>>,
+    {
+        let mut attempt = 0;
+        loop {
+            let err = match op().await {
+                Ok(val) => return Ok(val),
+                Err(PutError::Fatal(err)) => return Err(err),
+                Err(PutError::Retryable(err)) => err,
+            };
+            let Some(wait) = GET_RETRY_BACKOFF.get(attempt) else {
+                return Err(err);
+            };
+            tracing::warn!(
+                key,
+                op = op_name,
+                attempt = attempt + 1,
+                error = %format!("{err:#}"),
+                "s3_read_retry"
+            );
+            tokio::time::sleep(*wait).await;
+            attempt += 1;
+        }
+    }
+
+    /// Download `key`, returning `Ok(None)` on 404. Retries transient errors/5xx/timeouts.
     pub async fn get(&self, key: &str) -> Result<Option<Vec<u8>>> {
-        let uri = self.object_canonical_uri(key);
-        let (url, headers) = self.signed_headers("GET", &uri, &[], &[], &[])?;
-        let resp = self
-            .http
-            .get(&url)
-            .headers(headers)
-            .send()
-            .await
-            .with_context(|| format!("S3 GET {key}"))?;
-        let status = resp.status();
-        if status == StatusCode::NOT_FOUND {
-            return Ok(None);
-        }
-        if !status.is_success() {
-            let text = resp.text().await.unwrap_or_default();
-            bail!("S3 GET {key} failed with HTTP {status}: {text}");
-        }
-        Ok(Some(resp.bytes().await?.to_vec()))
+        self.retry_read(key, "get", || async {
+            let uri = self.object_canonical_uri(key);
+            let (url, headers) = self
+                .signed_headers("GET", &uri, &[], &[], &[])
+                .map_err(PutError::Fatal)?;
+            let resp = self
+                .http
+                .get(&url)
+                .headers(headers)
+                .timeout(GET_ATTEMPT_TIMEOUT)
+                .send()
+                .await
+                .with_context(|| format!("S3 GET {key}"))
+                .map_err(PutError::Retryable)?;
+            let status = resp.status();
+            if status == StatusCode::NOT_FOUND {
+                return Ok(None);
+            }
+            if !status.is_success() {
+                let text = resp.text().await.unwrap_or_default();
+                let err = anyhow::anyhow!("S3 GET {key} failed with HTTP {status}: {text}");
+                return if status.is_server_error() || status == StatusCode::TOO_MANY_REQUESTS {
+                    Err(PutError::Retryable(err))
+                } else {
+                    Err(PutError::Fatal(err))
+                };
+            }
+            let bytes = resp
+                .bytes()
+                .await
+                .with_context(|| format!("S3 GET {key} body"))
+                .map_err(PutError::Retryable)?;
+            Ok(Some(bytes.to_vec()))
+        })
+        .await
     }
 
     /// Like [`Self::get`], but `Ok(None)` also when the object is over `cap` bytes; never buffers more.
     pub async fn get_capped(&self, key: &str, cap: u64) -> Result<Option<Vec<u8>>> {
-        let uri = self.object_canonical_uri(key);
-        let (url, headers) = self.signed_headers("GET", &uri, &[], &[], &[])?;
-        let mut resp = self
-            .http
-            .get(&url)
-            .headers(headers)
-            .send()
-            .await
-            .with_context(|| format!("S3 GET {key}"))?;
-        let status = resp.status();
-        if status == StatusCode::NOT_FOUND {
-            return Ok(None);
-        }
-        if !status.is_success() {
-            let text = resp.text().await.unwrap_or_default();
-            bail!("S3 GET {key} failed with HTTP {status}: {text}");
-        }
-        if resp.content_length().is_some_and(|n| n > cap) {
-            return Ok(None);
-        }
-        let mut out = Vec::new();
-        while let Some(chunk) = resp.chunk().await? {
-            if (out.len() + chunk.len()) as u64 > cap {
+        self.retry_read(key, "get_capped", || async {
+            let uri = self.object_canonical_uri(key);
+            let (url, headers) = self
+                .signed_headers("GET", &uri, &[], &[], &[])
+                .map_err(PutError::Fatal)?;
+            let mut resp = self
+                .http
+                .get(&url)
+                .headers(headers)
+                .timeout(GET_ATTEMPT_TIMEOUT)
+                .send()
+                .await
+                .with_context(|| format!("S3 GET {key}"))
+                .map_err(PutError::Retryable)?;
+            let status = resp.status();
+            if status == StatusCode::NOT_FOUND {
                 return Ok(None);
             }
-            out.extend_from_slice(&chunk);
-        }
-        Ok(Some(out))
+            if !status.is_success() {
+                let text = resp.text().await.unwrap_or_default();
+                let err = anyhow::anyhow!("S3 GET {key} failed with HTTP {status}: {text}");
+                return if status.is_server_error() || status == StatusCode::TOO_MANY_REQUESTS {
+                    Err(PutError::Retryable(err))
+                } else {
+                    Err(PutError::Fatal(err))
+                };
+            }
+            if resp.content_length().is_some_and(|n| n > cap) {
+                return Ok(None);
+            }
+            let mut out = Vec::new();
+            while let Some(chunk) = resp
+                .chunk()
+                .await
+                .with_context(|| format!("S3 GET {key} chunk"))
+                .map_err(PutError::Retryable)?
+            {
+                if (out.len() + chunk.len()) as u64 > cap {
+                    return Ok(None);
+                }
+                out.extend_from_slice(&chunk);
+            }
+            Ok(Some(out))
+        })
+        .await
     }
 
     /// Download a byte range `[offset, offset + len)` of `key`, returning `Ok(None)` on 404.
@@ -536,61 +617,92 @@ impl S3Store {
             .checked_add(len as u64 - 1)
             .context("byte range overflow")?;
         let range = format!("bytes={offset}-{end}");
-        let uri = self.object_canonical_uri(key);
-        let (url, headers) = self.signed_headers("GET", &uri, &[], &[], &[("range", &range)])?;
-        let resp = self
-            .http
-            .get(&url)
-            .headers(headers)
-            .send()
-            .await
-            .with_context(|| format!("S3 GET range {key} ({range})"))?;
-        let status = resp.status();
-        if status == StatusCode::NOT_FOUND {
-            return Ok(None);
-        }
-        if status == StatusCode::RANGE_NOT_SATISFIABLE {
-            bail!("S3 GET range {key} ({range}) out of range");
-        }
-        if !status.is_success() {
-            let text = resp.text().await.unwrap_or_default();
-            bail!("S3 GET range {key} failed with HTTP {status}: {text}");
-        }
-        let bytes = resp.bytes().await?.to_vec();
-        if bytes.len() < len {
-            bail!(
-                "S3 GET range {key} short read: expected {len} bytes, got {}",
-                bytes.len()
-            );
-        }
-        Ok(Some(bytes[..len].to_vec()))
+        self.retry_read(key, "get_range", || async {
+            let uri = self.object_canonical_uri(key);
+            let (url, headers) = self
+                .signed_headers("GET", &uri, &[], &[], &[("range", &range)])
+                .map_err(PutError::Fatal)?;
+            let resp = self
+                .http
+                .get(&url)
+                .headers(headers)
+                .timeout(GET_ATTEMPT_TIMEOUT)
+                .send()
+                .await
+                .with_context(|| format!("S3 GET range {key} ({range})"))
+                .map_err(PutError::Retryable)?;
+            let status = resp.status();
+            if status == StatusCode::NOT_FOUND {
+                return Ok(None);
+            }
+            if status == StatusCode::RANGE_NOT_SATISFIABLE {
+                return Err(PutError::Fatal(anyhow::anyhow!(
+                    "S3 GET range {key} ({range}) out of range"
+                )));
+            }
+            if !status.is_success() {
+                let text = resp.text().await.unwrap_or_default();
+                let err = anyhow::anyhow!("S3 GET range {key} failed with HTTP {status}: {text}");
+                return if status.is_server_error() || status == StatusCode::TOO_MANY_REQUESTS {
+                    Err(PutError::Retryable(err))
+                } else {
+                    Err(PutError::Fatal(err))
+                };
+            }
+            let bytes = resp
+                .bytes()
+                .await
+                .with_context(|| format!("S3 GET range {key} body"))
+                .map_err(PutError::Retryable)?
+                .to_vec();
+            if bytes.len() < len {
+                return Err(PutError::Retryable(anyhow::anyhow!(
+                    "S3 GET range {key} short read: expected {len} bytes, got {}",
+                    bytes.len()
+                )));
+            }
+            Ok(Some(bytes[..len].to_vec()))
+        })
+        .await
     }
 
     /// Check object existence and size via `HEAD`. Returns `Ok(None)` on 404.
     pub async fn head(&self, key: &str) -> Result<Option<ObjectMeta>> {
-        let uri = self.object_canonical_uri(key);
-        let (url, headers) = self.signed_headers("HEAD", &uri, &[], &[], &[])?;
-        let resp = self
-            .http
-            .head(&url)
-            .headers(headers)
-            .send()
-            .await
-            .with_context(|| format!("S3 HEAD {key}"))?;
-        let status = resp.status();
-        if status == StatusCode::NOT_FOUND {
-            return Ok(None);
-        }
-        if !status.is_success() {
-            bail!("S3 HEAD {key} failed with HTTP {status}");
-        }
-        let size = resp
-            .headers()
-            .get(reqwest::header::CONTENT_LENGTH)
-            .and_then(|v| v.to_str().ok())
-            .and_then(|s| s.parse::<u64>().ok())
-            .unwrap_or(0);
-        Ok(Some(ObjectMeta { size }))
+        self.retry_read(key, "head", || async {
+            let uri = self.object_canonical_uri(key);
+            let (url, headers) = self
+                .signed_headers("HEAD", &uri, &[], &[], &[])
+                .map_err(PutError::Fatal)?;
+            let resp = self
+                .http
+                .head(&url)
+                .headers(headers)
+                .timeout(GET_ATTEMPT_TIMEOUT)
+                .send()
+                .await
+                .with_context(|| format!("S3 HEAD {key}"))
+                .map_err(PutError::Retryable)?;
+            let status = resp.status();
+            if status == StatusCode::NOT_FOUND {
+                return Ok(None);
+            }
+            if !status.is_success() {
+                let err = anyhow::anyhow!("S3 HEAD {key} failed with HTTP {status}");
+                return if status.is_server_error() || status == StatusCode::TOO_MANY_REQUESTS {
+                    Err(PutError::Retryable(err))
+                } else {
+                    Err(PutError::Fatal(err))
+                };
+            }
+            let size = resp
+                .headers()
+                .get(reqwest::header::CONTENT_LENGTH)
+                .and_then(|v| v.to_str().ok())
+                .and_then(|s| s.parse::<u64>().ok())
+                .unwrap_or(0);
+            Ok(Some(ObjectMeta { size }))
+        })
+        .await
     }
 
     /// Delete `key`. Succeeds even when the key does not exist (S3 returns 204/404).
@@ -616,9 +728,9 @@ impl S3Store {
     /// a failed key is logged and left for the next sweep.
     pub async fn delete_many(&self, keys: &[String]) -> usize {
         use futures_util::stream::{self, StreamExt};
-        stream::iter(keys)
+        stream::iter(keys.iter().cloned())
             .map(|key| async move {
-                self.delete(key)
+                self.delete(&key)
                     .await
                     .inspect_err(|err| tracing::warn!(key = %key, err = %err, "s3_delete_failed"))
                     .is_ok()
@@ -670,31 +782,25 @@ impl S3Store {
 
     /// Blocking wrapper around [`Self::put`].
     pub fn put_blocking(&self, key: &str, body: &[u8], content_type: &str) -> Result<()> {
-        let rt = self.blocking_rt()?;
-        std::thread::scope(|s| {
-            s.spawn(|| rt.block_on(self.put(key, body, content_type)))
-                .join()
-                .map_err(|_| anyhow::anyhow!("s3 put thread panicked"))?
+        let key = key.to_owned();
+        let body = body.to_vec();
+        let content_type = content_type.to_owned();
+        self.run_blocking("put", move |s| async move {
+            s.put(&key, &body, &content_type).await
         })
     }
 
     /// Blocking wrapper around [`Self::get`].
     pub fn get_blocking(&self, key: &str) -> Result<Option<Vec<u8>>> {
-        let rt = self.blocking_rt()?;
-        std::thread::scope(|s| {
-            s.spawn(|| rt.block_on(self.get(key)))
-                .join()
-                .map_err(|_| anyhow::anyhow!("s3 get thread panicked"))?
-        })
+        let key = key.to_owned();
+        self.run_blocking("get", move |s| async move { s.get(&key).await })
     }
 
     /// Blocking wrapper around [`Self::get_range`].
     pub fn get_capped_blocking(&self, key: &str, cap: u64) -> Result<Option<Vec<u8>>> {
-        let rt = self.blocking_rt()?;
-        std::thread::scope(|s| {
-            s.spawn(|| rt.block_on(self.get_capped(key, cap)))
-                .join()
-                .map_err(|_| anyhow::anyhow!("s3 get thread panicked"))?
+        let key = key.to_owned();
+        self.run_blocking("get_capped", move |s| async move {
+            s.get_capped(&key, cap).await
         })
     }
 
@@ -704,51 +810,37 @@ impl S3Store {
         offset: u64,
         len: usize,
     ) -> Result<Option<Vec<u8>>> {
-        let rt = self.blocking_rt()?;
-        std::thread::scope(|s| {
-            s.spawn(|| rt.block_on(self.get_range(key, offset, len)))
-                .join()
-                .map_err(|_| anyhow::anyhow!("s3 get_range thread panicked"))?
+        let key = key.to_owned();
+        self.run_blocking("get_range", move |s| async move {
+            s.get_range(&key, offset, len).await
         })
     }
 
     /// Blocking wrapper around [`Self::head`].
     pub fn head_blocking(&self, key: &str) -> Result<Option<ObjectMeta>> {
-        let rt = self.blocking_rt()?;
-        std::thread::scope(|s| {
-            s.spawn(|| rt.block_on(self.head(key)))
-                .join()
-                .map_err(|_| anyhow::anyhow!("s3 head thread panicked"))?
-        })
+        let key = key.to_owned();
+        self.run_blocking("head", move |s| async move { s.head(&key).await })
     }
 
     /// Blocking wrapper around [`Self::delete`].
     pub fn delete_blocking(&self, key: &str) -> Result<()> {
-        let rt = self.blocking_rt()?;
-        std::thread::scope(|s| {
-            s.spawn(|| rt.block_on(self.delete(key)))
-                .join()
-                .map_err(|_| anyhow::anyhow!("s3 delete thread panicked"))?
-        })
+        let key = key.to_owned();
+        self.run_blocking("delete", move |s| async move { s.delete(&key).await })
     }
 
     /// Blocking wrapper around [`Self::delete_many`].
     pub fn delete_many_blocking(&self, keys: &[String]) -> Result<usize> {
-        let rt = self.blocking_rt()?;
-        std::thread::scope(|s| {
-            s.spawn(|| rt.block_on(self.delete_many(keys)))
-                .join()
-                .map_err(|_| anyhow::anyhow!("s3 delete_many thread panicked"))
+        let keys = keys.to_vec();
+        self.run_blocking("delete_many", move |s| async move {
+            Ok(s.delete_many(&keys).await)
         })
     }
 
     /// Blocking wrapper around [`Self::list_prefix`].
     pub fn list_prefix_blocking(&self, prefix: &str) -> Result<Vec<ListedObject>> {
-        let rt = self.blocking_rt()?;
-        std::thread::scope(|s| {
-            s.spawn(|| rt.block_on(self.list_prefix(prefix)))
-                .join()
-                .map_err(|_| anyhow::anyhow!("s3 list_prefix thread panicked"))?
+        let prefix = prefix.to_owned();
+        self.run_blocking("list_prefix", move |s| async move {
+            s.list_prefix(&prefix).await
         })
     }
 }
@@ -1273,6 +1365,51 @@ mod tests {
             .await
             .unwrap_err();
         assert!(err.to_string().contains("HTTP 403"), "{err}");
+        assert_eq!(*count.lock().unwrap(), 1);
+    }
+
+    #[tokio::test]
+    async fn get_retries_503_then_succeeds() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let count = Arc::new(Mutex::new(0usize));
+        let seen = Arc::clone(&count);
+        tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let mut buf = vec![0u8; 65536];
+                let _ = sock.read(&mut buf).await;
+                let n = {
+                    let mut c = seen.lock().unwrap();
+                    let cur = *c;
+                    *c += 1;
+                    cur
+                };
+                if n < 2 {
+                    let _ = sock
+                        .write_all(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                        .await;
+                } else {
+                    let _ = sock
+                        .write_all(
+                            b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: close\r\n\r\nabc",
+                        )
+                        .await;
+                }
+            }
+        });
+        let got = mock_store(format!("http://{addr}"))
+            .get("tiles/a.rtb")
+            .await
+            .unwrap();
+        assert_eq!(got.as_deref(), Some(b"abc".as_slice()));
+        assert_eq!(*count.lock().unwrap(), 3);
+    }
+
+    #[tokio::test]
+    async fn get_does_not_retry_404() {
+        let (endpoint, count) = scripted_put_server(vec!["404 Not Found"]).await;
+        let got = mock_store(endpoint).get("tiles/missing.rtb").await.unwrap();
+        assert_eq!(got, None);
         assert_eq!(*count.lock().unwrap(), 1);
     }
 }

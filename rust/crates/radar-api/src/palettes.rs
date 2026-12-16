@@ -37,7 +37,7 @@ pub async fn get_palettes() -> Response {
     respond::json_bytes(
         StatusCode::OK,
         BODY.clone(),
-        Some(&respond::public_max_age(3600)),
+        Some(&respond::public_max_age_swr(3600, 600)),
     )
 }
 
