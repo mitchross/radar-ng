@@ -67,10 +67,7 @@ These apply to the upstream repo (`mitchross/radar-ng`) and its owner's tools. I
 - **Releases:** GHCR `vX.Y.Z` → a tag@digest PR in `mitchross/talos-argocd-proxmox` → Argo CD.
   GitOps only, never `kubectl apply`. Forward-only: fix a bad release with a new release, never roll
   back. Details: [docs/develop/releasing.md](docs/develop/releasing.md).
-- **Mink** (only if `command -v mink` succeeds): keep Mink updated during substantive work. Durable
-  decisions, verified root causes, runbooks and gotchas go in with
-  `mink note --project radar-ng --category resources` (or `--category projects` for active decisions
-  and follow-ups). Don't capture routine edits, raw output or unverified guesses. Mention saved note
-  paths in your final response.
+- **Agent memory:** Hindsight records sessions automatically. Verify recalled memories against
+  the current code before you rely on them. Put durable runbooks and gotchas in `docs/`.
 - **Personal additions** belong in git-ignored `CLAUDE.local.md` / `AGENTS.local.md` /
   `.claude/settings.local.json`, not in the committed files.
