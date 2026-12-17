@@ -1,5 +1,6 @@
 import Foundation
 import Metal
+import simd
 import UIKit
 
 struct PackedGpuUniforms {
