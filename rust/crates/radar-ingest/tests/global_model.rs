@@ -359,6 +359,100 @@ async fn cleanup_keeps_live_and_recent_runs() {
     assert!(runs.join(RUN).exists());
 }
 
+#[tokio::test]
+async fn north_america_gfs_covers_alaska_canada_mexico_jamaica_with_wind_and_cloud() {
+    let h = harness(|c| {
+        c.gfs_radar_first_hour = 24;
+        c.gfs_radar_last_hour = 24;
+    })
+    .await;
+    let fhr = 24u32;
+    let refc = message(16, 196, 10, fhr, |lat, lon| {
+        // Put precipitation in Alaska, Ottawa, Mexico City, and Kingston.
+        let hits = [(61.2, -149.9), (45.4, -75.7), (19.4, -99.1), (18.0, -76.8)];
+        if hits
+            .iter()
+            .any(|(la, lo)| (lat - la).abs() <= 2.5 && (lon - lo).abs() <= 2.5)
+        {
+            40.0
+        } else {
+            -20.0
+        }
+    });
+    // 3 m/s east and 4 m/s north -> 5 m/s = 11.1847 mph everywhere.
+    let ugrd = message_at(2, 2, 103, 10, fhr, |_, _| 3.0);
+    let vgrd = message_at(2, 3, 103, 10, fhr, |_, _| 4.0);
+    // Out-of-range cloud (110%) clamps to 100%.
+    let tcdc = message(6, 1, 10, fhr, |_, _| 110.0);
+    let o1 = refc.len();
+    let o2 = o1 + ugrd.len();
+    let o3 = o2 + vgrd.len();
+    let idx = format!(
+        "1:0:d=2026101512:REFC:entire atmosphere:{fhr} hour fcst:\n\
+         2:{o1}:d=2026101512:UGRD:10 m above ground:{fhr} hour fcst:\n\
+         3:{o2}:d=2026101512:VGRD:10 m above ground:{fhr} hour fcst:\n\
+         4:{o3}:d=2026101512:TCDC:entire atmosphere:{fhr} hour fcst:\n"
+    );
+    let key = format!("gfs.20261015/12/atmos/gfs.t12z.pgrb2.0p25.f{fhr:03}");
+    h.s3.put(&key, [refc, ugrd, vgrd, tcdc].concat());
+    h.s3.put(&format!("{key}.idx"), idx.into_bytes());
+
+    let hb = heartbeat::noop();
+    let r_radar = act::process_hour(&h.ctx, Product::GfsRadar, RUN, fhr.into(), &hb)
+        .await
+        .unwrap();
+    let r_wind = act::process_hour(&h.ctx, Product::GfsWind, RUN, fhr.into(), &hb)
+        .await
+        .unwrap();
+    let r_cloud = act::process_hour(&h.ctx, Product::GfsCloud, RUN, fhr.into(), &hb)
+        .await
+        .unwrap();
+    assert_eq!(r_radar.rendered_layers, ["radar-gfs"]);
+    assert_eq!(r_wind.rendered_layers, ["wind-gfs"]);
+    assert_eq!(r_cloud.rendered_layers, ["cloud-gfs"]);
+
+    let valid = "2026-10-16T12:00:00+00:00";
+    for (lat, lon) in [(61.2, -149.9), (45.4, -75.7), (19.4, -99.1), (18.0, -76.8)] {
+        assert_eq!(
+            sample(&Harness::view(&h.paths), "radar-gfs", valid, lat, lon),
+            Sample::Value(40.0),
+            "radar-gfs missing at {lat},{lon}"
+        );
+    }
+    let Sample::Value(wind) = sample(&Harness::view(&h.paths), "wind-gfs", valid, 19.4, -99.1)
+    else {
+        panic!("missing wind-gfs sample");
+    };
+    assert!((wind - 11.1847).abs() < 0.05, "wind={wind}");
+    assert_eq!(
+        sample(&Harness::view(&h.paths), "cloud-gfs", valid, 45.4, -75.7),
+        Sample::Value(100.0)
+    );
+
+    let frame = h
+        .paths
+        .tile_layer_dir("radar-gfs")
+        .join("classic/runs")
+        .join(RUN)
+        .join(valid);
+    let paths = list_tile_paths(&frame).unwrap();
+    assert!(paths.iter().any(|p| p.starts_with("3/")), "{paths:?}");
+
+    act::publish_run(&h.ctx, Product::GfsRadar, RUN, &[r_radar])
+        .await
+        .unwrap();
+    act::publish_run(&h.ctx, Product::GfsWind, RUN, &[r_wind])
+        .await
+        .unwrap();
+    act::publish_run(&h.ctx, Product::GfsCloud, RUN, &[r_cloud])
+        .await
+        .unwrap();
+    let manifest = read_manifest(&h.paths.state_dir).unwrap();
+    assert_eq!(manifest.layers["radar-gfs"].extra["min_zoom"], 3);
+    assert_eq!(manifest.layers["wind-gfs"].extra["min_zoom"], 3);
+    assert_eq!(manifest.layers["cloud-gfs"].extra["min_zoom"], 3);
+}
+
 // ---------------------------------------------------------------------------
 // temp-anomaly
 // ---------------------------------------------------------------------------

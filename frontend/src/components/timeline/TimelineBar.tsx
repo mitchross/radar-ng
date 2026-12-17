@@ -38,6 +38,8 @@ const FRAME_DATE_FORMAT = new Intl.DateTimeFormat(undefined, {
 
 const LAYER_TITLE: Record<LayerType, string> = {
   radar: "Radar",
+  "radar-na": "NA Radar",
+  "precip-sat": "Sat Precip",
   "radar-composite": "Radar",
   "radar-hrrr": "Radar",
   temperature: "Temperature",

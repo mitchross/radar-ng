@@ -145,6 +145,19 @@ pub struct Config {
     pub gibs_wmts_base: String,
     /// `SATELLITE_CACHE_MAX_BYTES`: moka cache for satellite tiles. Default 128 MiB. Zero disables it.
     pub satellite_cache_max_bytes: u64,
+    /// `ECCC_GEOMET_URL`: Environment and Climate Change Canada GeoMet WMS endpoint for `radar-na`.
+    /// Default `https://geo.weather.gc.ca/geomet`. Empty disables `radar-na`.
+    pub eccc_geomet_url: String,
+    /// `RADAR_NA_ENABLED`: enable the ECCC North America 1 km radar proxy (`radar-na`). Default true.
+    pub radar_na_enabled: bool,
+    /// `RADAR_NA_CACHE_MAX_BYTES`: moka cache for `radar-na` and `precip-sat` tiles. Default 64 MiB.
+    pub radar_na_cache_max_bytes: u64,
+    /// `PRECIP_SAT_ENABLED`: enable NASA GIBS IMERG 30-min precipitation satellite proxy (`precip-sat`). Default true.
+    pub precip_sat_enabled: bool,
+    /// `ECCC_ALERTS_ENABLED`: merge ECCC Canadian weather alerts into `/api/alerts` and `/api/alerts/map`. Default true.
+    pub eccc_alerts_enabled: bool,
+    /// `ECCC_ALERTS_URL`: ECCC OGC API Features GeoJSON endpoint for weather alerts.
+    pub eccc_alerts_url: String,
     /// `TRUSTED_PROXIES` (new): extra comma-separated IPs or CIDRs trusted for `X-Forwarded-For`,
     /// in addition to the private ranges and loopback.
     pub trusted_proxies_extra: String,
@@ -285,6 +298,17 @@ impl Config {
             .trim_end_matches('/')
             .to_string(),
             satellite_cache_max_bytes: pos_u64("SATELLITE_CACHE_MAX_BYTES", 128 * MIB)?,
+            eccc_geomet_url: str_var("ECCC_GEOMET_URL", "https://geo.weather.gc.ca/geomet")
+                .trim_end_matches('/')
+                .to_string(),
+            radar_na_enabled: std::env::var("RADAR_NA_ENABLED").as_deref() != Ok("0"),
+            radar_na_cache_max_bytes: pos_u64("RADAR_NA_CACHE_MAX_BYTES", 64 * MIB)?,
+            precip_sat_enabled: std::env::var("PRECIP_SAT_ENABLED").as_deref() != Ok("0"),
+            eccc_alerts_enabled: std::env::var("ECCC_ALERTS_ENABLED").as_deref() != Ok("0"),
+            eccc_alerts_url: str_var(
+                "ECCC_ALERTS_URL",
+                "https://api.weather.gc.ca/collections/weather-alerts/items?f=json&limit=500",
+            ),
             trusted_proxies_extra: str_var("TRUSTED_PROXIES", ""),
             otlp_upstream: str_var("OTLP_UPSTREAM", "")
                 .trim()
@@ -360,6 +384,12 @@ impl Config {
             imagery_inactive_s: crate::imagery_cache::DEFAULT_INACTIVE_S,
             gibs_wmts_base: String::new(),
             satellite_cache_max_bytes: 0,
+            eccc_geomet_url: String::new(),
+            radar_na_enabled: false,
+            radar_na_cache_max_bytes: 0,
+            precip_sat_enabled: false,
+            eccc_alerts_enabled: false,
+            eccc_alerts_url: String::new(),
             trusted_proxies_extra: String::new(),
             otlp_upstream: String::new(),
             telemetry_token: String::new(),

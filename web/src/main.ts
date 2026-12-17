@@ -97,6 +97,7 @@ import { describeNowcastSkill } from "./shared/nowcastSkill";
 import { SEVERE_CREDIT, SEVERE_LAYERS, formatSevereReading, severeLayer } from "./shared/severe";
 import { WINTER_EMPTY_HINT, WINTER_LAYERS, formatWinterReading, winterAsOf, winterLayer, winterPickerRows, winterRowChips, winterSheetHint } from "./shared/winterLayers";
 import { NICE_DAY_LAYER, formatNiceDayReading, niceDayLegend } from "./shared/niceDayLayer";
+import { PRECIP_SAT_LAYER, RADAR_NA_LAYER, isNoPaletteProxyLayer, layerMinZoom } from "./shared/northAmericaLayers";
 import { TEMP_NORMAL_LAYER, formatAnomalyReading, inLower48, normalsLine, normalsPath, parseNormals, tempAnomalyLegend, type DayNormals } from "./shared/tempNormal";
 import { STARGAZING_LAYER, formatStargazingReading, stargazingLegend } from "./shared/stargazingLayer";
 import { RAIN_ALERT_LEAD_OPTIONS, RAIN_START_IN_HR, SNOW_START_IN_HR, winterStart } from "./shared/rainAlerts";
@@ -142,6 +143,8 @@ void initAnalytics();
 
 const LAYERS: { id: string; name: string; needs: string }[] = [
   { id: "radar", name: "Radar", needs: "radar" },
+  { id: RADAR_NA_LAYER.id, name: RADAR_NA_LAYER.name, needs: RADAR_NA_LAYER.id },
+  { id: PRECIP_SAT_LAYER.id, name: PRECIP_SAT_LAYER.name, needs: PRECIP_SAT_LAYER.id },
   { id: "temperature", name: "Temperature", needs: "temperature" },
   { id: "feels-like", name: "Feels like", needs: "feels-like" },
   { id: "dewpoint", name: "Dew point", needs: "dewpoint" },
@@ -355,12 +358,17 @@ function ensureFrame(f: Frame): string {
   const id = `wx-${Math.random().toString(36).slice(2, 10)}`;
   const path = f.path.split("/").map(encodeURIComponent).join("/");
   const template = state.replay?.manifest?.tile_url_template;
-  const tiles = replaying() && template ? replayTileUrl(`${location.origin}${template}`, f.source, REPLAY_PALETTE, f.path) : `${location.origin}/tiles/${f.source}/${state.palette}/${path}/{z}/{x}/{y}.png`;
+  const tiles =
+    replaying() && template
+      ? replayTileUrl(`${location.origin}${template}`, f.source, REPLAY_PALETTE, f.path)
+      : isNoPaletteProxyLayer(f.source)
+        ? `${location.origin}/tiles/${f.source}/${path}/{z}/{x}/{y}.png`
+        : `${location.origin}/tiles/${f.source}/${state.palette}/${path}/{z}/{x}/{y}.png`;
   map.addSource(id, {
     type: "raster",
     tiles: [tiles],
     tileSize: 256,
-    minzoom: 4,
+    minzoom: f.minZoom ?? layerMinZoom(state.layer, f.source),
     maxzoom: f.maxZoom,
   });
   map.addLayer(
@@ -812,6 +820,24 @@ function renderLegend() {
           .join("") +
         `</div>`;
     }
+    return;
+  }
+  if (state.layer === RADAR_NA_LAYER.id) {
+    el.hidden = false;
+    el.innerHTML =
+      `<div class="legend-title">North America Radar (mm/hr)</div>` +
+      `<div class="legend-bar" style="background:linear-gradient(90deg,#3bc77a,#ff9f2e,#ff4040,#d02058,#b24bff)"></div>` +
+      `<div class="legend-labels"><span>Light</span><span>Severe</span></div>` +
+      `<div class="legend-note">${RADAR_NA_LAYER.credit} · 6-min composite</div>`;
+    return;
+  }
+  if (state.layer === PRECIP_SAT_LAYER.id) {
+    el.hidden = false;
+    el.innerHTML =
+      `<div class="legend-title">Satellite Precipitation (mm/hr)</div>` +
+      `<div class="legend-bar" style="background:linear-gradient(90deg,#4fc3f7,#29b6f6,#fdd835,#fb8c00,#e53935,#8e24aa)"></div>` +
+      `<div class="legend-labels"><span>0.1</span><span>25+</span></div>` +
+      `<div class="legend-note">${PRECIP_SAT_LAYER.credit} · 30-min global rate</div>`;
     return;
   }
   if (state.layer === STARGAZING_LAYER.id) {

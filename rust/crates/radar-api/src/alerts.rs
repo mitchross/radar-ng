@@ -167,6 +167,14 @@ impl AlertFeed {
         Bytes::from(out)
     }
 
+    /// True when any alert polygon in the feed contains `(lat, lon)`.
+    #[must_use]
+    pub fn has_polygon_match(&self, lat: f64, lon: f64) -> bool {
+        self.alerts
+            .iter()
+            .any(|a| a.polygon.is_some() && a.matches(lat, lon, &[]))
+    }
+
     /// Approximate heap size, for logs.
     fn len_bytes(&self) -> usize {
         self.alerts.iter().map(|a| a.body.len()).sum::<usize>() + self.map.len()
@@ -226,15 +234,133 @@ fn has_features(body: &Value) -> bool {
         .is_some_and(Value::is_array)
 }
 
-/// The national feed, from the cache or NWS.
+/// Normalize Environment and Climate Change Canada (ECCC) OGC weather-alert features into
+/// NWS-compatible GeoJSON features (`status = "Actual"`, mapped `severity`/`urgency`).
+#[must_use]
+pub fn normalize_eccc_features(body: &Value) -> Vec<Value> {
+    let Some(features) = body.get("features").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let str_prop = |props: &Map<String, Value>, key: &str| -> Option<String> {
+        props
+            .get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    };
+    features
+        .iter()
+        .filter_map(|f| {
+            let obj = f.as_object()?;
+            let geometry = obj.get("geometry").filter(|g| !is_falsy(g))?;
+            let props = obj.get("properties").and_then(Value::as_object)?;
+            if str_prop(props, "status_en").is_some_and(|s| s.eq_ignore_ascii_case("ended")) {
+                return None;
+            }
+            let raw_id = str_prop(props, "alert_code")
+                .or_else(|| obj.get("id").and_then(Value::as_str).map(str::to_string))?;
+            let id = format!("eccc:{raw_id}");
+            let event = str_prop(props, "alert_name_en")
+                .or_else(|| str_prop(props, "alert_short_name_en"))
+                .unwrap_or_else(|| "Weather Alert".into());
+            let alert_type = str_prop(props, "alert_type")
+                .unwrap_or_default()
+                .to_ascii_lowercase();
+            let risk = str_prop(props, "risk_colour_en")
+                .unwrap_or_default()
+                .to_ascii_lowercase();
+            let severity = if alert_type == "warning" || risk == "red" {
+                "Severe"
+            } else if alert_type == "watch" || risk == "orange" {
+                "Moderate"
+            } else if matches!(alert_type.as_str(), "advisory" | "statement") || risk == "yellow" {
+                "Minor"
+            } else {
+                "Unknown"
+            };
+            let urgency = if alert_type == "warning" {
+                "Immediate"
+            } else if alert_type == "watch" {
+                "Expected"
+            } else {
+                "Future"
+            };
+            let feature_name = str_prop(props, "feature_name_en");
+            let province = str_prop(props, "province");
+            let area_desc = match (feature_name.as_deref(), province.as_deref()) {
+                (Some(area), Some(prov)) => Value::String(format!("{area}, {prov}")),
+                (Some(area), None) => Value::String(area.to_string()),
+                (None, Some(prov)) => Value::String(prov.to_string()),
+                (None, None) => Value::Null,
+            };
+            let headline = match &feature_name {
+                Some(area) => Value::String(format!("{event} in effect for {area}")),
+                None => Value::String(event.clone()),
+            };
+            Some(json!({
+                "id": id,
+                "type": "Feature",
+                "geometry": geometry,
+                "properties": {
+                    "id": id,
+                    "status": "Actual",
+                    "event": event,
+                    "severity": severity,
+                    "urgency": urgency,
+                    "headline": headline,
+                    "description": str_prop(props, "alert_text_en").map_or(Value::Null, Value::String),
+                    "sent": str_prop(props, "publication_datetime").map_or(Value::Null, Value::String),
+                    "expires": str_prop(props, "expiration_datetime").map_or(Value::Null, Value::String),
+                    "ends": str_prop(props, "event_end_datetime").map_or(Value::Null, Value::String),
+                    "areaDesc": area_desc,
+                    "senderName": "Environment and Climate Change Canada",
+                    "affectedZones": [],
+                }
+            }))
+        })
+        .collect()
+}
+
+async fn fetch_eccc(state: &AppState) -> Option<Value> {
+    if !state.config.eccc_alerts_enabled || state.config.eccc_alerts_url.is_empty() {
+        return None;
+    }
+    let headers = [
+        ("User-Agent", state.config.nws_user_agent.as_str()),
+        ("Accept", "application/geo+json, application/json"),
+    ];
+    let fetched = upstream::get(
+        &state.http,
+        &state.config.eccc_alerts_url,
+        &[],
+        &headers,
+        upstream_timeout(state, 2.0),
+    )
+    .await
+    .ok()?;
+    fetched.is_success().then(|| fetched.json()).flatten()
+}
+
+/// The national feed (NWS + best-effort ECCC Canada alerts), from cache or upstream.
 async fn alert_feed(state: &AppState) -> Result<Arc<AlertFeed>, ()> {
     state
         .alert_feed
         .try_get_with((), async {
             let url = state.config.nws_point_alerts_url.clone();
-            let body = fetch_nws(state, &url, &[], upstream_timeout(state, 2.0))
-                .await?
-                .ok_or(())?;
+            let (nws_res, eccc_opt) = tokio::join!(
+                fetch_nws(state, &url, &[], upstream_timeout(state, 2.0)),
+                fetch_eccc(state),
+            );
+            let mut body = nws_res?.ok_or(())?;
+            if let Some(eccc) = eccc_opt {
+                let extra = normalize_eccc_features(&eccc);
+                if !extra.is_empty()
+                    && let Some(arr) = body.get_mut("features").and_then(Value::as_array_mut)
+                {
+                    arr.extend(extra);
+                }
+            }
             // Indexing re-encodes every feature (a few MB), so it runs on the blocking pool.
             let feed = tokio::task::spawn_blocking(move || AlertFeed::from_value(&body))
                 .await
@@ -307,11 +433,26 @@ pub async fn alerts_body(state: &AppState, lat: f64, lon: f64) -> Result<Bytes, 
 async fn alerts_body_at(state: &AppState, lat: f64, lon: f64) -> Result<(Bytes, Instant), ()> {
     let key = point_key(lat, lon);
     let (zones, feed) = tokio::join!(point_zones(state, &key), alert_feed(state));
-    if let (Ok(zones), Ok(feed)) = (zones, feed)
-        && let PointZones::Zones(zones) = zones.as_ref()
-    {
-        let body = feed.point_body(round_digits(lat, 3), round_digits(lon, 3), zones);
-        return Ok((body, feed.loaded_at));
+    let rlat = round_digits(lat, 3);
+    let rlon = round_digits(lon, 3);
+    if let (Ok(zones), Ok(feed)) = (zones, feed) {
+        match zones.as_ref() {
+            PointZones::Zones(zones) => {
+                let body = feed.point_body(rlat, rlon, zones);
+                return Ok((body, feed.loaded_at));
+            }
+            PointZones::Uncovered => {
+                if feed.has_polygon_match(rlat, rlon) {
+                    let body = feed.point_body(rlat, rlon, &[]);
+                    return Ok((body, feed.loaded_at));
+                }
+                if let Ok(resp) = direct_point(state, &key).await {
+                    return Ok(resp);
+                }
+                let body = feed.point_body(rlat, rlon, &[]);
+                return Ok((body, feed.loaded_at));
+            }
+        }
     }
     direct_point(state, &key).await
 }
@@ -507,6 +648,60 @@ mod tests {
         assert_eq!(
             features[0]["properties"].as_object().expect("props").len(),
             9
+        );
+    }
+
+    #[test]
+    fn normalizes_eccc_alerts_and_drops_ended() {
+        let eccc = json!({
+            "type": "FeatureCollection",
+            "features": [
+                {
+                    "id": "ca-1",
+                    "type": "Feature",
+                    "geometry": square(-76.0, 45.0),
+                    "properties": {
+                        "alert_code": "CA-W-101",
+                        "alert_type": "warning",
+                        "alert_name_en": "Winter Storm Warning",
+                        "alert_text_en": "Heavy snow expected.",
+                        "publication_datetime": "2026-12-16T18:00:00Z",
+                        "expiration_datetime": "2026-12-17T06:00:00Z",
+                        "event_end_datetime": "2026-12-17T06:00:00Z",
+                        "risk_colour_en": "red",
+                        "feature_name_en": "Ottawa North",
+                        "province": "ON",
+                        "status_en": "continued"
+                    }
+                },
+                {
+                    "id": "ca-2",
+                    "type": "Feature",
+                    "geometry": square(-80.0, 43.0),
+                    "properties": {
+                        "alert_code": "CA-E-202",
+                        "alert_type": "advisory",
+                        "alert_name_en": "Ended Advisory",
+                        "status_en": "ended"
+                    }
+                }
+            ]
+        });
+        let out = normalize_eccc_features(&eccc);
+        assert_eq!(out.len(), 1);
+        let p = &out[0]["properties"];
+        assert_eq!(out[0]["id"], "eccc:CA-W-101");
+        assert_eq!(p["status"], "Actual");
+        assert_eq!(p["severity"], "Severe");
+        assert_eq!(p["urgency"], "Immediate");
+        assert_eq!(p["areaDesc"], "Ottawa North, ON");
+        let combined = json!({"type": "FeatureCollection", "features": out});
+        let feed = AlertFeed::from_value(&combined).expect("feed");
+        assert!(feed.has_polygon_match(45.5, -75.5));
+        assert!(!feed.has_polygon_match(25.0, -80.0));
+        assert_eq!(
+            ids(&feed.point_body(45.5, -75.5, &[])),
+            vec!["eccc:CA-W-101"]
         );
     }
 }

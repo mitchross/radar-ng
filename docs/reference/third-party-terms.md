@@ -335,6 +335,12 @@ through `radar-api` with no API keys required:
 - **Iowa Environmental Mesonet (IEM) NEXRAD Archive (`RADAR_ARCHIVE_TILE_BASE`):**
   Public university weather data archive (Iowa State University, keyless). Provides historical US
   NEXRAD composite reflectivity tiles for the 1-year radar archive; empty disables the feature.
-- **NASA GIBS GOES GeoColor Archive (`GIBS_WMTS_BASE`):**
+- **NASA GIBS GOES GeoColor Archive & IMERG Precipitation (`GIBS_WMTS_BASE`):**
   US Government public domain (NASA EOSDIS, keyless). Provides historical GOES-East and GOES-West
-  GeoColor satellite tiles for the 1-year satellite archive.
+  GeoColor satellite tiles for the 1-year satellite archive as well as 30-minute `IMERG_Precipitation_Rate_30min`
+  tiles proxied at `/tiles/precip-sat/*` (zooms 2–6) for Mexico, the Caribbean, Canada, and the US.
+- **ECCC GeoMet WMS & Weather Alerts API (`ECCC_GEOMET_URL`, `ECCC_ALERTS_URL`):**
+  Environment and Climate Change Canada open data (keyless). Provides the 1 km `RADAR_1KM_RRAI`
+  North America composite radar WMS tiles proxied at `/tiles/radar-na/*` (zooms 2–9, 6-minute cadence)
+  and Canadian active weather alert polygons merged into `/api/alerts` and `/api/alerts/map`. Attribution:
+  "Data Source: Environment and Climate Change Canada".

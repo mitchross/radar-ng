@@ -20,7 +20,7 @@ use radar_tiler::{
 use radar_types::payloads::global_model::GlobalModelFindResult;
 use radar_types::payloads::hrrr::{ForecastHourResult, HrrrCleanupResult};
 
-use super::state::{self, CONUS_BBOX};
+use super::state::{self, NORTH_AMERICA_BBOX};
 use super::{PROCESSED_MAX, Product, ZOOMS};
 use crate::common::{self, child_dirs, elapsed_s, processed_set};
 use crate::config::IngestConfig;
@@ -48,9 +48,11 @@ pub async fn find_latest_run(
         return Ok(GlobalModelFindResult::default());
     }
     let run = match product {
-        Product::GfsRadar | Product::GfsTemp | Product::TempAnomaly => {
-            radar_grib::gfs::find_latest_run(&ctx.gfs_s3, now, probe).await?
-        }
+        Product::GfsRadar
+        | Product::GfsTemp
+        | Product::GfsWind
+        | Product::GfsCloud
+        | Product::TempAnomaly => radar_grib::gfs::find_latest_run(&ctx.gfs_s3, now, probe).await?,
         Product::Uv => radar_grib::uvi::find_latest_run(&ctx.uv_http, now, probe).await?,
     };
     let Some(run) = run else {
@@ -159,7 +161,7 @@ pub fn cropped_types(bytes: &[u8], grid: &Grid) -> anyhow::Result<Option<TypePla
         flags.push(match find_message(bytes, &var.selector())? {
             Some(mut msg) => {
                 ensure_south_up(&mut msg.grid);
-                let cut = state::crop(&msg.grid, CONUS_BBOX)?;
+                let cut = state::crop(&msg.grid, NORTH_AMERICA_BBOX)?;
                 anyhow::ensure!(
                     (cut.height, cut.width) == (grid.height, grid.width),
                     "{} grid {}x{} does not match REFC {}x{}",
@@ -193,13 +195,39 @@ pub fn process_bytes_sync(
     valid: &str,
     palettes: &[Palette],
 ) -> anyhow::Result<Vec<String>> {
-    let mut msg = find_message(bytes, &product.selector())?
-        .ok_or_else(|| anyhow::anyhow!("{} message missing from GRIB", product.layer()))?;
-    ensure_south_up(&mut msg.grid);
-    for v in &mut msg.grid.values {
-        *v = product.convert(*v);
-    }
-    let grid = state::crop(&msg.grid, CONUS_BBOX)?;
+    let grid = if product == Product::GfsWind {
+        let mut u_msg = find_message(bytes, &radar_grib::gfs::ugrd10_selector())?
+            .ok_or_else(|| anyhow::anyhow!("wind-gfs UGRD10 message missing from GRIB"))?;
+        let mut v_msg = find_message(bytes, &radar_grib::gfs::vgrd10_selector())?
+            .ok_or_else(|| anyhow::anyhow!("wind-gfs VGRD10 message missing from GRIB"))?;
+        ensure_south_up(&mut u_msg.grid);
+        ensure_south_up(&mut v_msg.grid);
+        let mut u_grid = state::crop(&u_msg.grid, NORTH_AMERICA_BBOX)?;
+        let v_grid = state::crop(&v_msg.grid, NORTH_AMERICA_BBOX)?;
+        anyhow::ensure!(
+            (u_grid.height, u_grid.width) == (v_grid.height, v_grid.width),
+            "wind-gfs U {}x{} does not match V {}x{}",
+            u_grid.height,
+            u_grid.width,
+            v_grid.height,
+            v_grid.width
+        );
+        for (u, v) in u_grid.values.iter_mut().zip(v_grid.values.iter()) {
+            *u = radar_grib::units::wind_speed_mph(
+                radar_grib::units::ms_to_mph(*u),
+                radar_grib::units::ms_to_mph(*v),
+            );
+        }
+        u_grid
+    } else {
+        let mut msg = find_message(bytes, &product.selector())?
+            .ok_or_else(|| anyhow::anyhow!("{} message missing from GRIB", product.layer()))?;
+        ensure_south_up(&mut msg.grid);
+        for v in &mut msg.grid.values {
+            *v = product.convert(*v);
+        }
+        state::crop(&msg.grid, NORTH_AMERICA_BBOX)?
+    };
     let types = if product == Product::GfsRadar && cfg.precip_type {
         cropped_types(bytes, &grid).unwrap_or_else(|err| {
             tracing::warn!(layer = product.layer(), err = %format!("{err:#}"), "gfs_types_failed");
@@ -260,6 +288,8 @@ pub async fn process_hour(
             }
             Product::GfsRadar => radar_grib::gfs::fetch_refc(&ctx.gfs_s3, init, fhr_u32).await,
             Product::GfsTemp => radar_grib::gfs::fetch_t2m(&ctx.gfs_s3, init, fhr_u32).await,
+            Product::GfsWind => radar_grib::gfs::fetch_wind10(&ctx.gfs_s3, init, fhr_u32).await,
+            Product::GfsCloud => radar_grib::gfs::fetch_tcdc(&ctx.gfs_s3, init, fhr_u32).await,
             Product::Uv => radar_grib::uvi::fetch_hour(&ctx.uv_http, init, fhr_u32).await,
             Product::TempAnomaly => unreachable!("temp-anomaly returned above"),
         }
@@ -304,13 +334,19 @@ pub fn publish_run_sync(
     }
     let frames = state::frames(product, run_id, run_init(run_id)?, &prefix);
     let timestamps: Vec<String> = frames.iter().map(|f| f.timestamp.clone()).collect();
-    let metadata = serde_json::json!({
+    let mut metadata = serde_json::json!({
         "title": product.title(),
         "kind": "model_guidance",
         "palette_key": product.color_key(),
         "run_id": run_id,
         "complete": prefix.len() == hours.len(),
     });
+    if matches!(
+        product,
+        Product::GfsRadar | Product::GfsTemp | Product::GfsWind | Product::GfsCloud
+    ) {
+        metadata["min_zoom"] = serde_json::json!(3);
+    }
     let options = ReplaceOptions {
         palettes: palette_names,
         frames,

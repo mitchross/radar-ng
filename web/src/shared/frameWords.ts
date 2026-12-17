@@ -16,12 +16,22 @@ export const FORECAST_MODEL: Readonly<Record<string, string>> = {
   "radar-hrrr": "HRRR",
   "radar-gfs": "GFS",
   "temperature-gfs": "GFS",
+  "wind-gfs": "GFS",
+  "cloud-gfs": "GFS",
 };
 
 /** "Future radar" or model guidance for a forecast frame; `null` for observed or past frames. */
 export function forecastWords(source: string, frameSec: number, nowSec: number): string | null {
   if (!(source in FORECAST_MODEL) || frameSec <= nowSec) return null;
-  if (source === "radar-gfs" || source === "temperature-gfs" || frameSec - nowSec > STORM_SCALE_HORIZON_S) return MODEL_GUIDANCE;
+  if (
+    source === "radar-gfs" ||
+    source === "temperature-gfs" ||
+    source === "wind-gfs" ||
+    source === "cloud-gfs" ||
+    frameSec - nowSec > STORM_SCALE_HORIZON_S
+  ) {
+    return MODEL_GUIDANCE;
+  }
   return FUTURE_RADAR;
 }
 
@@ -44,6 +54,10 @@ export const FRAME_SOURCE_TITLE: Readonly<Record<string, string>> = {
   "radar-hrrr": "SHORT-RANGE FORECAST",
   "radar-gfs": "FORECAST",
   "temperature-gfs": "FORECAST",
+  "wind-gfs": "FORECAST",
+  "cloud-gfs": "FORECAST",
+  "radar-na": "NORTH AMERICA RADAR",
+  "precip-sat": "SATELLITE PRECIP",
   "radar-composite": "COMPOSITE",
 };
 
@@ -53,5 +67,9 @@ export const FRAME_SOURCE_SUFFIX: Readonly<Record<string, string>> = {
   "radar-hrrr": " · short-range forecast (HRRR)",
   "radar-gfs": " · forecast (GFS)",
   "temperature-gfs": " · forecast (GFS)",
+  "wind-gfs": " · forecast (GFS)",
+  "cloud-gfs": " · forecast (GFS)",
+  "radar-na": " · ECCC 1 km",
+  "precip-sat": " · NASA IMERG",
   "radar-composite": " · composite",
 };

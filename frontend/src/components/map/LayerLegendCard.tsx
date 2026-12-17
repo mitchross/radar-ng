@@ -28,6 +28,8 @@ type SourceTag = "Now" | "Soon" | "Later";
 
 const LAYER_SOURCE: Record<LayerType, SourceTag> = {
   radar: "Now",
+  "radar-na": "Now",
+  "precip-sat": "Now",
   "radar-composite": "Now",
   "radar-hrrr": "Later",
   temperature: "Later",
@@ -108,6 +110,21 @@ const LEGENDS: Record<LayerType, LegendSpec> = {
   radar: {
     title: "Radar",
     stops: PRECIP_STOPS,
+  },
+  "radar-na": {
+    title: "NA Radar (ECCC)",
+    stops: PRECIP_STOPS,
+  },
+  "precip-sat": {
+    title: "Sat Precip (IMERG)",
+    stops: [
+      { label: "25+", color: "#8e24aa" },
+      { label: "10", color: "#e53935" },
+      { label: "5", color: "#fb8c00" },
+      { label: "2", color: "#fdd835" },
+      { label: "0.5", color: "#29b6f6" },
+      { label: "0.1", color: "#4fc3f7" },
+    ],
   },
   "radar-composite": {
     title: "Radar",

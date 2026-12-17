@@ -58,7 +58,17 @@ export function refreshKeepTime(
   if (!playing) {
     for (let i = frames.length - 1; i >= 0; i--) {
       const s = frames[i].source;
-      if (s === "nowcast" || s === "radar-hrrr" || s === "radar-gfs" || frames[i].time > nowSec) continue;
+      if (
+        s === "nowcast" ||
+        s === "radar-hrrr" ||
+        s === "radar-gfs" ||
+        s === "temperature-gfs" ||
+        s === "wind-gfs" ||
+        s === "cloud-gfs" ||
+        frames[i].time > nowSec
+      ) {
+        continue;
+      }
       if (frames[i].time === current.time) return null;
       break;
     }

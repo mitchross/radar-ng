@@ -28,6 +28,7 @@ mod manifest;
 mod marine;
 mod metrics;
 mod normals;
+mod north_america_radar;
 mod nowcast;
 mod outlooks;
 mod palettes;

@@ -665,6 +665,14 @@ pub fn static_router(tile_dir: PathBuf, basemap_root: PathBuf) -> Router<AppStat
             get(crate::satellite::get_tile),
         )
         .route(
+            "/tiles/radar-na/{time}/{z}/{x}/{ypng}",
+            get(crate::north_america_radar::get_radar_na_tile),
+        )
+        .route(
+            "/tiles/precip-sat/{time}/{z}/{x}/{ypng}",
+            get(crate::north_america_radar::get_precip_sat_tile),
+        )
+        .route(
             "/tiles/archive/radar/{time}/{z}/{x}/{ypng}",
             get(crate::archive::get_radar_archive_tile),
         )

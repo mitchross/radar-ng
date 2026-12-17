@@ -10,12 +10,15 @@ import { WINTER_LAYERS, type WinterLayerId } from "../../../../web/src/shared/wi
 import { NICE_DAY_LAYER } from "../../../../web/src/shared/niceDayLayer";
 import { TEMP_NORMAL_LAYER } from "../../../../web/src/shared/tempNormal";
 import { STARGAZING_LAYER } from "../../../../web/src/shared/stargazingLayer";
+import { PRECIP_SAT_LAYER, RADAR_NA_LAYER } from "../../../../web/src/shared/northAmericaLayers";
 import { SATELLITE_HINT } from "../../lib/satellite";
 
 export type LayerIcon = "rain" | "thermo" | "dust" | "wind" | "drop" | "cloud" | "sun" | "ozone" | "hail" | "rotation" | "tower" | "snow" | "ice" | "snowDepth" | "snowPast" | "snowChance" | "niceDay" | "tempNormal" | "stars";
 
 export const LAYER_OPTIONS: { id: LayerType; name: string; icon: LayerIcon }[] = [
   { id: "radar", name: "Radar", icon: "rain" },
+  { id: RADAR_NA_LAYER.id, name: RADAR_NA_LAYER.name, icon: "rain" },
+  { id: PRECIP_SAT_LAYER.id, name: PRECIP_SAT_LAYER.name, icon: "drop" },
   { id: "temperature", name: "Temperature", icon: "thermo" },
   { id: "feels-like", name: "Feels Like", icon: "thermo" },
   { id: "dewpoint", name: "Dew Point", icon: "drop" },
@@ -109,7 +112,13 @@ const REPLAY_LAYER_OPTIONS: { id: LayerType; name: string; icon: LayerIcon }[] =
 
 /** The layers a replay case offers, in picker order; nothing the live manifest alone has. */
 /** Main layers the server may leave out (HRRR_ENABLED_LAYERS layers; temp-anomaly until the normals exist). */
-const MANIFEST_GATED: readonly LayerType[] = [NICE_DAY_LAYER.id, STARGAZING_LAYER.id, TEMP_NORMAL_LAYER.id];
+const MANIFEST_GATED: readonly LayerType[] = [
+  RADAR_NA_LAYER.id,
+  PRECIP_SAT_LAYER.id,
+  NICE_DAY_LAYER.id,
+  STARGAZING_LAYER.id,
+  TEMP_NORMAL_LAYER.id,
+];
 
 /** The main layer list, minus gated layers the live manifest has no frames for. */
 export function liveLayerOptions(manifestLayers?: Record<string, { frames?: unknown[]; timestamps?: unknown[] } | undefined>) {

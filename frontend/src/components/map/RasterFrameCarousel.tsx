@@ -15,6 +15,7 @@ export function WeatherAnchor() {
 
 export interface CarouselFrameSpec {
   tileUrl: string;
+  minZoom?: number;
   maxZoom: number;
   /** Distinguishes otherwise-identical frames (palette, layer) in source ids. */
   variant: string;
@@ -65,7 +66,7 @@ export function RasterFrameCarousel({
     // assignSlots only yields indices inside the clamped window; the fallback
     // exists so a slot can never render null (constant child count).
     const frame = frames[frameIndex] ?? frames[clampedIndex];
-    const { tileUrl, maxZoom, variant } = specFor(frame);
+    const { tileUrl, minZoom: specMinZoom, maxZoom, variant } = specFor(frame);
     // Unique per assignment: RasterSource ids are frozen on mount, and iOS can
     // reuse a stale native source if a replacement briefly shares the id.
     const sourceId = `${idPrefix}-src-${slot}-${variant}-${frame.path}`;
@@ -77,7 +78,7 @@ export function RasterFrameCarousel({
         key={sourceId}
         tiles={[tileUrl]}
         tileSize={256}
-        minzoom={minZoom}
+        minzoom={specMinZoom ?? minZoom}
         maxzoom={maxZoom}
       >
         <Layer

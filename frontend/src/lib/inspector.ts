@@ -12,6 +12,7 @@ import { formatWinterReading } from "../../../web/src/shared/winterLayers";
 import { NICE_DAY_LAYER, formatNiceDayReading } from "../../../web/src/shared/niceDayLayer";
 import { TEMP_NORMAL_LAYER, formatAnomalyReading } from "../../../web/src/shared/tempNormal";
 import { STARGAZING_LAYER, formatStargazingReading, skyQualityNote } from "../../../web/src/shared/stargazingLayer";
+import { isNoPaletteProxyLayer } from "../../../web/src/shared/northAmericaLayers";
 import { precipClassNote } from "../../../web/src/shared/precipType";
 
 export interface InspectReading {
@@ -34,10 +35,15 @@ interface InspectOptions {
   signal?: AbortSignal;
 }
 
-/** `layer` may also be the GFS grids behind long-range radar frames. */
+/** `layer` may also be the GFS grids behind long-range radar/model frames. */
 export async function inspectPoint(
-  opts: Omit<InspectOptions, "layer"> & { layer: LayerType | "radar-gfs" | "temperature-gfs" },
+  opts: Omit<InspectOptions, "layer"> & {
+    layer: LayerType | "radar-gfs" | "temperature-gfs" | "wind-gfs" | "cloud-gfs";
+  },
 ): Promise<InspectReading> {
+  if (isNoPaletteProxyLayer(opts.layer)) {
+    return { ok: false, value: null, unit: "", source: "unavailable", reason: "raster_only" };
+  }
   return trace(
     "api.inspectPoint",
     async (span) => {
@@ -82,8 +88,10 @@ const RADAR_FAMILY = new Set<LayerType>(["radar", "radar-composite", "radar-hrrr
 export function inspectSourceFor(
   layer: LayerType,
   frameSource: string | null | undefined,
-): "nowcast" | "radar-gfs" | "temperature-gfs" | LayerType {
+): "nowcast" | "radar-gfs" | "temperature-gfs" | "wind-gfs" | "cloud-gfs" | LayerType {
   if (layer === "temperature" && frameSource === "temperature-gfs") return "temperature-gfs";
+  if (layer === "wind" && frameSource === "wind-gfs") return "wind-gfs";
+  if (layer === "cloud" && frameSource === "cloud-gfs") return "cloud-gfs";
   if (!RADAR_FAMILY.has(layer)) return layer;
   if (frameSource === "nowcast") return "nowcast";
   if (frameSource === "radar-hrrr") return "radar-hrrr";

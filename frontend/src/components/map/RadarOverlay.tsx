@@ -5,6 +5,7 @@ import { useReplayTileTemplate } from "../../hooks/useReplay";
 import type { CarouselFrameSpec } from "./RasterFrameCarousel";
 import { RasterOverlay } from "./RasterOverlay";
 import type { RadarFrame } from "../../types/weather";
+import { layerMinZoom } from "../../../../web/src/shared/northAmericaLayers";
 
 // Real pyramid ceiling per product (MRMS 7, nowcast/HRRR 6); a manifest
 // `max_zoom` overrides. Overstating it makes MapLibre fetch 404 tiles and paint nothing.
@@ -34,12 +35,14 @@ export function RadarOverlay({ isPacked }: { isPacked?: readonly boolean[] }) {
     if (source.kind === "replay" && replayTemplate) {
       return {
         tileUrl: buildReplayTileUrl(serverUrl, replayTemplate, layerForUrl, frame.path),
+        minZoom: frame.minZoom ?? layerMinZoom(activeLayer, layerForUrl),
         maxZoom: frame.maxZoom ?? 7,
         variant: `${sourceKey(source).replace(/\W/g, "_")}-${layerForUrl}`,
       };
     }
     return {
       tileUrl: buildSelfHostedTileUrl(serverUrl, layerForUrl, frame.path, activePalette),
+      minZoom: frame.minZoom ?? layerMinZoom(activeLayer, layerForUrl),
       maxZoom: frame.maxZoom ?? SOURCE_MAX_ZOOM[layerForUrl] ?? 7,
       variant: `${activePalette}-${layerForUrl}`,
     };
