@@ -1,13 +1,25 @@
 //! Level II pool activities: the housekeeping tick and one bounded station poll.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use radar_level2::poller::{Poller, enabled};
 use radar_types::payloads::level2::{Level2PollInput, Level2PollResult, Level2Tick};
 use temporalio_macros::activities;
 use temporalio_sdk::activities::{ActivityContext, ActivityError};
 
-use crate::support::with_cancel;
+use crate::support::{unit_heartbeat, with_cancel};
+
+/// Heartbeat period for `level2_poll_station`, well inside `LEVEL2_POLL_STATION.heartbeat_s` (30 s).
+const POLL_HEARTBEAT_EVERY: Duration = Duration::from_secs(10);
+
+struct AbortOnDrop(tokio::task::JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
 
 /// Activity implementer for the `level2` pool. Built only when the numeric gate is on.
 pub struct Level2Activities {
@@ -54,6 +66,14 @@ impl Level2Activities {
                 reason: Some("gate_disabled".into()),
             });
         };
+        let beat = unit_heartbeat(&ctx);
+        let _heartbeat = AbortOnDrop(tokio::spawn(async move {
+            let mut ticker = tokio::time::interval(POLL_HEARTBEAT_EVERY);
+            loop {
+                ticker.tick().await;
+                beat();
+            }
+        }));
         let outcome = with_cancel(&ctx, poller.poll(&input.station)).await?;
         Ok(Level2PollResult {
             status: outcome.status.into(),

@@ -10,7 +10,10 @@ use crate::{
 use anyhow::{Result, ensure};
 use object_store::{ObjectStore, aws::AmazonS3Builder, path::Path};
 use std::{
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -63,6 +66,7 @@ pub struct Poller {
     feed: Feed,
     instance: String,
     ready: tokio::sync::OnceCell<()>,
+    tick_seq: AtomicUsize,
 }
 
 fn required(name: &str) -> Result<String> {
@@ -84,6 +88,7 @@ impl Poller {
             feed: Feed::new()?,
             instance: uuid::Uuid::new_v4().simple().to_string(),
             ready: tokio::sync::OnceCell::new(),
+            tick_seq: AtomicUsize::new(0),
         })
     }
 
@@ -129,7 +134,7 @@ impl Poller {
         let reaped = pool.reap().await?;
         count_reaped(&reaped);
         self.evict_idle(&mut pool).await?;
-        let stations = pool.demanded().await?;
+        let mut stations = pool.demanded().await?;
         let now = chrono::Utc::now();
         let (mut feed, mut sweep) = (vec![], vec![]);
         for station in &stations {
@@ -143,6 +148,10 @@ impl Poller {
             );
             sweep.extend(health.low_sweep_end.map(|t| (station.clone(), age(t))));
         }
+        // Rotate demanded stations each tick so stations later in the alphabet are not starved
+        // when only one decode permit fits inside HOT_LIMIT.
+        let seq = self.tick_seq.fetch_add(1, Ordering::Relaxed);
+        rotate_stations(&mut stations, seq);
         // Every demanded station each tick, so ages keep growing while polls are skipped.
         metrics::gauge_family("radar_level2_feed_age_seconds", "station", &feed);
         metrics::gauge_family("radar_level2_sweep_age_seconds", "station", &sweep);
@@ -167,10 +176,11 @@ impl Poller {
             );
             return Ok(PollOutcome::skipped("not_claimable"));
         }
+        let mut leases = LeaseGuard::new(&self.url, &self.schema, station);
         let permit = match pool.decode().await? {
             Some(p) => p,
             None => {
-                pool.release_station(station).await?;
+                leases.release(&pool).await?;
                 metrics::incr(
                     "radar_level2_poll_skipped_total",
                     &[("reason", "decode_saturated")],
@@ -178,6 +188,7 @@ impl Poller {
                 return Ok(PollOutcome::skipped("decode_saturated"));
             }
         };
+        leases.set_permit(permit);
         metrics::observe("radar_level2_permit_wait_seconds", asked.elapsed());
         let started = Instant::now();
         let result = tracer::trace(
@@ -189,8 +200,7 @@ impl Poller {
         )
         .await;
         metrics::observe("radar_level2_poll_seconds", started.elapsed());
-        pool.release_decode(&permit).await?;
-        pool.release_station(station).await?;
+        leases.release(&pool).await?;
         Ok(match result {
             Ok(v) if v["status"] == "numeric_ready" => {
                 metrics::incr("radar_level2_poll_total", &[("status", "numeric_ready")]);
@@ -241,6 +251,89 @@ impl Poller {
             }
         }
         Ok(())
+    }
+}
+
+fn rotate_stations(stations: &mut [String], seq: usize) {
+    if stations.len() > 1 {
+        let shift = seq % stations.len();
+        stations.rotate_left(shift);
+    }
+}
+
+/// Ensures station and decode leases are released even if `poll()` is cancelled mid-flight,
+/// preventing a single cancelled activity from wedging the decode slot for `STALE_LEASE_S` (900 s).
+struct LeaseGuard {
+    url: String,
+    schema: String,
+    station: Option<String>,
+    permit: Option<String>,
+}
+
+impl LeaseGuard {
+    fn new(url: &str, schema: &str, station: &str) -> Self {
+        Self {
+            url: url.to_owned(),
+            schema: schema.to_owned(),
+            station: Some(station.to_owned()),
+            permit: None,
+        }
+    }
+
+    fn set_permit(&mut self, permit: String) {
+        self.permit = Some(permit);
+    }
+
+    async fn release(mut self, pool: &Pool) -> Result<()> {
+        let permit = self.permit.take();
+        let station = self.station.take();
+        let mut first_err: Option<anyhow::Error> = None;
+        if let Some(p) = permit
+            && let Err(err) = pool.release_decode(&p).await
+        {
+            first_err = Some(err);
+        }
+        if let Some(s) = station
+            && let Err(err) = pool.release_station(&s).await
+            && first_err.is_none()
+        {
+            first_err = Some(err);
+        }
+        if let Some(err) = first_err {
+            return Err(err);
+        }
+        Ok(())
+    }
+}
+
+impl Drop for LeaseGuard {
+    fn drop(&mut self) {
+        let permit = self.permit.take();
+        let station = self.station.take();
+        if permit.is_none() && station.is_none() {
+            return;
+        }
+        let url = self.url.clone();
+        let schema = self.schema.clone();
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn(async move {
+                match Pool::connect(&url, &schema).await {
+                    Ok(pool) => {
+                        if let Some(p) = permit
+                            && let Err(e) = pool.release_decode(&p).await
+                        {
+                            eprintln!("level2_drop_release_decode_error={e}");
+                        }
+                        if let Some(s) = station
+                            && let Err(e) = pool.release_station(&s).await
+                        {
+                            eprintln!("level2_drop_release_station_error={e}");
+                        }
+                    }
+                    Err(e) => eprintln!("level2_drop_release_connect_error={e}"),
+                }
+            });
+        }
     }
 }
 
@@ -303,6 +396,27 @@ mod tests {
     fn backoff_doubles_from_the_ten_second_poll_and_caps() {
         let seq: Vec<u64> = (0..8).map(backoff_s).collect();
         assert_eq!(seq, [10, 20, 40, 80, 120, 120, 120, 120]);
+    }
+
+    #[test]
+    fn rotate_stations_cycles_fairly_without_starving_last_station() {
+        let base: Vec<String> = ["KATX", "KDTX", "KFFC", "KGRR", "KTLX"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        let mut firsts = Vec::new();
+        for seq in 0..5 {
+            let mut copy = base.clone();
+            rotate_stations(&mut copy, seq);
+            firsts.push(copy[0].clone());
+        }
+        assert_eq!(firsts, ["KATX", "KDTX", "KFFC", "KGRR", "KTLX"]);
+        let mut single = vec!["KTLX".to_owned()];
+        rotate_stations(&mut single, 3);
+        assert_eq!(single, ["KTLX"]);
+        let mut empty: Vec<String> = vec![];
+        rotate_stations(&mut empty, 3);
+        assert!(empty.is_empty());
     }
 
     #[tokio::test]
