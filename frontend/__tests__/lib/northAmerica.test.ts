@@ -1,6 +1,12 @@
 import { buildSelfHostedTileUrl } from "../../src/lib/tileUrl";
 import { inspectSourceFor } from "../../src/lib/inspector";
-import { isNoPaletteProxyLayer, layerMinZoom } from "../../../web/src/shared/northAmericaLayers";
+import {
+  COVERAGE_BOUNDS,
+  isNoPaletteProxyLayer,
+  isWithinCoverageBounds,
+  layerMinZoom,
+  sanitizeMapHash,
+} from "../../../web/src/shared/northAmericaLayers";
 
 describe("North America weather layers", () => {
   it("builds palette-free proxy tile URLs for radar-na and precip-sat", () => {
@@ -35,5 +41,13 @@ describe("North America weather layers", () => {
     expect(layerMinZoom("wind", "wind-gfs")).toBe(3);
     expect(layerMinZoom("cloud", "cloud-gfs")).toBe(3);
     expect(layerMinZoom("radar", "radar")).toBe(4);
+  });
+
+  it("clamps map coverage to North America and strips out-of-bounds map hashes", () => {
+    expect(COVERAGE_BOUNDS).toEqual([-170, 7, -50, 72]);
+    expect(isWithinCoverageBounds(42.96, -85.66)).toBe(true);
+    expect(isWithinCoverageBounds(-31.44, -89.86)).toBe(false);
+    expect(sanitizeMapHash("#map=5.05/-31.44/-89.86")).toBe("");
+    expect(sanitizeMapHash("#map=5.05/42.96/-85.66")).toBe("#map=5.05/42.96/-85.66");
   });
 });
