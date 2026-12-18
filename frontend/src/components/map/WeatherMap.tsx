@@ -15,6 +15,9 @@ import { DEFAULTS } from "../../lib/constants";
 import { useBasemapStyle } from "../../hooks/useBasemapStyle";
 import { useMapChromeInsets } from "../../hooks/useMapChromeInsets";
 import { MapChromeSurface } from "../ui/MapChromeSurface";
+import { COVERAGE_BOUNDS, isWithinCoverageBounds } from "../../../../web/src/shared/northAmericaLayers";
+
+const COVERAGE_MAX_BOUNDS: [number, number, number, number] = [...COVERAGE_BOUNDS];
 
 const ZOOM_MIN = 1;
 const ZOOM_MAX = 15;
@@ -140,6 +143,7 @@ export function WeatherMap({
       >
         <Camera
           ref={cameraRef}
+          maxBounds={isWithinCoverageBounds(centerCoord[1], centerCoord[0]) ? COVERAGE_MAX_BOUNDS : undefined}
           initialViewState={{
             center: centerCoord,
             zoom: initialZoom,

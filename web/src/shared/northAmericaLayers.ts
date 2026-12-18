@@ -77,3 +77,49 @@ export function layerMinZoom(layer: string, source?: string): number {
   }
   return 4;
 }
+
+/**
+ * Geographic bounds [west, south, east, north] matching the self-hosted North America + Caribbean
+ * basemap extract (`-170,7,-50,72`). Clamping the map here prevents users from panning into empty
+ * ocean/void tiles where no basemap or weather layers exist.
+ */
+export const COVERAGE_BOUNDS: readonly [number, number, number, number] = [-170, 7, -50, 72];
+
+/** True when (lat, lon) lies inside the basemap/weather coverage box. */
+export function isWithinCoverageBounds(
+  lat: number,
+  lon: number,
+  bounds: readonly [number, number, number, number] = COVERAGE_BOUNDS,
+): boolean {
+  const [west, south, east, north] = bounds;
+  return Number.isFinite(lat) && Number.isFinite(lon) && lon >= west && lon <= east && lat >= south && lat <= north;
+}
+
+/**
+ * Strip a `#map=zoom/lat/lon[...]` hash parameter if its center is invalid or outside coverage,
+ * preserving any other hash parameters so a stale out-of-bounds URL does not trap the user in a blank map.
+ */
+export function sanitizeMapHash(
+  hash: string,
+  bounds: readonly [number, number, number, number] = COVERAGE_BOUNDS,
+): string {
+  const raw = hash.startsWith("#") ? hash.slice(1) : hash;
+  if (!raw) return hash;
+  const parts = raw.split("&");
+  let changed = false;
+  const kept = parts.filter((part) => {
+    const eq = part.indexOf("=");
+    if (eq === -1 || part.slice(0, eq) !== "map") return true;
+    const fields = part.slice(eq + 1).split("/");
+    const zoom = Number(fields[0]);
+    const lat = Number(fields[1]);
+    const lon = Number(fields[2]);
+    if (fields.length >= 3 && Number.isFinite(zoom) && isWithinCoverageBounds(lat, lon, bounds)) {
+      return true;
+    }
+    changed = true;
+    return false;
+  });
+  if (!changed) return hash;
+  return kept.length > 0 ? `#${kept.join("&")}` : "";
+}

@@ -97,7 +97,15 @@ import { describeNowcastSkill } from "./shared/nowcastSkill";
 import { SEVERE_CREDIT, SEVERE_LAYERS, formatSevereReading, severeLayer } from "./shared/severe";
 import { WINTER_EMPTY_HINT, WINTER_LAYERS, formatWinterReading, winterAsOf, winterLayer, winterPickerRows, winterRowChips, winterSheetHint } from "./shared/winterLayers";
 import { NICE_DAY_LAYER, formatNiceDayReading, niceDayLegend } from "./shared/niceDayLayer";
-import { PRECIP_SAT_LAYER, RADAR_NA_LAYER, isNoPaletteProxyLayer, layerMinZoom } from "./shared/northAmericaLayers";
+import {
+  COVERAGE_BOUNDS,
+  PRECIP_SAT_LAYER,
+  RADAR_NA_LAYER,
+  isNoPaletteProxyLayer,
+  isWithinCoverageBounds,
+  layerMinZoom,
+  sanitizeMapHash,
+} from "./shared/northAmericaLayers";
 import { TEMP_NORMAL_LAYER, formatAnomalyReading, inLower48, normalsLine, normalsPath, parseNormals, tempAnomalyLegend, type DayNormals } from "./shared/tempNormal";
 import { STARGAZING_LAYER, formatStargazingReading, stargazingLegend } from "./shared/stargazingLayer";
 import { RAIN_ALERT_LEAD_OPTIONS, RAIN_START_IN_HR, SNOW_START_IN_HR, winterStart } from "./shared/rainAlerts";
@@ -280,6 +288,11 @@ async function loadStyle(id: MapStyleId): Promise<StyleSpecification> {
   return style;
 }
 
+const sanitizedHash = sanitizeMapHash(location.hash);
+if (sanitizedHash !== location.hash) {
+  history.replaceState(null, "", sanitizedHash || `${location.pathname}${location.search}`);
+}
+
 const map: MLMap = new maplibregl.Map({
   container: "map",
   style: { version: 8, sources: {}, layers: [] },
@@ -287,6 +300,9 @@ const map: MLMap = new maplibregl.Map({
   zoom: 6.5,
   minZoom: 4,
   maxZoom: 11,
+  maxBounds: isWithinCoverageBounds(state.place.latitude, state.place.longitude)
+    ? [[COVERAGE_BOUNDS[0], COVERAGE_BOUNDS[1]], [COVERAGE_BOUNDS[2], COVERAGE_BOUNDS[3]]]
+    : undefined,
   attributionControl: { compact: true },
   hash: "map",
 });
