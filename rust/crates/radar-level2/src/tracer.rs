@@ -424,8 +424,15 @@ async fn acquire(
             volume = fresh_volume;
             continue;
         }
-        if health.report(Utc::now()).eligible && after.is_some() {
+        let check_now = Utc::now();
+        let report = health.report(check_now);
+        if report.eligible && after.is_some() {
             return Ok(None);
+        }
+        // An already-stale station with a fresh archive seed and a clean live listing is offline
+        // upstream (e.g., NOAA radar maintenance); do not sleep 20 s holding a decode permit.
+        if !report.eligible && health.access_failure.is_none() && archives.is_some() {
+            break;
         }
         if attempt < 2 {
             tokio::time::sleep(Duration::from_secs(10)).await;
@@ -436,7 +443,12 @@ async fn acquire(
             Some(candidates) => candidates,
             None => feed.archive_candidates(station, Utc::now()).await?,
         };
+        let check_now = Utc::now();
+        let eligible = health.report(check_now).eligible;
         for archive in archives {
+            if !archive_worth_fetching(archive.modified, check_now, eligible) {
+                continue;
+            }
             if let Ok(a) = feed.archive(station, &archive, health).await {
                 acquired = Some(a);
                 break;
@@ -444,6 +456,20 @@ async fn acquire(
         }
     }
     Ok(acquired)
+}
+
+/// Archive objects older than this cannot satisfy `ensure_fresh` (600 s); skip downloading them
+/// when a station is already ineligible so an offline radar does not waste CPU/network each poll.
+const ARCHIVE_STALE_S: i64 = 900;
+
+fn archive_worth_fetching(
+    archive_modified: chrono::DateTime<Utc>,
+    now: chrono::DateTime<Utc>,
+    eligible: bool,
+) -> bool {
+    eligible
+        || now.signed_duration_since(archive_modified)
+            <= chrono::TimeDelta::seconds(ARCHIVE_STALE_S)
 }
 
 /// Newest-chunk age past which the stored volume hint is dropped and the volume reseeded.
@@ -514,6 +540,16 @@ fn peak_rss_kib() -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn stale_archives_are_skipped_only_when_station_is_already_ineligible() {
+        let now = Utc::now();
+        let recent = now - chrono::TimeDelta::seconds(300);
+        let stale = now - chrono::TimeDelta::seconds(3600);
+        assert!(archive_worth_fetching(recent, now, false));
+        assert!(!archive_worth_fetching(stale, now, false));
+        assert!(archive_worth_fetching(stale, now, true));
+    }
+
     #[test]
     fn stale_volume_hint_is_reseeded_not_walked() {
         let now = Utc::now();
