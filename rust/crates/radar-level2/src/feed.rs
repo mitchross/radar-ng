@@ -11,6 +11,8 @@ use std::time::Duration;
 pub const CHUNKS: &str = "https://unidata-nexrad-level2-chunks.s3.amazonaws.com";
 pub const ARCHIVE: &str = "https://unidata-nexrad-level2.s3.amazonaws.com";
 const LIST_LIMIT: usize = 1024 * 1024;
+/// Consecutive validated live chunks fetched concurrently per decode step.
+const CHUNK_FETCH_BATCH: usize = 4;
 /// Test-only NOAA delay drill: hide source objects newer than this many seconds. Unset or 0 is off.
 pub const FEED_DELAY_ENV: &str = "LEVEL2_TEST_FEED_DELAY_S";
 const FEED_DELAY_MAX_S: i64 = 3600;
@@ -272,62 +274,101 @@ impl Feed {
         let mut decoder = Decoder::new(station);
         let mut sweeps = vec![];
         let mut sources = vec![];
-        let mut total = 0;
+        let mut total = 0usize;
         let mut arrived: Option<DateTime<Utc>> = None;
         let stamp = chunk_identity(&group.first().context("empty chunks")?.key)
             .context("bad chunk")?
             .0;
-        for (i, object) in group.iter().enumerate() {
-            let (identity, seq, kind) = chunk_identity(&object.key).context("bad chunk key")?;
-            ensure!(
-                identity == stamp && usize::from(seq) == i + 1 && ((i == 0) == (kind == 'S')),
-                "chunk sequence gap"
-            );
-            total += object.size;
-            ensure!(total <= COMPRESSED_LIMIT, "chunk volume byte limit");
-            let bytes = match self.get(&self.chunks_base, object).await {
-                Ok(bytes) => bytes,
-                Err(e) => {
-                    health.access_failure = Some("chunk_get_failed".into());
-                    return Err(e);
+        let mut index = 0;
+        while index < group.len() {
+            let mut batch = Vec::with_capacity(CHUNK_FETCH_BATCH);
+            let mut planned_total = total;
+            for (offset, object) in group[index..].iter().enumerate().take(CHUNK_FETCH_BATCH) {
+                let i = index + offset;
+                let valid = chunk_identity(&object.key)
+                    .context("bad chunk key")
+                    .and_then(|(identity, seq, kind)| {
+                        ensure!(
+                            identity == stamp
+                                && usize::from(seq) == i + 1
+                                && ((i == 0) == (kind == 'S')),
+                            "chunk sequence gap"
+                        );
+                        let next_total = planned_total
+                            .checked_add(object.size)
+                            .context("chunk volume byte limit")?;
+                        ensure!(next_total <= COMPRESSED_LIMIT, "chunk volume byte limit");
+                        Ok(next_total)
+                    });
+                match valid {
+                    Ok(next_total) => {
+                        planned_total = next_total;
+                        batch.push(object);
+                    }
+                    Err(e) if batch.is_empty() => return Err(e),
+                    // Stop batching before an invalid entry so earlier chunks still decode first.
+                    Err(_) => break,
                 }
-            };
-            health.observe(&object.key, object.modified, Utc::now());
-            arrived = arrived.max(Some(object.modified));
-            sources.push(Source {
-                bucket: "unidata-nexrad-level2-chunks".into(),
-                key: object.key.clone(),
-                sha256: crate::checksum(&bytes),
-                bytes: bytes.len(),
-            });
-            let result = tokio::task::spawn_blocking(move || {
-                let started = std::time::Instant::now();
-                let completed = decoder.push(&bytes)?;
-                crate::metrics::observe("radar_level2_decode_seconds", started.elapsed());
-                Ok::<_, anyhow::Error>((decoder, completed))
-            })
-            .await?;
-            let (next, completed) = match result {
-                Ok(result) => result,
-                Err(error) => {
-                    health.processing_failure = Some(error.to_string());
-                    return Err(error);
+            }
+            let fetches = futures_util::future::join_all(
+                batch
+                    .iter()
+                    .map(|object| self.get(&self.chunks_base, object)),
+            )
+            .await;
+            let batch_len = batch.len();
+            let mut done = false;
+            for (object, fetched) in batch.into_iter().zip(fetches) {
+                let bytes = match fetched {
+                    Ok(bytes) => bytes,
+                    Err(e) => {
+                        health.access_failure = Some("chunk_get_failed".into());
+                        return Err(e);
+                    }
+                };
+                total += object.size;
+                health.observe(&object.key, object.modified, Utc::now());
+                arrived = arrived.max(Some(object.modified));
+                sources.push(Source {
+                    bucket: "unidata-nexrad-level2-chunks".into(),
+                    key: object.key.clone(),
+                    sha256: crate::checksum(&bytes),
+                    bytes: bytes.len(),
+                });
+                let result = tokio::task::spawn_blocking(move || {
+                    let started = std::time::Instant::now();
+                    let completed = decoder.push(&bytes)?;
+                    crate::metrics::observe("radar_level2_decode_seconds", started.elapsed());
+                    Ok::<_, anyhow::Error>((decoder, completed))
+                })
+                .await?;
+                let (next, completed) = match result {
+                    Ok(result) => result,
+                    Err(error) => {
+                        health.processing_failure = Some(error.to_string());
+                        return Err(error);
+                    }
+                };
+                decoder = next;
+                crate::metrics::add(
+                    "radar_level2_sweeps_decoded_total",
+                    &[],
+                    completed.len() as f64,
+                );
+                sweeps.extend(
+                    completed
+                        .into_iter()
+                        .filter(|s| after.is_none_or(|t| s.scan_end > t)),
+                );
+                if !sweeps.is_empty() {
+                    done = true;
+                    break;
                 }
-            };
-            decoder = next;
-            crate::metrics::add(
-                "radar_level2_sweeps_decoded_total",
-                &[],
-                completed.len() as f64,
-            );
-            sweeps.extend(
-                completed
-                    .into_iter()
-                    .filter(|s| after.is_none_or(|t| s.scan_end > t)),
-            );
-            if !sweeps.is_empty() {
+            }
+            if done {
                 break;
             }
+            index += batch_len;
         }
         ensure!(!sweeps.is_empty(), "low sweep still warming");
         health.processing_failure = None;
@@ -499,6 +540,67 @@ mod tests {
                 .to_string()
                 .contains("source object byte limit")
         );
+        task.abort();
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn chunks_stops_at_first_completing_chunk_without_trailing_sources() -> Result<()> {
+        use axum::{Router, extract::Path as AxumPath, http::StatusCode, routing::get};
+        let c1 = crate::testdata::header();
+        let c2 = crate::testdata::record(&crate::testdata::sweep(1, 32, 8));
+        let trailing = crate::testdata::record(&crate::testdata::sweep(2, 32, 8));
+        let mut blobs = std::collections::HashMap::<String, Vec<u8>>::new();
+        let mut group = Vec::new();
+        let base_time = Utc::now() - chrono::TimeDelta::seconds(30);
+        for (idx, (kind, data)) in [
+            ('S', c1),
+            ('I', c2),
+            ('I', trailing.clone()),
+            ('I', trailing.clone()),
+            ('E', trailing),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let key = format!("KGRR/1/20261218-000000-{:03}-{kind}", idx + 1);
+            group.push(Object {
+                key: key.clone(),
+                modified: base_time + chrono::TimeDelta::seconds(idx as i64),
+                size: data.len(),
+            });
+            blobs.insert(key, data);
+        }
+        let blobs = std::sync::Arc::new(blobs);
+        let app = Router::new().route(
+            "/{*key}",
+            get({
+                let blobs = blobs.clone();
+                move |AxumPath(key): AxumPath<String>| async move {
+                    match blobs.get(&key) {
+                        Some(b) => (StatusCode::OK, b.clone()),
+                        None => (StatusCode::NOT_FOUND, vec![]),
+                    }
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let task = tokio::spawn(axum::serve(listener, app).into_future());
+        let mut feed = Feed::new()?.with_delay(chrono::TimeDelta::zero());
+        feed.chunks_base = format!("http://{addr}");
+        let mut health = Health::default();
+        let acquired = feed.chunks("KGRR", &group, &mut health, None).await?;
+        assert_eq!(acquired.sweeps.len(), 1);
+        let keys: Vec<&str> = acquired.sources.iter().map(|s| s.key.as_str()).collect();
+        assert_eq!(
+            keys,
+            [
+                "KGRR/1/20261218-000000-001-S",
+                "KGRR/1/20261218-000000-002-I",
+            ]
+        );
+        assert_eq!(acquired.arrived, Some(group[1].modified));
         task.abort();
         Ok(())
     }

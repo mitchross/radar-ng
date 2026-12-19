@@ -28,6 +28,7 @@ struct Fake {
     meta: Arc<MemoryStore>,
     skip_write: Mutex<HashSet<String>>,
     transparent: Mutex<HashSet<String>>,
+    evicted: Mutex<Vec<String>>,
     fail: Mutex<Option<&'static str>>,
     delay: Mutex<Duration>,
     calls: AtomicI64,
@@ -92,6 +93,9 @@ impl TileSource for Fake {
             bytes: bytes.len(),
             transparent,
         })
+    }
+    async fn evict_tiles(&self, keys: &[String]) {
+        self.evicted.lock().unwrap().extend(keys.iter().cloned());
     }
 }
 
@@ -173,6 +177,7 @@ fn rig() -> Rig {
         meta: mem.clone(),
         skip_write: Mutex::default(),
         transparent: Mutex::default(),
+        evicted: Mutex::default(),
         fail: Mutex::default(),
         delay: Mutex::default(),
         calls: AtomicI64::new(0),
@@ -479,6 +484,10 @@ async fn missing_object_blocks_publication_and_never_serves_transparent_200() {
     let id = body["view_id"].as_str().unwrap().to_owned();
     let done = r.publisher.run_once().await.unwrap();
     assert_eq!(done, Done::Failed("tile_missing".into()));
+    assert!(
+        r.fake.evicted.lock().unwrap().contains(&lost),
+        "missing tile must be evicted from hot cache so retries can re-render"
+    );
     let (status, body) = r.submit("classic").await;
     assert_eq!((status, body["state"].as_str()), (200, Some("fallback")));
     assert_eq!(body["reason"], "tile_missing");
@@ -516,6 +525,30 @@ async fn transparent_tiles_are_published_as_real_pngs() {
         r.publisher.run_once().await.unwrap(),
         Done::Published(_)
     ));
+}
+
+#[tokio::test]
+async fn collect_evicts_collected_keys_from_hot_cache() {
+    let r = rig();
+    r.add_sweeps("KGRR", 42.89389, -85.54489, &[60]).await;
+    r.healthy("KGRR");
+    let (_, body) = r.submit("classic").await;
+    let id = body["view_id"].as_str().unwrap().to_owned();
+    let Done::Published(rev) = r.publisher.run_once().await.unwrap() else {
+        panic!("expected published revision");
+    };
+    let keys = r.mem.revision(&id, &rev).await.unwrap().unwrap().tile_keys;
+    assert!(!keys.is_empty());
+    r.advance(MAX_AGE_S + READ_GRACE_S + 10);
+    let collected = r.publisher.collect().await.unwrap();
+    assert_eq!(collected, keys.len());
+    let evicted: HashSet<String> = r.fake.evicted.lock().unwrap().iter().cloned().collect();
+    for key in &keys {
+        assert!(
+            evicted.contains(key),
+            "collected tile {key} was not evicted"
+        );
+    }
 }
 
 #[tokio::test]

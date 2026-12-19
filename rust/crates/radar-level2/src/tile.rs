@@ -310,6 +310,31 @@ impl TileService {
         ids.len()
     }
 
+    /// Drops the specified tiles from this process's hot cache and frees their pool budget.
+    pub async fn evict_tiles(&self, keys: &[String]) -> usize {
+        if keys.is_empty() {
+            return 0;
+        }
+        let ids: Vec<String> = {
+            let mut state = self.state.lock().expect("state lock");
+            let mut ids = Vec::new();
+            for key in keys {
+                if let Some(entry) = state.tiles.remove(key) {
+                    ids.push(entry.id);
+                }
+            }
+            ids
+        };
+        if ids.is_empty() {
+            return 0;
+        }
+        let pool = self.pool.lock().await;
+        for id in &ids {
+            let _ = pool.release(id).await;
+        }
+        ids.len()
+    }
+
     fn hot_tile(&self, key: &str) -> Option<Ready> {
         let mut state = self.state.lock().expect("state lock");
         state.clock += 1;

@@ -390,9 +390,11 @@ async fn acquire(
     };
     let mut acquired = None;
     for attempt in 0..3 {
+        let mut live_had_groups = false;
         match feed.live_groups(station, volume).await {
             Ok(groups) => {
                 health.access_failure = None;
+                live_had_groups = !groups.is_empty();
                 if let Some(newest) = groups
                     .iter()
                     .flatten()
@@ -401,6 +403,9 @@ async fn acquire(
                     health.observe(&newest.key, newest.modified, Utc::now());
                 }
                 for group in groups {
+                    if !group_may_have_newer(&group, after) {
+                        continue;
+                    }
                     if let Ok(a) = feed.chunks(station, &group, health, after).await {
                         acquired = Some(a);
                         break;
@@ -416,6 +421,15 @@ async fn acquire(
             health.volume_hint = Some(seeded);
             volume = seeded;
             continue;
+        }
+        // A clean live listing on an eligible station with no newer completed sweep means we are
+        // simply between scans; skip reseeding from archive and re-walking the same live groups.
+        if live_had_groups
+            && health.access_failure.is_none()
+            && after.is_some()
+            && health.report(Utc::now()).eligible
+        {
+            return Ok(None);
         }
         if archives.is_none() {
             let (candidates, fresh_volume) = archive_seed(feed, station).await?;
@@ -456,6 +470,24 @@ async fn acquire(
         }
     }
     Ok(acquired)
+}
+
+/// Clock-skew / arrival margin when skipping live volume groups older than the latest sweep.
+const GROUP_SKIP_MARGIN_S: i64 = 30;
+
+fn group_may_have_newer(
+    group: &[crate::feed::Object],
+    after: Option<chrono::DateTime<Utc>>,
+) -> bool {
+    let Some(after) = after else {
+        return true;
+    };
+    let cutoff = after - chrono::TimeDelta::seconds(GROUP_SKIP_MARGIN_S);
+    group
+        .iter()
+        .map(|o| o.modified)
+        .max()
+        .is_some_and(|newest| newest >= cutoff)
 }
 
 /// Archive objects older than this cannot satisfy `ensure_fresh` (600 s); skip downloading them
@@ -540,6 +572,22 @@ fn peak_rss_kib() -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn live_groups_older_than_after_minus_margin_are_skipped() {
+        let after = Utc::now();
+        let mk = |age_s: i64| crate::feed::Object {
+            key: "KGRR/1/20261218-000000-001-S".into(),
+            modified: after - chrono::TimeDelta::seconds(age_s),
+            size: 100,
+        };
+        assert!(group_may_have_newer(&[mk(120)], None));
+        assert!(!group_may_have_newer(&[], Some(after)));
+        assert!(!group_may_have_newer(&[mk(31)], Some(after)));
+        assert!(group_may_have_newer(&[mk(30)], Some(after)));
+        assert!(group_may_have_newer(&[mk(120), mk(5)], Some(after)));
+        assert!(group_may_have_newer(&[mk(-10)], Some(after)));
+    }
+
     #[test]
     fn stale_archives_are_skipped_only_when_station_is_already_ineligible() {
         let now = Utc::now();
