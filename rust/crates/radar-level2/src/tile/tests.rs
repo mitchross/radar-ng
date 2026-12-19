@@ -526,3 +526,26 @@ async fn rendered_cache_evicts_its_own_entries_under_the_pool_cap() {
     assert!(h.svc.state.lock().unwrap().tiles.len() < 6);
     assert_eq!(h.tile_objects().await, 6);
 }
+
+#[tokio::test]
+async fn evict_tiles_removes_hot_entry_and_releases_reservation() {
+    let Some(h) = harness(Limits::default()).await else {
+        return;
+    };
+    let first = ready(h.svc.render(h.req(0, 0), Duration::from_secs(30)).await);
+    assert_eq!(first.source, "rendered");
+    assert_eq!(h.svc.state.lock().unwrap().tiles.len(), 1);
+    assert!(h.reserved("render").await > 0);
+    // Repeated render hits the hot cache.
+    let cached = ready(h.svc.render(h.req(0, 0), Duration::from_secs(30)).await);
+    assert_eq!(cached.source, "hot_cache");
+    // Evicting removes only the requested key and releases its reservation.
+    assert_eq!(h.svc.evict_tiles(std::slice::from_ref(&first.key)).await, 1);
+    assert_eq!(h.svc.evict_tiles(std::slice::from_ref(&first.key)).await, 0);
+    assert!(h.svc.state.lock().unwrap().tiles.is_empty());
+    assert_eq!(h.svc.hot_tile_bytes(), 0);
+    assert_eq!(h.reserved("render").await, 0);
+    // Next render misses the hot cache and reads back from the object store.
+    let after = ready(h.svc.render(h.req(0, 0), Duration::from_secs(30)).await);
+    assert_eq!(after.source, "rustfs");
+}

@@ -43,6 +43,8 @@ pub trait TileSource: Send + Sync {
         y: u32,
         deadline: Duration,
     ) -> Result<TileDone, String>;
+    /// Drops cached tile entries after deletion or failed verification so retries re-render.
+    async fn evict_tiles(&self, _keys: &[String]) {}
 }
 
 #[async_trait]
@@ -84,6 +86,9 @@ impl TileSource for Arc<TileService> {
             }),
             Outcome::Fallback(reason) => Err(reason.to_owned()),
         }
+    }
+    async fn evict_tiles(&self, keys: &[String]) {
+        TileService::evict_tiles(self, keys).await;
     }
 }
 
@@ -140,6 +145,9 @@ impl Publisher {
             }
         }
         self.store.collected(&keys).await?;
+        if !keys.is_empty() {
+            self.tiles.evict_tiles(&keys).await;
+        }
         Ok(keys.len())
     }
 
@@ -320,13 +328,19 @@ impl Publisher {
     async fn verify_all(&self, tiles: &[TileDone]) -> Result<(), String> {
         let results: Vec<Result<(), String>> = stream::iter(tiles.iter())
             .map(|t| async move {
-                let bytes = artifact::read_bounded(
+                let bytes = match artifact::read_bounded(
                     self.objects.as_ref(),
                     &Path::from(t.key.as_str()),
                     TILE_CAP,
                 )
                 .await
-                .map_err(|_| "tile_missing".to_owned())?;
+                {
+                    Ok(bytes) => bytes,
+                    Err(_) => {
+                        self.tiles.evict_tiles(std::slice::from_ref(&t.key)).await;
+                        return Err("tile_missing".to_owned());
+                    }
+                };
                 let meta = self
                     .store
                     .tile_meta(&t.key)
@@ -340,6 +354,7 @@ impl Publisher {
                     || bytes.len() != t.bytes
                     || !meta_ok
                 {
+                    self.tiles.evict_tiles(std::slice::from_ref(&t.key)).await;
                     return Err("tile_verification_failed".to_owned());
                 }
                 Ok(())
