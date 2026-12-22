@@ -64,6 +64,7 @@ import { RainAlertButton } from "../../components/home/RainAlertButton";
 import { requestDeviceLocation } from "../../hooks/useLocation";
 import { ConditionTiles } from "../../components/home/ConditionTiles";
 import { AiBriefingCard } from "../../components/home/AiBriefingCard";
+import { WeatherAhead } from "../../components/home/WeatherAhead";
 import { IncomingStormCard } from "../../components/home/IncomingStormCard";
 import { NiceDayCard } from "../../components/home/NiceDayCard";
 import { CountdownCard } from "../../components/home/CountdownCard";
@@ -352,54 +353,6 @@ export default function HomeScreen() {
             </Text>
           ) : null}
 
-          {/* Hero section */}
-          <View style={styles.hero}>
-            <View style={styles.heroIcon}>
-              <WeatherIcon kind={iconKind} size={76} time={isNight ? "night" : "day"} />
-            </View>
-            <Text style={styles.heroCondition}>{conditionLabel}</Text>
-            <View style={styles.heroTempRow}>
-              <Text
-                testID="current-temperature"
-                accessibilityLabel={temp === null ? "Temperature unavailable" : `${temp} degrees ${temperatureUnit}`}
-                style={styles.heroTemp}
-              >
-                {temp ?? "\u2014"}
-              </Text>
-              {temp !== null ? <Text style={styles.heroDeg}>{"\u00B0"}</Text> : null}
-            </View>
-            <Text style={styles.heroMeta}>
-              Feels {formatDegrees(feels)}   {"\u00B7"}   H {formatDegrees(hi)}   L {formatDegrees(lo)}
-            </Text>
-            {vsNormal ? (
-              <Text testID="normals-line" style={styles.heroMeta}>
-                {vsNormal}
-              </Text>
-            ) : null}
-          </View>
-
-          <AiBriefingCard briefing={briefing} />
-          <IncomingStormCard />
-
-          {/* Nowcast banner */}
-          {nowcastBanner ? (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={`${nowcastBanner.headline}. ${nowcastBanner.sub}`}
-              style={styles.nowcastBanner}
-              onPress={() => router.push("/nowcast")}
-            >
-              <View style={styles.nowcastIcon}>
-                <WeatherIcon kind="rain" size={24} />
-              </View>
-              <View style={{ flex: 1 }}>
-                <Text style={styles.nowcastHeadline}>{nowcastBanner.headline}</Text>
-                <Text style={styles.nowcastSub}>{nowcastBanner.sub}</Text>
-              </View>
-              <RainAlertButton />
-            </Pressable>
-          ) : null}
-
           {/* Active alerts */}
           {firstAlert && firstAlertEnd !== null ? (
             <Pressable
@@ -448,6 +401,56 @@ export default function HomeScreen() {
                 </Text>
               </View>
               <Text style={styles.chevron}>{"\u203A"}</Text>
+            </Pressable>
+          ) : null}
+
+          <WeatherAhead forecast={forecast} />
+
+          {/* Hero section */}
+          <View style={styles.hero}>
+            <View style={styles.heroIcon}>
+              <WeatherIcon kind={iconKind} size={76} time={isNight ? "night" : "day"} />
+            </View>
+            <Text style={styles.heroCondition}>{conditionLabel}</Text>
+            <View style={styles.heroTempRow}>
+              <Text
+                testID="current-temperature"
+                accessibilityLabel={temp === null ? "Temperature unavailable" : `${temp} degrees ${temperatureUnit}`}
+                style={styles.heroTemp}
+              >
+                {temp ?? "\u2014"}
+              </Text>
+              {temp !== null ? <Text style={styles.heroDeg}>{"\u00B0"}</Text> : null}
+            </View>
+            <Text style={styles.heroMeta}>
+              Feels {formatDegrees(feels)}   {"\u00B7"}   H {formatDegrees(hi)}   L {formatDegrees(lo)}
+            </Text>
+            {vsNormal ? (
+              <Text testID="normals-line" style={styles.heroMeta}>
+                {vsNormal}
+              </Text>
+            ) : null}
+          </View>
+
+          <AiBriefingCard briefing={briefing} />
+          <IncomingStormCard />
+
+          {/* Nowcast banner */}
+          {nowcastBanner ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={`${nowcastBanner.headline}. ${nowcastBanner.sub}`}
+              style={styles.nowcastBanner}
+              onPress={() => router.push("/nowcast")}
+            >
+              <View style={styles.nowcastIcon}>
+                <WeatherIcon kind="rain" size={24} />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.nowcastHeadline}>{nowcastBanner.headline}</Text>
+                <Text style={styles.nowcastSub}>{nowcastBanner.sub}</Text>
+              </View>
+              <RainAlertButton />
             </Pressable>
           ) : null}
 

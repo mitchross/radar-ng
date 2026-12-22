@@ -43,6 +43,8 @@ export function MapOptionsSheet({ visible, onClose }: { visible: boolean; onClos
   const spcWatchesVisible = useWeatherStore((s) => s.spcWatchesVisible);
   const spcDiscussionsVisible = useWeatherStore((s) => s.spcDiscussionsVisible);
   const setSpcVisible = useWeatherStore((s) => s.setSpcVisible);
+  const canada = useWeatherStore((s) => s.canadianWarnings);
+  const setCanada = useWeatherStore((s) => s.setCanadianWarnings);
   const extrasVisible = useWeatherStore((s) => s.extrasVisible);
   const toggleExtras = useWeatherStore((s) => s.toggleExtras);
   const satelliteVisible = useWeatherStore((s) => s.satelliteVisible);
@@ -363,6 +365,15 @@ export function MapOptionsSheet({ visible, onClose }: { visible: boolean; onClos
               style={styles.switch}
               accessibilityLabel="Toggle storm and lightning overlays"
             />
+          </View>}
+
+          {replaying ? null : <View style={styles.switchRow}>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.switchTitle}>Canadian alerts</Text>
+              <Text style={styles.switchDetail}>Include Environment Canada polygons with Storms &amp; lightning</Text>
+            </View>
+            <Switch value={canada} onValueChange={setCanada} accessibilityLabel="Canadian alerts"
+              trackColor={{ true: theme.colors.accent }} style={styles.switch} />
           </View>}
 
           {replaying ? null : SPC_OVERLAYS.map((overlay) => (

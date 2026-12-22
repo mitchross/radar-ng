@@ -7,7 +7,7 @@ import type { Feature, FeatureCollection } from "geojson";
 import type { GeoJSONSource, Map as MLMap, MapGeoJSONFeature } from "maplibre-gl";
 import { escapeHtml as esc } from "./html";
 import { activeSpc, SPC_OVERLAYS, spcColorExpression, spcTagExpression, spcProduct, spcStyle } from "./shared/spc";
-import { isLiveWarning, warningTagExpression } from "./shared/warningTags";
+import { showMapWarning, isLiveWarning, warningTagExpression } from "./shared/warningTags";
 import { stationLabel, whiteChristmasColorExpression } from "./shared/whiteChristmas";
 import {
   advance,
@@ -171,7 +171,7 @@ export class Overlays {
 
   /** (Re)add every source and layer; call after each style.load. */
   install() {
-    for (const ids of Object.values(SOURCES)) for (const id of ids) this.map.addSource(id, { type: "geojson", data: this.data[id] ?? EMPTY });
+    for (const ids of Object.values(SOURCES)) for (const id of ids) this.map.addSource(id, { type: "geojson", data: this.visibleData(id) });
     const m = this.map;
     const vis = (id: OverlayId) => ((this.replay ? id === "warnings" : this.enabled.has(id)) ? "visible" : "none") as "visible" | "none";
 
@@ -339,9 +339,25 @@ export class Overlays {
     }
   }
 
+  private includeCanada = false;
+
+  setCanadianWarnings(on: boolean) {
+    this.includeCanada = on;
+    if (!this.replay && this.data["ov-warnings"]) {
+      this.expireStale();
+      this.set("ov-warnings", this.data["ov-warnings"]);
+    }
+  }
+
+  private visibleData(id: string): FC {
+    const fc = this.data[id] ?? EMPTY;
+    if (id !== "ov-warnings" || this.replay || this.includeCanada) return fc;
+    return { ...fc, features: fc.features.filter((f) => showMapWarning(f.properties?.id)) };
+  }
+
   private set(id: string, fc: FC) {
     this.data[id] = fc;
-    (this.map.getSource(id) as GeoJSONSource | undefined)?.setData(fc);
+    (this.map.getSource(id) as GeoJSONSource | undefined)?.setData(this.visibleData(id));
     if (id === "ov-lightning") this.syncPulse();
   }
 

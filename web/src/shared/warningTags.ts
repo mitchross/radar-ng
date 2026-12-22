@@ -25,6 +25,11 @@ export function warningTagExpression(): unknown[] {
   return ["match", ["get", "event"], ...WARNING_TAGS.flat(), ""];
 }
 
+/** The map feed preserves the ECCC id prefix assigned in alerts.rs. */
+export function showMapWarning(id: unknown, includeCanada = false): boolean {
+  return includeCanada || typeof id !== "string" || !id.startsWith("eccc:");
+}
+
 /** False once the warning's `ends` (else `expires`) time has passed; unparseable times stay live. */
 export function isLiveWarning(properties: { ends?: unknown; expires?: unknown } | null | undefined, now: number): boolean {
   return !(Date.parse(String(properties?.ends ?? properties?.expires)) <= now);

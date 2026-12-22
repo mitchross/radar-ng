@@ -14,7 +14,7 @@ import { useAlerts } from "../../hooks/useAlerts";
 import { useReplayWarningsQuery } from "../../hooks/useReplay";
 import { useWeatherStore } from "../../stores/useWeatherStore";
 import { useBasemapStyle } from "../../hooks/useBasemapStyle";
-import { isLiveWarning, warningTagExpression } from "../../lib/warningTags";
+import { showMapWarning, isLiveWarning, warningTagExpression } from "../../lib/warningTags";
 import { useSpcNow } from "../../hooks/useSpcNow";
 import type { PinnedPoint } from "../inspector/Eyedropper";
 import { EMPTY_FEATURE_COLLECTION } from "../../lib/emptyGeoJSON";
@@ -50,6 +50,7 @@ export function WarningsOverlay({ onSelect }: { onSelect?: (w: WarningDetails, p
   const timeZone = useWeatherStore((s) => s.replayCase?.timezone ?? "UTC");
   // Playhead in ms; null outside replay so live ticks don't re-render this overlay.
   const playheadMs = useWeatherStore((s) => (s.source.kind === "replay" ? (s.frames[s.currentFrameIndex]?.time ?? 0) * 1000 : null));
+  const canada = useWeatherStore((s) => s.canadianWarnings);
   const extrasVisible = useWeatherStore((s) => s.extrasVisible && s.source.kind === "live");
   const serverUrl = useWeatherStore((s) => s.serverUrl);
   const mapStyle = useWeatherStore((s) => s.mapStyle);
@@ -75,8 +76,8 @@ export function WarningsOverlay({ onSelect }: { onSelect?: (w: WarningDetails, p
   const liveGeo = useMemo<GeoJSON.FeatureCollection>(() => {
     if (!extrasVisible || !data?.features?.length) return EMPTY_FEATURE_COLLECTION;
     const drawn = new Set((local?.features ?? []).map((f) => f.properties.id));
-    return { type: "FeatureCollection", features: data.features.filter((f) => !drawn.has(String(f.properties?.id)) && isLiveWarning(f.properties, now)) };
-  }, [data, local, extrasVisible, now]);
+    return { type: "FeatureCollection", features: data.features.filter((f) => showMapWarning(f.properties?.id, canada) && !drawn.has(String(f.properties?.id)) && isLiveWarning(f.properties, now)) };
+  }, [data, local, extrasVisible, now, canada]);
   const geojson = replaying ? (replayGeo?.features.length ? replayGeo : EMPTY_FEATURE_COLLECTION) : liveGeo;
 
   return (

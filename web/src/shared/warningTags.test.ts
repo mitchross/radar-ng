@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { WARNING_TAGS, isLiveWarning, warningTag, warningTagExpression } from "./warningTags";
+import { WARNING_TAGS, showMapWarning, isLiveWarning, warningTag, warningTagExpression } from "./warningTags";
+
+it("keeps US and unknown polygons and opts into Canadian polygons", () => {
+  expect(showMapWarning("eccc:CA-W-101")).toBe(false);
+  expect(showMapWarning("eccc:CA-W-101", true)).toBe(true);
+  expect(showMapWarning("urn:oid:nws")).toBe(true);
+  expect(showMapWarning(undefined)).toBe(true);
+});
 
 describe("warningTag", () => {
   it("tags the headline warning types", () => {
