@@ -84,6 +84,8 @@ interface WeatherState {
   // Power-user overlays, off by default. Lightning + storm-cell dots
   // overwhelm the radar view for casual users; opt-in via this flag.
   extrasVisible: boolean;
+  canadianWarnings: boolean;
+  setCanadianWarnings: (on: boolean) => void;
   spcWatchesVisible: boolean;
   spcDiscussionsVisible: boolean;
   /** GOES satellite imagery under the radar (manifest `satellite` layer). */
@@ -236,6 +238,11 @@ export const useWeatherStore = create<WeatherState>()((set, get) => ({
   // as one merged stream out of the box. Less UI to flip, less to explain.
   spcWatchesVisible: getString("spcWatchesVisible", "0") === "1",
   spcDiscussionsVisible: getString("spcDiscussionsVisible", "0") === "1",
+  canadianWarnings: getString("canadianWarnings", "0") === "1",
+  setCanadianWarnings: (on) => {
+    setString("canadianWarnings", on ? "1" : "0");
+    set({ canadianWarnings: on });
+  },
   extrasVisible: getString("extrasVisible", "0") === "1",
   satelliteVisible: getString("satelliteVisible", "0") === "1",
   isobarsVisible: getString("isobarsVisible", "0") === "1",

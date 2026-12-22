@@ -434,3 +434,11 @@ body.replay #panel, body.replay #locate, body.replay #live, body.replay #zoom, b
 .snow-skeleton i.snow-skel-bars { height: 44px; }
 @keyframes snow-pulse { from { opacity: 0.45; } to { opacity: 1; } }
 @media (prefers-reduced-motion: reduce) { .snow-skeleton i { animation: none; } }
+
+.ahead { margin: 14px 0; padding: 14px; background: var(--surface); border: 1px solid var(--border); border-radius: 16px; }
+.ahead-head { text-transform: uppercase; letter-spacing: .1em; font: 750 11px var(--ui); color: var(--ink-2); }
+.ahead-row { display: grid; gap: 3px; border-left: 3px solid var(--accent); padding-left: 11px; margin-top: 12px; }
+.ahead-row small { font: 650 12px var(--ui); font-variant-numeric: tabular-nums; color: var(--accent-text); }
+.ahead-row strong { font: 700 16px var(--ui); }
+.ahead-row span, .ahead summary { font: 13px/1.4 var(--ui); color: var(--ink-2); }
+.ahead summary { cursor: pointer; margin-top: 12px; }

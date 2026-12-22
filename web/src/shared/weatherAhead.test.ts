@@ -1,0 +1,36 @@
+import { expect, it } from "vitest";
+import type { FeatureCollection } from "geojson";
+import { stormOutlooks, weatherAhead } from "./weatherAhead";
+
+const now = Date.parse("2026-12-23T22:00Z");
+const hourly = {
+  time: ["2026-12-23T18:00", "2026-12-23T19:00", "2026-12-23T20:00", "2026-12-23T21:00"],
+  temperature_2m: [51, 43, 32, 28], weather_code: [95, 61, 71, 73],
+  precipitation: [0.2, 0.1, 0.04, 0.1], snowfall: [0, 0, 0.4, 1.1], wind_speed_10m: [10, 10, 21, 24],
+};
+const forecast = { utc_offset_seconds: -18000, hourly_units: { snowfall: "inch" }, hourly };
+
+it("shows a local storm, windy snow and a wet freeze in order", () => {
+  const rows = weatherAhead(forecast, now);
+  expect(rows.map(x => x.title)).toEqual(["Thunderstorms", "Wind and snow", "Refreeze possible"]);
+  expect(rows[0].when).toBe("Wed 6pm");
+  expect(rows[1].detail).toContain("1.5 in");
+  expect(weatherAhead({ ...forecast, hourly_units: { snowfall: "cm" } }, now)[1].detail).not.toContain("1.5 in");
+});
+
+it("ignores past hours, missing values and times beyond 72 hours", () => {
+  expect(weatherAhead(forecast, now + 86400000)).toEqual([]);
+  expect(weatherAhead(forecast, now - 72 * 3600000)).toEqual([]);
+  expect(weatherAhead({ hourly: { time: [hourly.time[0]], temperature_2m: [null], weather_code: [null], precipitation: [null] } }, now)).toEqual([]);
+});
+
+it("uses the highest local SPC risk, respects expiry and skips ordinary thunder", () => {
+  const fc: FeatureCollection = { type: "FeatureCollection", features: ["TSTM", "MRGL", "SLGT"].map(label => ({
+    type: "Feature", properties: { label, valid: "2026-12-23T12:00Z", expire: "2026-12-24T12:00Z" },
+    geometry: { type: "Polygon", coordinates: [[[-86,42],[-85,42],[-85,44],[-86,44],[-86,42]]] },
+  })) };
+  expect(stormOutlooks([fc], -85.6, 43, now, -18000)[0].title).toContain("2/5");
+  expect(stormOutlooks([fc], -83, 43, now)).toEqual([]);
+  expect(stormOutlooks([fc], -85.6, 43, now + 86400000)).toEqual([]);
+  expect(stormOutlooks([null, { ...fc, features: fc.features.slice(0, 1) }], -85.6, 43, now)).toEqual([]);
+});

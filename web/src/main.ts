@@ -1,4 +1,5 @@
-import { pointOutlookHtml } from "./outlookReadout";
+import { weatherAhead, stormOutlooks, type Signal } from "./shared/weatherAhead";
+import { loadOutlooks, pointOutlookHtml } from "./outlookReadout";
 import * as maplibregl from "maplibre-gl";
 import type { Map as MLMap, StyleSpecification } from "maplibre-gl";
 // MapLibre picks its worker file by name at runtime, which a bundler can't
@@ -309,6 +310,7 @@ const map: MLMap = new maplibregl.Map({
 map.addControl(new maplibregl.NavigationControl({ showCompass: false }), "bottom-right");
 
 const overlays = new Overlays(map, state.overlays);
+overlays.setCanadianWarnings(stored("rng.canadianWarnings", false));
 const wind = new WindLayer(map);
 /** Packed data tiles (docs/reference/packed-tiles.md); `?raster=1` turns them off. */
 const packed = new URLSearchParams(location.search).get("raster") === "1" ? null : new PackedRadarLayer(state.palette, state.opacity, !state.steppedBands);
@@ -937,6 +939,7 @@ function renderSheet() {
   const winterChips = winterRowChips(winterAll, state.layer);
   const toggles = [
     ...OVERLAYS.map((o) => ({ id: o.id, name: o.name, hint: o.hint, on: state.overlays.has(o.id) })),
+    { id: "canadianWarnings", name: "Canadian alerts", hint: "Include Environment Canada polygons when Warnings is on", on: stored("rng.canadianWarnings", false) },
     ...(layerAvailable("satellite") ? [{ id: "satellite", name: "Satellite clouds", hint: SATELLITE_HINT, on: state.satellite }] : []),
     { id: "wind", name: "Wind flow", hint: "Moving wind near the ground, from the forecast (HRRR)", on: state.wind },
     { id: "ai", name: "AI narration", hint: "Local-LLM summaries; hides itself if the model is down", on: state.ai },
@@ -1349,6 +1352,8 @@ async function renderForecast(refresh = false) {
   const briefing = document.getElementById("briefing");
   body.innerHTML = `
     <h1 class="place">${escapeHtml(state.place.name)}${state.place.admin1 ? `<span class="muted" style="font-size:15px;font-family:var(--ui)"> · ${escapeHtml(state.place.admin1)}</span>` : ""}</h1>
+    <div id="alerts" class="section" hidden></div>
+    <div id="weather-ahead" class="ahead" hidden></div>
     <div class="now">
       <div>
         <div class="now-cond">${CONDITION_HEADLINES[sky]}</div>
@@ -1360,7 +1365,6 @@ async function renderForecast(refresh = false) {
     <div id="normals-line" class="now-meta"${normalsHtml ? "" : " hidden"}>${normalsHtml}</div>
     <div id="briefing" class="briefing" hidden></div>
     <div id="threat" class="threat" hidden></div>
-    <div id="alerts" class="section" hidden></div>
     <div id="snow-spot" class="section snow-spot"${snowHtml ? "" : " hidden"}>${snowHtml}</div>
     <div id="nexthour" class="section" hidden></div>
     <div class="section">
@@ -1419,6 +1423,19 @@ async function renderForecast(refresh = false) {
   body.querySelector(".hourly")!.scrollLeft = hourlyLeft;
   renderThreat();
   void renderAlerts();
+  const ahead = $("weather-ahead");
+  const hourly = weatherAhead(fc, Date.now());
+  const showAhead = (risk: Signal[]) => {
+    if (!ahead.isConnected) return;
+    const rows = [...risk, ...hourly];
+    ahead.hidden = !rows.length;
+    const row = (s: Signal) => `<div class="ahead-row"><small>${escapeHtml(s.when)}</small><strong>${escapeHtml(s.title)}</strong><span>${escapeHtml(s.detail)}</span></div>`;
+    ahead.innerHTML = `<div class="ahead-head">Weather ahead · 72h forecast</div>${rows.slice(0, 3).map(row).join("")}` +
+      (rows.length > 3 ? `<details><summary>${rows.length - 3} more forecast events</summary>${rows.slice(3).map(row).join("")}</details>` : "");
+  };
+  showAhead([]);
+  void loadOutlooks().then(data => showAhead(stormOutlooks(data, lon, lat, Date.now(), fc.utc_offset_seconds)));
+
   if (refresh && briefing && !briefing.hidden) {
     $("briefing").hidden = false;
     $("briefing").innerHTML = briefing.innerHTML;
@@ -2110,7 +2127,10 @@ $("sheet-body").addEventListener("change", (e) => {
     // "input" fires on every drag tick; persist once on release.
     store("rng.opacity", state.opacity);
   }
-  if (el.dataset.overlay) setOverlay(el.dataset.overlay as OverlayId | "wind" | "ai" | "satellite", el.checked);
+  if (el.dataset.overlay === "canadianWarnings") {
+    store("rng.canadianWarnings", el.checked);
+    overlays.setCanadianWarnings(el.checked);
+  } else if (el.dataset.overlay) setOverlay(el.dataset.overlay as OverlayId | "wind" | "ai" | "satellite", el.checked);
 });
 
 function locate() {
