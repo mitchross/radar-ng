@@ -1,4 +1,4 @@
-import { weatherAhead, stormOutlooks, type Signal } from "./shared/weatherAhead";
+import { weekAhead, weatherAhead, stormOutlooks, type Signal } from "./shared/weatherAhead";
 import { loadOutlooks, pointOutlookHtml } from "./outlookReadout";
 import * as maplibregl from "maplibre-gl";
 import type { Map as MLMap, StyleSpecification } from "maplibre-gl";
@@ -1427,10 +1427,11 @@ async function renderForecast(refresh = false) {
   const hourly = weatherAhead(fc, Date.now());
   const showAhead = (risk: Signal[]) => {
     if (!ahead.isConnected) return;
-    const rows = [...risk, ...hourly];
+    const { rows, heading, highlighted } = weekAhead(risk, hourly);
+    ahead.classList.toggle("ahead-highlight", highlighted);
     ahead.hidden = !rows.length;
     const row = (s: Signal) => `<div class="ahead-row"><small>${escapeHtml(s.when)}</small><strong>${escapeHtml(s.title)}</strong><span>${escapeHtml(s.detail)}</span></div>`;
-    ahead.innerHTML = `<div class="ahead-head">Weather ahead · 72h forecast</div>${rows.slice(0, 3).map(row).join("")}` +
+    ahead.innerHTML = `<div class="ahead-head">${escapeHtml(heading)}</div>${rows.slice(0, 3).map(row).join("")}` +
       (rows.length > 3 ? `<details><summary>${rows.length - 3} more forecast events</summary>${rows.slice(3).map(row).join("")}</details>` : "");
   };
   showAhead([]);

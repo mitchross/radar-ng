@@ -442,3 +442,6 @@ body.replay #panel, body.replay #locate, body.replay #live, body.replay #zoom, b
 .ahead-row strong { font: 700 16px var(--ui); }
 .ahead-row span, .ahead summary { font: 13px/1.4 var(--ui); color: var(--ink-2); }
 .ahead summary { cursor: pointer; margin-top: 12px; }
+.ahead-highlight { border-color: var(--accent); background: var(--accent-soft); }
+.ahead-highlight .ahead-head { color: var(--accent-text); }
+.ahead-highlight .ahead-head + .ahead-row strong { font-size: 19px; }

@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import type { FeatureCollection } from "geojson";
-import { stormOutlooks, weatherAhead } from "./weatherAhead";
+import { stormOutlooks, weatherAhead, weekAhead } from "./weatherAhead";
 
 const now = Date.parse("2026-12-23T22:00Z");
 const hourly = {
@@ -12,15 +12,15 @@ const forecast = { utc_offset_seconds: -18000, hourly_units: { snowfall: "inch" 
 
 it("shows a local storm, windy snow and a wet freeze in order", () => {
   const rows = weatherAhead(forecast, now);
-  expect(rows.map(x => x.title)).toEqual(["Thunderstorms", "Wind and snow", "Refreeze possible"]);
+  expect(rows.map(x => x.title)).toEqual(["Thunderstorms possible", "Wind and snow", "Refreeze possible"]);
   expect(rows[0].when).toBe("Wed 6pm");
   expect(rows[1].detail).toContain("1.5 in");
   expect(weatherAhead({ ...forecast, hourly_units: { snowfall: "cm" } }, now)[1].detail).not.toContain("1.5 in");
 });
 
-it("ignores past hours, missing values and times beyond 72 hours", () => {
+it("ignores past hours, missing values and times beyond seven days", () => {
   expect(weatherAhead(forecast, now + 86400000)).toEqual([]);
-  expect(weatherAhead(forecast, now - 72 * 3600000)).toEqual([]);
+  expect(weatherAhead(forecast, now - 168 * 3600000)).toEqual([]);
   expect(weatherAhead({ hourly: { time: [hourly.time[0]], temperature_2m: [null], weather_code: [null], precipitation: [null] } }, now)).toEqual([]);
 });
 
@@ -33,4 +33,33 @@ it("uses the highest local SPC risk, respects expiry and skips ordinary thunder"
   expect(stormOutlooks([fc], -83, 43, now)).toEqual([]);
   expect(stormOutlooks([fc], -85.6, 43, now + 86400000)).toEqual([]);
   expect(stormOutlooks([null, { ...fc, features: fc.features.slice(0, 1) }], -85.6, 43, now)).toEqual([]);
+});
+
+it("promotes a later snowstorm over routine events and labels long-range timing", () => {
+  const late = weatherAhead({ ...forecast, hourly: { ...hourly, time: ["2026-12-28T18:00", "2026-12-28T19:00"],
+    weather_code: [73, 75], snowfall: [2, 3] } }, now);
+  const local = weatherAhead(forecast, now);
+  const card = weekAhead([], [...local, ...late]);
+  expect(card.highlighted).toBe(true);
+  expect(card.rows[0].title).toBe("Heavy snow possible");
+  expect(card.rows[0].when).toBe("Mon 12/28");
+  expect(card.rows[0].detail).toContain("5.0 in");
+  expect(card.rows[0].detail).toContain("Timing may shift");
+  expect(card.rows.length).toBe(4);
+});
+
+it("keeps the highest SPC risk first without losing the strongest model event", () => {
+  const low = { title: "Marginal", priority: 10, when: "Wed", detail: "" };
+  const high = { ...low, title: "Enhanced", priority: 12 };
+  const card = weekAhead([low, high], weatherAhead(forecast, now));
+  expect(card.rows.map(s => s.title)).toEqual(["Enhanced", "Wind and snow", "Marginal", "Thunderstorms possible", "Refreeze possible"]);
+});
+
+it("does not elevate light snow or mistake mixed precipitation for heavy rain", () => {
+  const light = { ...forecast, hourly_units: { snowfall: "inch", precipitation: "inch" },
+    hourly: { ...hourly, time: ["2026-12-24T12:00"], precipitation: [0.6], weather_code: [71], snowfall: [0.2] } };
+  expect(weekAhead([], weatherAhead(light, now)).highlighted).toBe(false);
+  expect(weatherAhead(light, now - 96 * 3600000)).toEqual([]);
+  const rain = { ...light, hourly: { ...light.hourly, weather_code: [65], snowfall: [0] } };
+  expect(weatherAhead(rain, now)[0].title).toBe("Heavy rain possible");
 });
