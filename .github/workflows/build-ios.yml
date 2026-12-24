@@ -1,7 +1,16 @@
 name: build · ios
 
 # Runs on the self-hosted Mac (label `ios`); signing keychain, API key and ~/bin/ios-build live on that host.
+# Never add `pull_request` here: this repo is public, and a fork's code would run on that Mac.
 on:
+  push:
+    branches: [master]
+    paths:
+      - 'frontend/**'
+      - '!frontend/__tests__/**'
+      - 'web/src/shared/**'
+      - '!web/src/shared/**/*.test.ts'
+      - '.github/workflows/build-ios.yml'
   workflow_dispatch:
     inputs:
       scheme:
@@ -33,12 +42,17 @@ jobs:
     timeout-minutes: 60
     env:
       # app.config.js, the CarPlay plugin and the preflight all read this at prebuild time.
-      RADAR_CARPLAY: ${{ inputs.carplay && '1' || '0' }}
+      # A push has no inputs, so it takes the same defaults as the form above.
+      RADAR_CARPLAY: ${{ (github.event_name == 'push' || inputs.carplay) && '1' || '0' }}
     defaults:
       run:
         working-directory: frontend
     steps:
       - uses: actions/checkout@v7
+
+      # Idle sleep drops the runner mid-build. The runner kills this when the job ends.
+      - name: Keep the Mac awake
+        run: nohup caffeinate -is -t 3600 >/dev/null 2>&1 &
 
       # Build number 10.<hours since epoch>.<minute*10 + attempt>, the same clock
       # build-ios-standalone.sh uses, so CI and local uploads always sort by time.
@@ -83,7 +97,7 @@ jobs:
       - name: Archive and export
         working-directory: frontend/ios
         env:
-          SCHEME: ${{ inputs.scheme }}
+          SCHEME: ${{ inputs.scheme || 'radarng' }}
           EXPORT_OPTIONS: ../ExportOptions.plist
         run: ~/bin/ios-build "$SCHEME" build
 
