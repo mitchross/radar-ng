@@ -163,11 +163,28 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .rainbars i { flex: 1; background: var(--rain); border-radius: 2px; min-height: 2px; }
 .rainbars i.dry { opacity: 0.2; }
 
-.day { display: grid; grid-template-columns: 68px 26px 34px 1fr 34px; gap: 8px; align-items: center; padding: 7px 0; border-bottom: 1px solid var(--border); }
+.day-item { border-bottom: 1px solid var(--border); }
+.day-item:last-child { border-bottom: none; }
+.day { display: grid; grid-template-columns: 68px 26px 34px 1fr 34px 14px; gap: 8px; align-items: center; width: 100%; padding: 7px 4px; margin: 0; border: 0; border-radius: 8px; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.day:hover { background: var(--accent-soft); }
+.day:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .day b { white-space: nowrap; }
-.day:last-child { border-bottom: none; }
 .day .lo { color: var(--ink-3); text-align: right; }
 .day .hi { text-align: right; }
+.day-chev { color: var(--ink-3); font-size: 16px; line-height: 1; text-align: center; transition: transform 140ms ease; }
+.day-item.expanded .day-chev { transform: rotate(90deg); color: var(--accent-text); }
+.day-detail { padding: 8px 6px 12px; display: grid; gap: 10px; }
+.day-detail-head { font-size: 12px; line-height: 1.4; color: var(--ink-2); }
+.day-detail-head b { color: var(--ink); }
+.day-detail-stats { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.day-stat { padding: 6px 8px; border-radius: 10px; background: var(--surface-solid); border: 1px solid var(--border); }
+.day-stat b { display: block; font-size: 10px; letter-spacing: 0.06em; text-transform: uppercase; color: var(--ink-3); }
+.day-stat span { font-size: 12px; font-weight: 600; color: var(--ink); }
+.day-detail-hours { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 2px; }
+.day-hour { flex: none; width: 48px; text-align: center; padding: 6px 2px; border-radius: 10px; background: var(--surface-solid); border: 1px solid var(--border); display: grid; justify-items: center; gap: 2px; }
+.day-hour b { font-size: 10px; color: var(--ink-2); }
+.day-hour .t { font-family: var(--display); font-size: 14px; }
+.day-hour-amt { font-size: 9px; font-weight: 700; color: var(--accent-text); }
 
 .model-bar { display: flex; flex-wrap: wrap; gap: 6px; }
 .model-pill { border: 1px solid var(--border); background: var(--surface); color: var(--ink-2); border-radius: 999px; padding: 4px 10px; font-size: 12px; font-weight: 600; cursor: pointer; }

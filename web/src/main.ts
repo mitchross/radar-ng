@@ -1,4 +1,5 @@
 import { compareStormModels, weekAhead, weatherAhead, stormOutlooks, type Signal, type StormModelComparisonInput } from "./shared/weatherAhead";
+import { buildDayDetail } from "./shared/dayDetail";
 import { alertBounds, alertEndSummary, alertSeverityTone, parseNwsDescription } from "./shared/alertDetail";
 import { loadOutlooks, pointOutlookHtml } from "./outlookReadout";
 import * as maplibregl from "maplibre-gl";
@@ -238,6 +239,7 @@ const state = {
   viewMode: stored<"simple" | "advanced">("rng.viewMode", "simple") === "advanced" ? "advanced" as const : "simple" as const,
   alerts: [] as Alert[],
   alertsExpanded: false,
+  expandedDayIdx: null as number | null,
   snowBars: [] as SnowBar[],
   forecastModel: parseForecastModel(stored<string>("rng.forecastModel", DEFAULT_FORECAST_MODEL)),
   compareModelsOpen: false,
@@ -1344,16 +1346,7 @@ async function renderForecast(refresh = false) {
   const skyHtml = state.showWeatherExtras ? skyTonightFor(fc, lat, lon) : "";
   const snowHtml = snowSpotFor(fc, lat, lon);
   const normalsHtml = normalsFor(fc, lat, lon);
-  const lows = fc.daily.temperature_2m_min.slice(0, days.length).filter((v): v is number => v != null);
-  const highs = fc.daily.temperature_2m_max.slice(0, days.length).filter((v): v is number => v != null);
-  const wLo = Math.min(...lows);
-  const wHi = Math.max(...highs);
-  const span = Math.max(1, wHi - wLo);
   const fmtHour = (t: string, i: number) => (i === 0 ? "Now" : forecastHourLabel(t, fc.utc_offset_seconds));
-  const dayName = (d: string, i: number) =>
-    i === 0
-      ? "Today"
-      : new Date(`${d}T00:00:00`).toLocaleDateString([], days.length > 7 ? { weekday: "short", day: "numeric" } : { weekday: "short" });
   const activeSpec = forecastModelSpec(activeModel);
   const inHg = c.surface_pressure == null ? null : (c.surface_pressure / 33.8639).toFixed(2);
   const aqi = aq.pm25 == null ? null : usAqiFromPm25(aq.pm25);
@@ -1410,13 +1403,7 @@ async function renderForecast(refresh = false) {
     </div>` : ""}
     <div class="section">
       <div class="section-label">${days.length}-DAY</div>
-      ${days.map((d, i) => {
-        const lo = fc.daily.temperature_2m_min[i];
-        const hi = fc.daily.temperature_2m_max[i];
-        const left = lo == null ? 0 : ((lo - wLo) / span) * 100;
-        const width = lo == null || hi == null ? 0 : ((hi - lo) / span) * 100;
-        return `<div class="day"><b>${dayName(d, i)}</b>${iconSvg(conditionOf(fc.daily.weather_code[i]), 22)}<span class="lo">${deg(lo)}</span><div class="bar"><span style="left:${left}%;width:${width}%"></span></div><span class="hi">${deg(hi)}</span></div>`;
-      }).join("")}
+      <div id="daily-list">${dailyRowsHtml(fc, isAdv)}</div>
     </div>
     <div id="countdown" class="section countdown"${countdownHtml ? "" : " hidden"}>${countdownHtml}</div>
     <div id="white-christmas" class="section white-christmas"${wxmasHtml ? "" : " hidden"}>${wxmasHtml}</div>
@@ -1702,6 +1689,83 @@ async function renderSkyTonight(fc: Forecast, lat: number, lon: number) {
   el.hidden = !el.innerHTML;
 }
 
+function dayDetailHtml(fc: Forecast, dayIdx: number, isAdv: boolean): string {
+  const nowClock = wallClock(Date.now(), fc.utc_offset_seconds);
+  const d = buildDayDetail(fc, dayIdx, { nowDateKey: nowClock.dateKey, nowHour: nowClock.hour });
+  if (!d) return "";
+  const precipStat =
+    d.snowIn >= 0.05
+      ? `<div class="day-stat"><b>Snow</b><span>${d.snowIn.toFixed(1)}″${d.precipProbMax != null ? ` · ${d.precipProbMax}%` : ""}</span></div>`
+      : d.precipIn >= 0.01
+        ? `<div class="day-stat"><b>Precip</b><span>${d.precipIn.toFixed(2)}″${d.precipProbMax != null ? ` · ${d.precipProbMax}%` : ""}</span></div>`
+        : `<div class="day-stat"><b>Precip</b><span>None${d.precipProbMax != null ? ` · ${d.precipProbMax}%` : ""}</span></div>`;
+  const windText =
+    d.windMaxMph == null
+      ? "—"
+      : `${d.windMaxMph} mph${d.gustMaxMph != null && d.gustMaxMph > d.windMaxMph + 3 ? ` · gusts ${d.gustMaxMph}` : ""}`;
+  const feelsText =
+    d.feelsLo == null || d.feelsHi == null ? "—" : `${deg(d.feelsLo)}–${deg(d.feelsHi)}`;
+  const sunText = d.sunriseLabel && d.sunsetLabel ? `${d.sunriseLabel} – ${d.sunsetLabel}` : "—";
+  const advStats = isAdv
+    ? `${d.humidityAvg == null ? "" : `<div class="day-stat"><b>Humidity</b><span>${d.humidityAvg}%</span></div>`}
+       ${d.cloudAvg == null ? "" : `<div class="day-stat"><b>Clouds</b><span>${d.cloudAvg}%</span></div>`}
+       ${d.uvMax == null ? "" : `<div class="day-stat"><b>UV max</b><span>${d.uvMax}</span></div>`}`
+    : "";
+  const hoursHtml = d.hours.length
+    ? `<div class="day-detail-hours">${d.hours
+        .map((h) => {
+          const amt =
+            h.snowIn >= 0.05
+              ? `<span class="day-hour-amt">${h.snowIn.toFixed(1)}″</span>`
+              : h.precipIn >= 0.02
+                ? `<span class="day-hour-amt">${h.precipIn.toFixed(2)}″</span>`
+                : "";
+          return `<div class="day-hour"><b>${escapeHtml(h.hourLabel)}</b>${iconSvg(conditionOf(h.weatherCode), 18)}<span class="t">${deg(h.temp)}</span>${amt}</div>`;
+        })
+        .join("")}</div>`
+    : "";
+  return `<div class="day-detail">
+    <div class="day-detail-head"><b>${escapeHtml(d.conditionLabel)}</b> · ${escapeHtml(d.summary)}</div>
+    <div class="day-detail-stats">
+      ${precipStat}
+      <div class="day-stat"><b>Wind</b><span>${escapeHtml(windText)}</span></div>
+      <div class="day-stat"><b>Feels</b><span>${feelsText}</span></div>
+      <div class="day-stat"><b>Sun</b><span>${escapeHtml(sunText)}</span></div>
+      ${advStats}
+    </div>
+    ${hoursHtml}
+  </div>`;
+}
+
+function dailyRowsHtml(fc: Forecast, isAdv: boolean): string {
+  const days = fc.daily.time.slice(0, MAX_DAILY_FORECAST_DAYS);
+  const lows = fc.daily.temperature_2m_min.slice(0, days.length).filter((v): v is number => v != null);
+  const highs = fc.daily.temperature_2m_max.slice(0, days.length).filter((v): v is number => v != null);
+  const wLo = Math.min(...lows);
+  const wHi = Math.max(...highs);
+  const span = Math.max(1, wHi - wLo);
+  const dayName = (d: string, i: number) =>
+    i === 0
+      ? "Today"
+      : new Date(`${d}T00:00:00`).toLocaleDateString([], days.length > 7 ? { weekday: "short", day: "numeric" } : { weekday: "short" });
+  return days
+    .map((d, i) => {
+      const lo = fc.daily.temperature_2m_min[i];
+      const hi = fc.daily.temperature_2m_max[i];
+      const left = lo == null ? 0 : ((lo - wLo) / span) * 100;
+      const width = lo == null || hi == null ? 0 : ((hi - lo) / span) * 100;
+      const expanded = state.expandedDayIdx === i;
+      return `<div class="day-item${expanded ? " expanded" : ""}"><button type="button" class="day" data-day-idx="${i}" aria-expanded="${expanded}"><b>${dayName(d, i)}</b>${iconSvg(conditionOf(fc.daily.weather_code[i]), 22)}<span class="lo">${deg(lo)}</span><div class="bar"><span style="left:${left}%;width:${width}%"></span></div><span class="hi">${deg(hi)}</span><span class="day-chev" aria-hidden="true">›</span></button>${expanded ? dayDetailHtml(fc, i, isAdv) : ""}</div>`;
+    })
+    .join("");
+}
+
+function drawDailyList() {
+  const el = document.getElementById("daily-list");
+  if (!el || !state.forecast) return;
+  el.innerHTML = dailyRowsHtml(state.forecast, state.viewMode === "advanced");
+}
+
 function drawAlertsList() {
   const el = document.getElementById("alerts");
   if (!el || !document.body.contains(el)) return;
@@ -1930,6 +1994,7 @@ function setPlace(place: Place, fly = true) {
   state.place = place;
   state.alerts = [];
   state.alertsExpanded = false;
+  state.expandedDayIdx = null;
   state.snowBars = [];
   closeAlertSheet();
   state.forecastComparison = null;
@@ -2063,11 +2128,19 @@ $("panel-body").addEventListener("click", (e) => {
     if (bar && readout) readout.textContent = formatSnowBarReadout(bar);
     return;
   }
+  const dayBtn = t.closest<HTMLElement>("[data-day-idx]");
+  if (dayBtn) {
+    const idx = Number(dayBtn.dataset.dayIdx);
+    state.expandedDayIdx = state.expandedDayIdx === idx ? null : idx;
+    drawDailyList();
+    return;
+  }
   const modelBtn = t.closest<HTMLElement>("[data-forecast-model]");
   if (modelBtn) {
     const next = parseForecastModel(modelBtn.dataset.forecastModel) as ForecastModelId;
     if (next !== state.forecastModel) {
       state.forecastModel = next;
+      state.expandedDayIdx = null;
       store("rng.forecastModel", next);
       void renderForecast(true);
     }

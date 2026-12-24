@@ -13,6 +13,8 @@ import { useForecast, useForecastComparison } from "../../hooks/useForecast";
 import { useMarine, useTides } from "../../hooks/useMarine";
 import { useAltitude } from "../../hooks/useWindyExtras";
 import { formatAltitudeFt } from "../../../../web/src/shared/windyExtras";
+import { buildDayDetail } from "../../../../web/src/shared/dayDetail";
+import { wallClock } from "../../../../web/src/shared/forecastTime";
 import {
   COMPARE_LOADING,
   COMPARE_UNAVAILABLE,
@@ -93,6 +95,7 @@ export default function HomeScreen() {
   const setForecastModel = useWeatherStore((s) => s.setForecastModel);
   const [compareModelsOpen, setCompareModelsOpen] = useState(false);
   const [modelGuideOpen, setModelGuideOpen] = useState(false);
+  const [expandedDayKey, setExpandedDayKey] = useState<string | null>(null);
 
   const {
     data: forecast,
@@ -685,50 +688,145 @@ export default function HomeScreen() {
               const leftPct = hasRange ? (((d.lo as number) - week!.lo) / range) * 100 : 0;
               const widthPct = hasRange ? (((d.hi as number) - (d.lo as number)) / range) * 100 : 0;
               const nowPct = week && d.now != null ? ((d.now - week.lo) / range) * 100 : 0;
+              const dayKey = `${locationName}:${forecastModel}:${d.date}`;
+              const expanded = expandedDayKey === dayKey;
+              const detail = expanded
+                ? buildDayDetail(forecast, i, {
+                    celsius: temperatureUnit === "celsius",
+                    nowDateKey: wallClock(now.getTime(), forecast.utc_offset_seconds).dateKey,
+                    nowHour: wallClock(now.getTime(), forecast.utc_offset_seconds).hour,
+                  })
+                : null;
+              const precipStat = detail
+                ? detail.snowIn >= 0.05
+                  ? { label: "SNOW", value: `${detail.snowIn.toFixed(1)}"${detail.precipProbMax != null ? ` · ${detail.precipProbMax}%` : ""}` }
+                  : detail.precipIn >= 0.01
+                    ? { label: "PRECIP", value: `${detail.precipIn.toFixed(2)}"${detail.precipProbMax != null ? ` · ${detail.precipProbMax}%` : ""}` }
+                    : { label: "PRECIP", value: `None${detail.precipProbMax != null ? ` · ${detail.precipProbMax}%` : ""}` }
+                : null;
+              const windText =
+                detail?.windMaxMph == null
+                  ? "—"
+                  : `${detail.windMaxMph} mph${detail.gustMaxMph != null && detail.gustMaxMph > detail.windMaxMph + 3 ? ` · gusts ${detail.gustMaxMph}` : ""}`;
+              const feelsText =
+                detail?.feelsLo == null || detail?.feelsHi == null
+                  ? "—"
+                  : `${formatDegrees(detail.feelsLo)}–${formatDegrees(detail.feelsHi)}`;
+              const sunText =
+                detail?.sunriseLabel && detail?.sunsetLabel
+                  ? `${detail.sunriseLabel} – ${detail.sunsetLabel}`
+                  : "—";
               return (
-                <View
-                  key={i}
-                  style={[
-                    styles.dailyRow,
-                    i > 0 ? styles.dailyRowBorder : null,
-                  ]}
-                  accessible
-                  accessibilityLabel={`${d.day}, low ${d.lo === null ? "unavailable" : `${d.lo} degrees`}, high ${
-                    d.hi === null ? "unavailable" : `${d.hi} degrees`
-                  }, ${d.chance === null ? "precipitation chance unavailable" : `${d.chance} percent chance of precipitation`}`}
-                >
-                  <Text style={[styles.dailyDay, d.day === "Today" ? styles.dailyDayToday : null]}>
-                    {d.day}
-                  </Text>
-                  <View style={{ width: 24, alignItems: "center" }}>
-                    <WeatherIcon kind={d.icon} size={21} />
-                  </View>
-                  <Text style={styles.dailyLo}>{formatDegrees(d.lo)}</Text>
-                  <View style={styles.dailyBarTrack}>
-                    {hasRange ? (
-                      <LinearGradient
-                        colors={["#6db4d8", "#f0c34e", "#df6a3c"]}
-                        start={{ x: 0, y: 0 }}
-                        end={{ x: 1, y: 0 }}
-                        style={{
-                          position: "absolute",
-                          left: `${leftPct}%`,
-                          width: `${widthPct}%`,
-                          height: "100%",
-                          borderRadius: 3,
-                        }}
-                      />
-                    ) : null}
-                    {d.now != null ? (
-                      <View
-                        style={[
-                          styles.dailyNowDot,
-                          { left: `${nowPct}%` },
-                        ]}
-                      />
-                    ) : null}
-                  </View>
-                  <Text style={styles.dailyHi}>{formatDegrees(d.hi)}</Text>
+                <View key={d.date} style={i > 0 ? styles.dailyRowBorder : null}>
+                  <Pressable
+                    onPress={() => setExpandedDayKey((cur) => (cur === dayKey ? null : dayKey))}
+                    style={({ pressed }) => [styles.dailyRow, pressed ? { opacity: 0.72 } : null]}
+                    accessibilityRole="button"
+                    accessibilityState={{ expanded }}
+                    accessibilityLabel={`${d.day}, low ${d.lo === null ? "unavailable" : `${d.lo} degrees`}, high ${
+                      d.hi === null ? "unavailable" : `${d.hi} degrees`
+                    }, ${d.chance === null ? "precipitation chance unavailable" : `${d.chance} percent chance of precipitation`}`}
+                  >
+                    <Text style={[styles.dailyDay, d.day === "Today" ? styles.dailyDayToday : null]}>
+                      {d.day}
+                    </Text>
+                    <View style={{ width: 24, alignItems: "center" }}>
+                      <WeatherIcon kind={d.icon} size={21} />
+                    </View>
+                    <Text style={styles.dailyLo}>{formatDegrees(d.lo)}</Text>
+                    <View style={styles.dailyBarTrack}>
+                      {hasRange ? (
+                        <LinearGradient
+                          colors={["#6db4d8", "#f0c34e", "#df6a3c"]}
+                          start={{ x: 0, y: 0 }}
+                          end={{ x: 1, y: 0 }}
+                          style={{
+                            position: "absolute",
+                            left: `${leftPct}%`,
+                            width: `${widthPct}%`,
+                            height: "100%",
+                            borderRadius: 3,
+                          }}
+                        />
+                      ) : null}
+                      {d.now != null ? (
+                        <View
+                          style={[
+                            styles.dailyNowDot,
+                            { left: `${nowPct}%` },
+                          ]}
+                        />
+                      ) : null}
+                    </View>
+                    <Text style={styles.dailyHi}>{formatDegrees(d.hi)}</Text>
+                    <Text style={styles.dailyChev}>{expanded ? "\u2304" : "\u203A"}</Text>
+                  </Pressable>
+                  {detail ? (
+                    <View style={styles.dayDetail}>
+                      <Text style={styles.dayDetailHead}>
+                        <Text style={styles.dayDetailCond}>{detail.conditionLabel}</Text>
+                        {` · ${detail.summary}`}
+                      </Text>
+                      <View style={styles.dayDetailStats}>
+                        {precipStat ? (
+                          <View style={styles.dayStat}>
+                            <Text style={styles.dayStatLabel}>{precipStat.label}</Text>
+                            <Text style={styles.dayStatValue}>{precipStat.value}</Text>
+                          </View>
+                        ) : null}
+                        <View style={styles.dayStat}>
+                          <Text style={styles.dayStatLabel}>WIND</Text>
+                          <Text style={styles.dayStatValue}>{windText}</Text>
+                        </View>
+                        <View style={styles.dayStat}>
+                          <Text style={styles.dayStatLabel}>FEELS</Text>
+                          <Text style={styles.dayStatValue}>{feelsText}</Text>
+                        </View>
+                        <View style={styles.dayStat}>
+                          <Text style={styles.dayStatLabel}>SUN</Text>
+                          <Text style={styles.dayStatValue}>{sunText}</Text>
+                        </View>
+                        {viewMode === "advanced" && detail.humidityAvg != null ? (
+                          <View style={styles.dayStat}>
+                            <Text style={styles.dayStatLabel}>HUMIDITY</Text>
+                            <Text style={styles.dayStatValue}>{`${detail.humidityAvg}%`}</Text>
+                          </View>
+                        ) : null}
+                        {viewMode === "advanced" && detail.cloudAvg != null ? (
+                          <View style={styles.dayStat}>
+                            <Text style={styles.dayStatLabel}>CLOUDS</Text>
+                            <Text style={styles.dayStatValue}>{`${detail.cloudAvg}%`}</Text>
+                          </View>
+                        ) : null}
+                        {viewMode === "advanced" && detail.uvMax != null ? (
+                          <View style={styles.dayStat}>
+                            <Text style={styles.dayStatLabel}>UV MAX</Text>
+                            <Text style={styles.dayStatValue}>{String(detail.uvMax)}</Text>
+                          </View>
+                        ) : null}
+                      </View>
+                      {detail.hours.length > 0 ? (
+                        <ScrollView
+                          horizontal
+                          showsHorizontalScrollIndicator={false}
+                          contentContainerStyle={styles.dayHoursRow}
+                        >
+                          {detail.hours.map((h) => (
+                            <View key={h.time} style={styles.dayHour}>
+                              <Text style={styles.dayHourLabel}>{h.hourLabel}</Text>
+                              <WeatherIcon kind={getIconKind(h.weatherCode, h.isNight)} size={18} />
+                              <Text style={styles.dayHourTemp}>{formatDegrees(h.temp)}</Text>
+                              {h.snowIn >= 0.05 ? (
+                                <Text style={styles.dayHourAmt}>{`${h.snowIn.toFixed(1)}"`}</Text>
+                              ) : h.precipIn >= 0.02 ? (
+                                <Text style={styles.dayHourAmt}>{`${h.precipIn.toFixed(2)}"`}</Text>
+                              ) : null}
+                            </View>
+                          ))}
+                        </ScrollView>
+                      ) : null}
+                    </View>
+                  ) : null}
                 </View>
               );
             })}
@@ -1273,6 +1371,90 @@ function createStyles(theme: WeatherClearTheme) {
     borderWidth: 3,
     borderColor: cumulus.accent,
     marginLeft: -6,
+  },
+  dailyChev: {
+    color: cumulus.inkDim,
+    fontSize: 16,
+    fontWeight: "600",
+    width: 12,
+    textAlign: "center",
+    fontFamily: cumulusFonts.ui,
+  },
+  dayDetail: {
+    paddingHorizontal: 14,
+    paddingBottom: 14,
+    paddingTop: 2,
+    gap: 10,
+  },
+  dayDetailHead: {
+    color: cumulus.inkMuted,
+    fontSize: 12,
+    lineHeight: 17,
+    fontFamily: cumulusFonts.ui,
+  },
+  dayDetailCond: {
+    color: cumulus.ink,
+    fontWeight: "700",
+  },
+  dayDetailStats: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    gap: 6,
+  },
+  dayStat: {
+    width: "48.8%",
+    backgroundColor: theme.colors.surfaceMuted,
+    borderWidth: 1,
+    borderColor: theme.colors.divider,
+    borderRadius: 10,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+  },
+  dayStatLabel: {
+    color: cumulus.inkDim,
+    fontSize: 10,
+    fontWeight: "700",
+    letterSpacing: 0.6,
+    fontFamily: cumulusFonts.ui,
+  },
+  dayStatValue: {
+    color: cumulus.ink,
+    fontSize: 12,
+    fontWeight: "600",
+    marginTop: 2,
+    fontFamily: cumulusFonts.ui,
+  },
+  dayHoursRow: {
+    gap: 6,
+    paddingVertical: 2,
+  },
+  dayHour: {
+    width: 50,
+    alignItems: "center",
+    gap: 3,
+    paddingVertical: 7,
+    paddingHorizontal: 4,
+    borderRadius: 10,
+    backgroundColor: theme.colors.surfaceMuted,
+    borderWidth: 1,
+    borderColor: theme.colors.divider,
+  },
+  dayHourLabel: {
+    color: cumulus.inkMuted,
+    fontSize: 10,
+    fontWeight: "600",
+    fontFamily: cumulusFonts.ui,
+  },
+  dayHourTemp: {
+    color: cumulus.ink,
+    fontSize: 14,
+    fontFamily: cumulusFonts.display,
+  },
+  dayHourAmt: {
+    color: cumulus.accent,
+    fontSize: 9,
+    fontWeight: "700",
+    fontFamily: cumulusFonts.ui,
   },
 
   // Model switcher & comparison
