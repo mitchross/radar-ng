@@ -695,7 +695,7 @@ mod tests {
 
     #[test]
     fn watched_set_is_the_full_schedule_list() {
-        assert_eq!(watched_schedules().len(), 29);
+        assert_eq!(watched_schedules().len(), 30);
     }
 
     #[test]

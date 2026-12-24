@@ -21,7 +21,7 @@ radar-ng pulls raw NOAA products (MRMS radar every 2 minutes, HRRR model runs ho
 | lightning | `radar-alerts::lightning` | long-running Blitzortung websocket activity, writes strikes to the state PVC | `rust/crates/radar-alerts/src/lightning/` |
 | tropical | `radar-aux::tropical` | fetches NHC GIS feeds, publishes active systems | `rust/crates/radar-aux/src/tropical.rs` |
 | nowcast | `radar-nowcast` | Lucas-Kanade motion + S-PROG extrapolation over recent MRMS grids → +60 min radar tiles, then skill scoring | `rust/crates/radar-nowcast/` |
-| Open-Meteo sync | `radar-aux::open_meteo` | pulls GFS/HRRR open data into the self-hosted forecast API's volume; runs on its own worker pool | `rust/crates/radar-aux/src/open_meteo.rs` |
+| Open-Meteo sync | `radar-aux::open_meteo` | pulls GFS/HRRR/ECMWF open data into the self-hosted forecast API's volume; runs on its own worker pool | `rust/crates/radar-aux/src/open_meteo.rs` |
 | tile cleanup | `radar-aux::tile_cleanup` | hourly deletion of expired tile timestamps + grids (manifest first, then the directory) | `rust/crates/radar-aux/src/tile_cleanup.rs` |
 | data-plane library | `radar-core` + `radar-tiler` | atomic tile publication, palettes, manifest v2, `ProcessedSet` state, grid store, JSON logging, activity heartbeats | `rust/crates/radar-core/` · `rust/crates/radar-tiler/` |
 | control plane | `radar-worker` + `radar-types` | worker roles, all 13 workflows, idempotent schedule seeding, watchdog, Worker Versioning | `rust/crates/radar-worker/` · `rust/crates/radar-types/src/schedules.rs` |
@@ -72,7 +72,7 @@ Everything periodic is a Temporal Schedule. There are no CronJobs and no crontab
 | `ingest-iss` | `IngestSkyWorkflow` (product `iss`) | 6 h (one CelesTrak request per slot) |
 | `ensure-static-data` | `EnsureStaticDataWorkflow` (product `normals`) | 1 day (builds the normals once, then checks a marker) |
 | `tile-cleanup` | `TileCleanupWorkflow` | 1 h |
-| `open-meteo-sync-hrrr` / `-gfs` / `-gfs025` | `OpenMeteoSyncWorkflow` | 1 h / 6 h / 6 h |
+| `open-meteo-sync-hrrr` / `-gfs` / `-gfs025` / `-ecmwf` | `OpenMeteoSyncWorkflow` | 1 h / 6 h / 6 h / 3 h |
 
 Why Temporal instead of CronJobs:
 

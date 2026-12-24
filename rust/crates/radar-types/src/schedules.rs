@@ -49,6 +49,8 @@ pub const SCHEDULE_OPEN_METEO_SYNC_GFS: &str = "open-meteo-sync-gfs";
 pub const SCHEDULE_OPEN_METEO_SYNC_GFS025: &str = "open-meteo-sync-gfs025";
 /// Schedule ID of the Open-Meteo HRRR schedule.
 pub const SCHEDULE_OPEN_METEO_SYNC_HRRR: &str = "open-meteo-sync-hrrr";
+/// Schedule ID of the Open-Meteo ECMWF 0.25 degree schedule.
+pub const SCHEDULE_OPEN_METEO_SYNC_ECMWF: &str = "open-meteo-sync-ecmwf";
 /// Schedule ID of the GFS long-range radar schedule (`radar-gfs`).
 pub const SCHEDULE_INGEST_GFS_RADAR: &str = "ingest-gfs-radar";
 /// Schedule ID of the GFS long-range 2m temperature schedule (`temperature-gfs`, out to 72 h).
@@ -81,6 +83,8 @@ pub const GFS013_VARIABLES: &str = "temperature_2m,relative_humidity_2m,precipit
 /// `GFS025_SURFACE_VARIABLES`, exact comma-joined list.
 pub const GFS025_SURFACE_VARIABLES: &str =
     "wind_gusts_10m,pressure_msl,cape,lifted_index,visibility,categorical_freezing_rain";
+/// `ECMWF_VARIABLES`, exact comma-joined list. ECMWF daily highs and lows come only from the stored max/min.
+pub const ECMWF_VARIABLES: &str = "temperature_2m,temperature_2m_max,temperature_2m_min,relative_humidity_2m,precipitation,showers,snowfall_water_equivalent,cloud_cover,wind_u_component_10m,wind_v_component_10m,wind_gusts_10m,pressure_msl,cape,shortwave_radiation";
 /// `HRRR_VARIABLES`, exact comma-joined list.
 pub const HRRR_VARIABLES: &str = "temperature_2m,relative_humidity_2m,precipitation,snowfall_water_equivalent,frozen_precipitation_percent,categorical_freezing_rain,cloud_cover,wind_u_component_10m,wind_v_component_10m,wind_gusts_10m,pressure_msl,cape,lifted_index,visibility,shortwave_radiation";
 
@@ -190,7 +194,7 @@ pub fn action_workflow_id(schedule_id: &str) -> String {
     format!("{SCHEDULE_ACTION_ID_PREFIX}{schedule_id}")
 }
 
-/// The 26 schedules: original seed order with `ingest-mrms-qpe-24h` after the reflectivity ones, then
+/// The 30 schedules: original seed order with `ingest-mrms-qpe-24h` after the reflectivity ones, then
 /// the two global-model ones, the three severe MRMS ones, `ingest-iss`, the winter ones, `ingest-temp-anomaly`,
 /// `ensure-static-data` and `ingest-star-seeing`. Seed-time queue routing is applied by
 /// [`schedule_action_queue`], not here.
@@ -319,6 +323,19 @@ pub fn all_schedules() -> Vec<ScheduleDef> {
             "model": "ncep_hrrr_conus",
             "variables": HRRR_VARIABLES,
             "past_days": 1,
+        })]),
+        // ECMWF runs land between the 6 h ticks. A sync does not download unchanged files.
+        ScheduleDef::new(
+            SCHEDULE_OPEN_METEO_SYNC_ECMWF,
+            wire::WORKFLOW_OPEN_METEO_SYNC,
+            3 * 60 * 60,
+            60 * 60,
+            AUX_TASK_QUEUE,
+        )
+        .with_args(vec![json!({
+            "model": "ecmwf_ifs025",
+            "variables": ECMWF_VARIABLES,
+            "past_days": 2,
         })]),
         // GFS posts a run every 6 h; a 30 min poll picks it up soon after its last hour lands.
         ScheduleDef::new(
