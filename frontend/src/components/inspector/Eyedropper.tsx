@@ -19,7 +19,7 @@ import { PointOutlooks } from "../map/PointOutlooks";
 
 const LAYER_LABEL: Record<LayerType, string> = {
   radar: "RADAR",
-  "radar-na": "NORTH AMERICA RADAR",
+  "radar-na": "CANADA RADAR",
   "precip-sat": "SATELLITE PRECIP",
   "radar-composite": "COMPOSITE",
   "radar-hrrr": "SHORT-RANGE FORECAST",

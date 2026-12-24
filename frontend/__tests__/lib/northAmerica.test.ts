@@ -1,5 +1,6 @@
 import { buildSelfHostedTileUrl } from "../../src/lib/tileUrl";
 import { inspectSourceFor } from "../../src/lib/inspector";
+import { LAYER_OPTIONS } from "../../src/components/map/radarLayers";
 import {
   COVERAGE_BOUNDS,
   isNoPaletteProxyLayer,
@@ -9,6 +10,11 @@ import {
 } from "../../../web/src/shared/northAmericaLayers";
 
 describe("North America weather layers", () => {
+  it("offers the Canadian composite last, not beside the main radar", () => {
+    expect(LAYER_OPTIONS[0].id).toBe("radar");
+    expect(LAYER_OPTIONS.at(-1)).toMatchObject({ id: "radar-na", name: "Canada Radar" });
+  });
+
   it("builds palette-free proxy tile URLs for radar-na and precip-sat", () => {
     expect(isNoPaletteProxyLayer("radar-na")).toBe(true);
     expect(isNoPaletteProxyLayer("precip-sat")).toBe(true);
