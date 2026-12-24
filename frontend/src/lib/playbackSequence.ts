@@ -1,3 +1,5 @@
+import { hourFrames } from "../../../web/src/shared/forecastRange";
+
 /**
  * Which frames playback visits for each timeline zoom, in order.
  *
@@ -5,7 +7,8 @@
  * (nowcast every 5 min) and hourly in the future (HRRR). Stepping every index
  * made the 48h loop mostly past radar. The 48h sequence thins the past to
  * one frame per PAST_STEP_48H and keeps every future frame, so the loop is
- * about what's coming.
+ * about what's coming. A layer too sparse for a 1h loop (6-hourly snow
+ * totals) plays its whole range.
  */
 export type TimelineZoom = "1h" | "48h";
 
@@ -20,11 +23,8 @@ const PAST_STEP_48H = 15 * 60;
 export function playbackSequence(frames: readonly TimedFrame[], zoom: TimelineZoom, nowSec: number): number[] {
   if (frames.length === 0) return [];
   if (zoom === "1h") {
-    const seq: number[] = [];
-    frames.forEach((f, i) => {
-      if (f.time >= nowSec - HOUR && f.time <= nowSec + HOUR) seq.push(i);
-    });
-    return seq.length > 0 ? seq : [nearestIndex(frames, nowSec)];
+    const seq = hourFrames(frames, nowSec);
+    if (seq.length > 1) return seq;
   }
   // 48h: walk the past backwards from the latest past frame so "now" is kept,
   // taking one frame per PAST_STEP_48H; keep every future frame.
@@ -52,7 +52,7 @@ export function longRangeFrames<T extends TimedFrame>(gfs: readonly T[], hrrr: r
   return gfs.filter((f) => f.time > hrrrEnd);
 }
 
-export { recentRadar, longZoomLabel, forecastJumps, lessCertain, modelDetail } from "../../../web/src/shared/forecastRange";
+export { hourFrames, recentRadar, longZoomLabel, forecastJumps, lessCertain, modelDetail } from "../../../web/src/shared/forecastRange";
 
 /** Index into `frames` of the frame closest in time to `sec`. */
 export function nearestIndex(frames: readonly TimedFrame[], sec: number): number {

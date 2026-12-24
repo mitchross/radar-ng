@@ -118,6 +118,11 @@ describe("playbackSequence", () => {
     const seq = playbackSequence(frames, "1h", NOW);
     for (const i of seq) expect(Math.abs(frames[i].time - NOW)).toBeLessThanOrEqual(3600);
   });
+  it("plays every frame of a 6-hourly layer, which has no 1h loop", () => {
+    const snow = [-87, 273, 633, 993].map((m) => ({ time: NOW + m * 60, timestamp: iso(NOW + m * 60), path: "", source: "snowfall-forecast" as const, maxZoom: 6 }));
+    expect(playbackSequence(snow, "1h", NOW)).toEqual([0, 1, 2, 3]);
+    expect(playbackSequence(snow.slice(0, 1), "1h", NOW)).toEqual([0]);
+  });
 });
 
 describe("offsetLabel", () => {

@@ -10,7 +10,7 @@ import workerUrl from "maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url";
 import "maplibre-gl/dist/maplibre-gl.css";
 import "./style.css";
 import { ANALYTICS_AVAILABLE, analyticsEnabled, initAnalytics, setAnalyticsEnabled, startReplay, track } from "./analytics";
-import { buildFrames, forecastJumps, lessCertain, modelDetail, forecastLine, forecastTitle, isForecastSource, longZoomLabel, nowIndex, offsetLabel, playbackSequence, refreshKeepTime, sameFrames, type Frame, type Manifest, type Zoom } from "./frames";
+import { buildFrames, forecastJumps, lessCertain, modelDetail, forecastLine, forecastTitle, hourFrames, isForecastSource, longZoomLabel, nowIndex, offsetLabel, playbackSequence, refreshKeepTime, sameFrames, type Frame, type Manifest, type Zoom } from "./frames";
 import { escapeHtml } from "./html";
 import { bannerHtml, fetchReplayCatalogue, fetchReplayManifest, fetchReplayWarnings, pickerHtml } from "./replay";
 import type { ReplayCase } from "./shared/replayApi";
@@ -573,6 +573,8 @@ function rebuildFrames(keepTime?: number) {
   syncPacked();
   const slider = $<HTMLInputElement>("slider");
   slider.max = String(Math.max(0, state.seq.length - 1));
+  $<HTMLButtonElement>("play").disabled = state.seq.length < 2;
+  $("zoom").hidden = hourFrames(state.frames, now).length < 2;
   renderLegend();
   renderAxis();
   showCurrentFrame();

@@ -37,8 +37,10 @@ describe("playbackSequence", () => {
     expect(offsets.filter((o) => o > 0).length).toBeGreaterThan(past.length);
   });
 
-  it("falls back to the nearest frame when nothing is within an hour", () => {
-    expect(playbackSequence([{ time: NOW - 9000 }, { time: NOW - 8000 }], "1h", NOW)).toEqual([1]);
+  it("1h plays the whole range of a layer with fewer than two frames within an hour", () => {
+    const snow = [-87, 273, 633, 993].map((m) => ({ time: NOW + m * 60 }));
+    expect(playbackSequence(snow, "1h", NOW)).toEqual([0, 1, 2, 3]);
+    expect(playbackSequence(snow.slice(0, 1), "1h", NOW)).toEqual([0]);
     expect(playbackSequence([], "48h", NOW)).toEqual([]);
   });
 });

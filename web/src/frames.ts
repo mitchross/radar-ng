@@ -5,7 +5,7 @@
  */
 export { offsetLabel } from "./shared/offsetLabel";
 export { forecastLine, forecastTitle, forecastWords } from "./shared/frameWords";
-import { recentRadar } from "./shared/forecastRange";
+import { hourFrames, recentRadar } from "./shared/forecastRange";
 import type { Level2Frame } from "./shared/level2";
 import { layerMinZoom } from "./shared/northAmericaLayers";
 
@@ -141,16 +141,18 @@ export function sameFrames(a: readonly Frame[], b: readonly Frame[]): boolean {
 
 export type Zoom = "1h" | "48h";
 
-export { longZoomLabel, forecastJumps, lessCertain, modelDetail } from "./shared/forecastRange";
-const HOUR = 3600;
+export { hourFrames, longZoomLabel, forecastJumps, lessCertain, modelDetail } from "./shared/forecastRange";
 const PAST_STEP_48H = 15 * 60;
 
-/** Frame indices playback visits: 1h = everything within an hour of now; 48h = past thinned to 15 min + all future. */
+/**
+ * Frame indices playback visits: 1h = everything within an hour of now; 48h = past thinned to 15 min + all future.
+ * A layer too sparse for a 1h loop (6-hourly snow totals) plays its whole range.
+ */
 export function playbackSequence(frames: readonly Frame[], zoom: Zoom, nowSec: number): number[] {
   if (frames.length === 0) return [];
   if (zoom === "1h") {
-    const seq = frames.flatMap((f, i) => (f.time >= nowSec - HOUR && f.time <= nowSec + HOUR ? [i] : []));
-    return seq.length > 0 ? seq : [nearestIndex(frames, nowSec)];
+    const seq = hourFrames(frames, nowSec);
+    if (seq.length > 1) return seq;
   }
   const past: number[] = [];
   let lastKept = Infinity;
