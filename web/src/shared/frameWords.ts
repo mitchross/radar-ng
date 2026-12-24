@@ -56,7 +56,7 @@ export const FRAME_SOURCE_TITLE: Readonly<Record<string, string>> = {
   "temperature-gfs": "FORECAST",
   "wind-gfs": "FORECAST",
   "cloud-gfs": "FORECAST",
-  "radar-na": "NORTH AMERICA RADAR",
+  "radar-na": "CANADA RADAR",
   "precip-sat": "SATELLITE PRECIP",
   "radar-composite": "COMPOSITE",
 };

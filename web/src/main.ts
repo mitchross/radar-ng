@@ -153,9 +153,10 @@ void initAnalytics();
 
 // ---------- configuration ----------
 
-const LAYERS: { id: string; name: string; needs: string }[] = [
+/** `inSheet` layers are picked in the layers sheet, not the top row. */
+const LAYERS: { id: string; name: string; needs: string; inSheet?: boolean }[] = [
   { id: "radar", name: "Radar", needs: "radar" },
-  { id: RADAR_NA_LAYER.id, name: RADAR_NA_LAYER.name, needs: RADAR_NA_LAYER.id },
+  { id: RADAR_NA_LAYER.id, name: RADAR_NA_LAYER.name, needs: RADAR_NA_LAYER.id, inSheet: true },
   { id: PRECIP_SAT_LAYER.id, name: PRECIP_SAT_LAYER.name, needs: PRECIP_SAT_LAYER.id },
   { id: "temperature", name: "Temperature", needs: "temperature" },
   { id: "feels-like", name: "Feels like", needs: "feels-like" },
@@ -854,7 +855,7 @@ function renderLegend() {
   if (state.layer === RADAR_NA_LAYER.id) {
     el.hidden = false;
     el.innerHTML =
-      `<div class="legend-title">North America Radar (mm/hr)</div>` +
+      `<div class="legend-title">${RADAR_NA_LAYER.name} (mm/hr)</div>` +
       `<div class="legend-bar" style="background:linear-gradient(90deg,#3bc77a,#ff9f2e,#ff4040,#d02058,#b24bff)"></div>` +
       `<div class="legend-labels"><span>Light</span><span>Severe</span></div>` +
       `<div class="legend-note">${RADAR_NA_LAYER.credit} · 6-min composite</div>`;
@@ -925,7 +926,7 @@ function renderLegend() {
 }
 
 function renderChips() {
-  $("layers").innerHTML = LAYERS.filter((l) => layerAvailable(l.needs))
+  $("layers").innerHTML = LAYERS.filter((l) => !l.inSheet && layerAvailable(l.needs))
     .map((l) => `<button role="radio" data-layer="${l.id}" aria-checked="${l.id === state.layer}">${l.name}</button>`)
     .join("");
   $("styles").innerHTML = (Object.keys(MAP_STYLES) as MapStyleId[])
@@ -964,6 +965,8 @@ function renderSheet() {
   $("sheet-body").innerHTML = `
     ${snowCardVisible ? winterSection : ""}
     <div class="sheet-section"><div class="section-label">RADAR</div>
+      ${layerAvailable(RADAR_NA_LAYER.id) ? `${seg("coverage", [["radar", "Main Radar"], [RADAR_NA_LAYER.id, RADAR_NA_LAYER.name]], state.layer)}
+      <p class="hint">${RADAR_NA_LAYER.name}: ${RADAR_NA_LAYER.summary}</p>` : ""}
       ${composite ? seg("product", (Object.keys(PRODUCTS) as ProductId[]).map((id) => [id, PRODUCTS[id].name, PRODUCTS[id].hint]), state.product) : ""}
       <p class="hint">${PRODUCTS[state.product].hint}</p>
       ${seg("palette", (Object.keys(PALETTES) as PaletteId[]).map((id) => [id, PALETTES[id].name, id === "muted" ? "Colorblind-safe (viridis)" : undefined]), state.palette)}
@@ -2394,7 +2397,7 @@ $("sheet-body").addEventListener("click", (e) => {
     if (!replaying()) store("rng.product", value);
     track("radar_product_changed", { product: value });
     rebuildFrames(currentFrame()?.time);
-  } else if ((group === "severe" || group === "winter") && value !== state.layer) {
+  } else if ((group === "severe" || group === "winter" || group === "coverage") && value !== state.layer) {
     state.layer = value;
     if (!replaying()) store("rng.layer", state.layer);
     track("layer_changed", { layer: state.layer });

@@ -112,7 +112,7 @@ const LEGENDS: Record<LayerType, LegendSpec> = {
     stops: PRECIP_STOPS,
   },
   "radar-na": {
-    title: "NA Radar (ECCC)",
+    title: "Canada Radar (ECCC)",
     stops: PRECIP_STOPS,
   },
   "precip-sat": {

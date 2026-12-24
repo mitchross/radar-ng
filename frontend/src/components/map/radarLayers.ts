@@ -17,7 +17,6 @@ export type LayerIcon = "rain" | "thermo" | "dust" | "wind" | "drop" | "cloud" |
 
 export const LAYER_OPTIONS: { id: LayerType; name: string; icon: LayerIcon }[] = [
   { id: "radar", name: "Radar", icon: "rain" },
-  { id: RADAR_NA_LAYER.id, name: RADAR_NA_LAYER.name, icon: "rain" },
   { id: PRECIP_SAT_LAYER.id, name: PRECIP_SAT_LAYER.name, icon: "drop" },
   { id: "temperature", name: "Temperature", icon: "thermo" },
   { id: "feels-like", name: "Feels Like", icon: "thermo" },
@@ -32,6 +31,7 @@ export const LAYER_OPTIONS: { id: LayerType; name: string; icon: LayerIcon }[] =
   { id: "uv", name: "UV Index", icon: "sun" },
   { id: "air-quality", name: "Air Quality", icon: "dust" },
   { id: "ozone", name: "Ozone", icon: "ozone" },
+  { id: RADAR_NA_LAYER.id, name: RADAR_NA_LAYER.name, icon: "rain" },
 ];
 
 /**

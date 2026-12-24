@@ -15,12 +15,12 @@ export interface NorthAmericaLayerSpec {
 
 export const RADAR_NA_LAYER: NorthAmericaLayerSpec = {
   id: "radar-na",
-  name: "North America Radar",
-  shortName: "NA Radar",
+  name: "Canada Radar",
+  shortName: "Canada Radar",
   credit: "ECCC GeoMet 1 km",
   minZoom: 2,
   maxZoom: 9,
-  summary: "Live 1 km Canadian & North American composite radar every 6 min",
+  summary: "Reaches farther north than the main radar. Rain and snow share one color scale, and there is no forecast.",
 };
 
 export const PRECIP_SAT_LAYER: NorthAmericaLayerSpec = {
