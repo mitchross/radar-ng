@@ -1,7 +1,7 @@
 //! Auxiliary ingest activities: lightning stream, tropical feed, tile cleanup (spec sections 4.5, 4.6, 4.8).
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use radar_alerts::lightning::{LightningConfig, LightningError, lightning_consume_stream};
 use radar_aux::sky::{SkyConfig, SkyError, sky_fetch_and_publish};
@@ -18,6 +18,18 @@ use temporalio_sdk::activities::{ActivityContext, ActivityError};
 use tokio_util::sync::CancellationToken;
 
 use crate::support::{json_heartbeat, non_retryable, with_cancel};
+
+/// Time a stream run needs after its last second to flush and report back.
+const STREAM_FINISH_MARGIN: Duration = Duration::from_secs(45);
+
+/// The requested duration, cut to what is left before `deadline`. A retry shares the first attempt's
+/// schedule-to-close deadline, so asking for the full hour again could never finish.
+fn stream_duration(requested: Duration, deadline: Option<SystemTime>, now: SystemTime) -> Duration {
+    deadline.map_or(requested, |deadline| {
+        let left = deadline.duration_since(now).unwrap_or_default();
+        requested.min(left.saturating_sub(STREAM_FINISH_MARGIN))
+    })
+}
 
 /// Activity implementer for lightning, tropical, sky, static data and tile-cleanup (`aux` role, and
 /// `legacy`/`all`).
@@ -56,7 +68,11 @@ impl AuxActivities {
         duration_s: i64,
     ) -> Result<LightningRunResult, ActivityError> {
         let config = LightningConfig::from_env()?;
-        let duration = Duration::from_secs(u64::try_from(duration_s).unwrap_or(0));
+        let duration = stream_duration(
+            Duration::from_secs(u64::try_from(duration_s).unwrap_or(0)),
+            ctx.info().deadline,
+            SystemTime::now(),
+        );
         let token = CancellationToken::new();
         let finished = CancellationToken::new();
         let (bridge, watcher, done) = (token.clone(), ctx.clone(), finished.clone());
@@ -147,5 +163,36 @@ impl AuxActivities {
     ) -> Result<TileCleanupResult, ActivityError> {
         let config = TileCleanupConfig::from_env()?;
         with_cancel(&ctx, tile_cleanup_sweep(&config)).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use radar_types::payloads::lightning::RUN_DURATION_S;
+    use radar_types::retry::LIGHTNING_CONSUME_STREAM;
+
+    use super::*;
+
+    #[test]
+    fn a_retry_streams_only_until_the_shared_deadline() {
+        let scheduled = SystemTime::UNIX_EPOCH;
+        let after = |s: u64| scheduled + Duration::from_secs(s);
+        let requested = Duration::from_secs(RUN_DURATION_S.unsigned_abs());
+        let schedule_to_close = LIGHTNING_CONSUME_STREAM.schedule_to_close_s.expect("set");
+
+        // First attempt: start-to-close is the nearer deadline, and the full hour fits.
+        let first = Some(after(LIGHTNING_CONSUME_STREAM.start_to_close_s));
+        assert_eq!(stream_duration(requested, first, scheduled), requested);
+
+        // Retry 22 minutes in: it ends before schedule-to-close instead of running past it.
+        let shared = Some(after(schedule_to_close));
+        let retry = stream_duration(requested, shared, after(1349));
+        assert_eq!(retry, Duration::from_secs(schedule_to_close - 1349 - 45));
+
+        assert_eq!(stream_duration(requested, None, scheduled), requested);
+        assert_eq!(
+            stream_duration(requested, shared, after(schedule_to_close + 1)),
+            Duration::ZERO
+        );
     }
 }
