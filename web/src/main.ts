@@ -304,9 +304,11 @@ const map: MLMap = new maplibregl.Map({
   maxBounds: isWithinCoverageBounds(state.place.latitude, state.place.longitude)
     ? [[COVERAGE_BOUNDS[0], COVERAGE_BOUNDS[1]], [COVERAGE_BOUNDS[2], COVERAGE_BOUNDS[3]]]
     : undefined,
-  attributionControl: { compact: true },
+  attributionControl: false,
   hash: "map",
 });
+const PHONE = matchMedia("(max-width: 820px)");
+map.addControl(new maplibregl.AttributionControl({ compact: true }), PHONE.matches ? "bottom-left" : "bottom-right");
 map.addControl(new maplibregl.NavigationControl({ showCompass: false }), "bottom-right");
 
 const overlays = new Overlays(map, state.overlays);
@@ -711,7 +713,7 @@ async function syncWind() {
 
 // ---------- rendering: timeline, legend, chips, sheet ----------
 
-const TIME_FMT = new Intl.DateTimeFormat(undefined, { weekday: "long", hour: "numeric", minute: "2-digit" });
+const TIME_FMT = new Intl.DateTimeFormat(undefined, { weekday: PHONE.matches ? "short" : "long", hour: "numeric", minute: "2-digit" });
 const SOURCE_SUFFIX = FRAME_SOURCE_SUFFIX;
 const SOURCE_TITLE = FRAME_SOURCE_TITLE;
 
@@ -1320,6 +1322,7 @@ async function renderForecast(refresh = false) {
   if (lat !== state.place.latitude || lon !== state.place.longitude || activeModel !== state.forecastModel) return;
   state.forecast = fc;
   const c = fc.current;
+  $("panel-temp").textContent = c.temperature_2m == null ? "" : deg(c.temperature_2m);
   const cond = conditionOf(c.weather_code);
   const sky = getCumulusCondition(c.weather_code, isNightAt(Date.now(), fc.daily, fc.utc_offset_seconds));
   const start = hourIndex(fc.hourly.time, fc.utc_offset_seconds);
@@ -1617,12 +1620,15 @@ async function renderSkyTonight(fc: Forecast, lat: number, lon: number) {
 }
 
 /** NWS alerts for the place, polled on their own cadence; a failed poll keeps the last result. */
+let placeAlertCount = 0;
 async function renderAlerts() {
   const el = document.getElementById("alerts");
   const { latitude, longitude } = state.place;
   const alerts = await fetchAlerts(latitude, longitude).catch(() => null);
   if (!alerts || latitude !== state.place.latitude || longitude !== state.place.longitude) return;
   void nwsNotifications.check(alerts.flatMap(a => a.feature ? [a.feature] : []));
+  placeAlertCount = alerts.length;
+  labelPanelToggle();
   if (!el || !document.body.contains(el)) return;
   el.hidden = alerts.length === 0;
   el.innerHTML = alerts.slice(0, 3).map((a) => `<div class="alert"><strong>${escapeHtml(a.event)}</strong><span>${a.ends ? `Until ${new Date(a.ends).toLocaleString([], { weekday: "short", hour: "numeric", minute: "2-digit" })}` : escapeHtml(a.severity)}</span></div>`).join("");
@@ -1902,12 +1908,47 @@ async function enableRainAlerts() {
   void renderNextHour();
 }
 
-$("panel-toggle").addEventListener("click", () => {
-  const panel = $("panel");
-  const collapsed = panel.classList.toggle("collapsed");
-  $("panel-toggle").setAttribute("aria-expanded", String(!collapsed));
-  $("panel-toggle").setAttribute("aria-label", collapsed ? "Expand forecast" : "Collapse forecast");
-});
+/** The closed panel hides the alert cards, so its button carries the count. */
+function labelPanelToggle() {
+  const collapsed = $("panel").classList.contains("collapsed");
+  const button = $("panel-toggle");
+  const alerts = placeAlertCount ? `, ${placeAlertCount} weather alert${placeAlertCount === 1 ? "" : "s"}` : "";
+  button.classList.toggle("has-alerts", placeAlertCount > 0);
+  button.setAttribute("aria-expanded", String(!collapsed));
+  button.setAttribute("aria-label", (collapsed ? "Expand forecast" : "Collapse forecast") + alerts);
+}
+
+function setPanelCollapsed(collapsed: boolean) {
+  $("panel").classList.toggle("collapsed", collapsed);
+  labelPanelToggle();
+}
+
+$("panel-toggle").addEventListener("click", () => setPanelCollapsed(!$("panel").classList.contains("collapsed")));
+
+/** Phones keep the map clear: only layers and locate float, the other controls live in the sheet. */
+function placeControls() {
+  const phone = PHONE.matches;
+  const move = (slot: Element, ...ids: string[]) => slot.append(...ids.map((id) => $(id)));
+  const row = document.querySelector(".control-row")!;
+  $("sheet-quick").hidden = !phone;
+  if (phone) {
+    move($("slot-layers"), "layers");
+    move($("slot-styles"), "styles");
+    move($("slot-tools"), "globe-toggle", "isobars-toggle", "storms", "speed");
+  } else {
+    row.before($("layers"));
+    move(row, "styles", "globe-toggle", "isobars-toggle", "locate", "sheet-toggle");
+    $("zoom").before($("storms"), $("speed"));
+  }
+  setPanelCollapsed(phone);
+}
+PHONE.addEventListener("change", placeControls);
+placeControls();
+
+// The timeline grows with notices and Level II details; the phone layout stacks on its real height.
+new ResizeObserver(([entry]) => {
+  document.documentElement.style.setProperty("--dock-h", `${Math.ceil(entry.borderBoxSize[0].blockSize)}px`);
+}).observe(document.querySelector(".timeline")!);
 
 $("layers").addEventListener("click", (e) => {
   const b = (e.target as HTMLElement).closest<HTMLButtonElement>("button[data-layer]");
@@ -1918,6 +1959,7 @@ $("layers").addEventListener("click", (e) => {
   clearFrames();
   renderChips();
   rebuildFrames();
+  if (PHONE.matches) toggleSheet(false);
 });
 
 /** Switch the map to a layer from outside the layer row (the sky card's star map link). */
