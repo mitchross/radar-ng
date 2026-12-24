@@ -14,7 +14,7 @@ and environment variable names) comes from `radar-types`. Behavior follows the d
 | `activities::*` | 4.x, 5.x, 8, 9.2 | 30 activity names in `radar_types::wire` (29 registered by `legacy` and `all`, and `open_meteo_sync` on its own pool), with heartbeats, cancellation, and retryable or non-retryable mapping |
 | `workflows::*` | 4.x | 13 workflow types. Activity options come from `radar_types::retry`. Concurrency is bounded deterministically |
 | `seed` | 6.4, 6.5 | Create or update all 13 schedules from `radar_types::schedules::all_schedules()`. Retries only retryable RPC codes. Compares before updating |
-| `watchdog` | 7 | Stall predicate, per-timer suppression, and the `TEMPORAL_SCHEDULE_STALLED` error log |
+| `watchdog` | 7 | Stall predicate, per-timer suppression, `TEMPORAL_SCHEDULE_STALLED` alert, and bounded self-healing (`AdminService/RefreshWorkflowTasks` + expired zombie termination; `WATCHDOG_AUTO_RECOVER=0` disables) |
 | `health` | 9.1 | Two-attempt health probe. Touches the health and alive files every 30 s |
 | `temporal_io` | 5.2, 5.3 | `ScheduleKicker` (nowcast kick) and `TemporalWatchSignaler` (alert matching) over the Temporal client |
 | `worker` | 3.2 to 3.8 | Role registrations, runtime and metrics, Worker Versioning, supervision, and SIGTERM or SIGINT drain |
@@ -26,7 +26,7 @@ and environment variable names) comes from `radar-types`. Behavior follows the d
   Background tasks start after a short grace period (see Behavior notes).
 - `seed_schedules(cfg: WorkerConfig) -> anyhow::Result<BTreeMap<String, Outcome>>`: one-shot seeding for an
   operator or job. It ignores `SEED_SCHEDULES`.
-- `run_watchdog(cfg: WorkerConfig) -> anyhow::Result<()>`: runs the read-only schedule watchdog forever.
+- `run_watchdog(cfg: WorkerConfig) -> anyhow::Result<()>`: runs the schedule watchdog forever (with bounded self-healing unless `WATCHDOG_AUTO_RECOVER=0`).
 - `registration(role: WorkerRole) -> Registration`: the workflow and activity names a role registers.
 - `worker::register_workflows(target, role)`: registers the role's workflow implementations on any
   `worker::WorkflowTarget` (`WorkerOptions` or the SDK's `WorkflowReplayerOptions`). The worker and the replay
