@@ -92,21 +92,52 @@ async fn build(state: &AppState, glat: f64, glon: f64) -> (Bytes, bool) {
     (respond::encode(&body), complete)
 }
 
-/// Hourly snowfall in inches, one value per hour from the current hour.
+/// Cached or freshly built snow answer for a point, parsed as JSON (for the briefing path).
+pub async fn snow_for(state: &AppState, lat: f64, lon: f64) -> Option<Value> {
+    if !(-90.0..=90.0).contains(&lat) || !(-180.0..=180.0).contains(&lon) {
+        return None;
+    }
+    let (glat, glon, key) = cell_key(lat, lon);
+    let got = state
+        .snow_cache
+        .try_get_with(key, async {
+            let (body, complete) = build(state, glat, glon).await;
+            if complete { Ok(body) } else { Err(body) }
+        })
+        .await;
+    let bytes = match got {
+        Ok(b) => b,
+        Err(b) => (*b).clone(),
+    };
+    serde_json::from_slice(&bytes).ok()
+}
+
+/// Hourly snowfall in inches, one value per hour from the current hour, plus optional weather context.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Hourly {
     /// Hour stamps (the value is the snow that fell in the hour ending here, Open-Meteo style).
     pub time: Vec<DateTime<Utc>>,
     /// Inches, `None` where Open-Meteo has no value.
     pub snowfall_in: Vec<Option<f64>>,
+    /// Optional 2m temperature in °F.
+    pub temperature_f: Option<Vec<Option<f64>>>,
+    /// Optional sustained 10m wind speed in mph.
+    pub wind_mph: Option<Vec<Option<f64>>>,
+    /// Optional 10m wind gusts in mph.
+    pub wind_gusts_mph: Option<Vec<Option<f64>>>,
 }
 
 async fn fetch_hourly(state: &AppState, glat: f64, glon: f64) -> Option<Hourly> {
     let query: Vec<(&str, String)> = vec![
         ("latitude", float_repr(glat)),
         ("longitude", float_repr(glon)),
-        ("hourly", "snowfall".into()),
+        (
+            "hourly",
+            "snowfall,temperature_2m,wind_speed_10m,wind_gusts_10m".into(),
+        ),
         ("forecast_hours", HOURS.to_string()),
+        ("temperature_unit", "fahrenheit".into()),
+        ("wind_speed_unit", "mph".into()),
         ("precipitation_unit", "inch".into()),
         ("timezone", "GMT".into()),
     ];
@@ -159,8 +190,48 @@ pub fn parse_hourly(body: &Value) -> Option<Hourly> {
                 .map(|v| round_digits((v * scale).max(0.0), 2))
         })
         .collect();
+    let expected_len = times.len();
+    let opt_series = |key: &str, unit_key: &str, convert: fn(f64, &str) -> Option<f64>| {
+        let arr = hourly.get(key)?.as_array()?;
+        if arr.len() != expected_len {
+            return None;
+        }
+        let u = body.pointer(unit_key).and_then(Value::as_str).unwrap_or("");
+        let mut out = Vec::with_capacity(expected_len.min(HOURS));
+        for v in arr.iter().take(HOURS) {
+            match v.as_f64().filter(|f| f.is_finite()) {
+                Some(f) => out.push(convert(f, u).map(|x| round_digits(x, 1))),
+                None => out.push(None),
+            }
+        }
+        Some(out)
+    };
+    let temperature_f = opt_series(
+        "temperature_2m",
+        "/hourly_units/temperature_2m",
+        |v, u| match u {
+            "" | "°F" => Some(v),
+            "°C" => Some(v * 9.0 / 5.0 + 32.0),
+            _ => None,
+        },
+    );
+    let wind_scale = |v: f64, u: &str| match u {
+        "" | "mph" | "mp/h" => Some(v.max(0.0)),
+        "km/h" => Some((v * 0.621_371).max(0.0)),
+        "m/s" => Some((v * 2.236_94).max(0.0)),
+        "kn" => Some((v * 1.150_78).max(0.0)),
+        _ => None,
+    };
+    let wind_mph = opt_series("wind_speed_10m", "/hourly_units/wind_speed_10m", wind_scale);
+    let wind_gusts_mph = opt_series("wind_gusts_10m", "/hourly_units/wind_gusts_10m", wind_scale);
     time.truncate(HOURS);
-    Some(Hourly { time, snowfall_in })
+    Some(Hourly {
+        time,
+        snowfall_in,
+        temperature_f,
+        wind_mph,
+        wind_gusts_mph,
+    })
 }
 
 fn iso(t: DateTime<Utc>) -> String {
@@ -185,10 +256,19 @@ pub fn answer(
 
     if let Some(h) = hourly {
         let time: Vec<String> = h.time.iter().copied().map(iso).collect();
-        out.insert(
-            "hourly".into(),
-            json!({ "time": time, "snowfall_in": h.snowfall_in }),
-        );
+        let mut hobj = Map::new();
+        hobj.insert("time".into(), json!(time));
+        hobj.insert("snowfall_in".into(), json!(h.snowfall_in));
+        if let Some(t) = &h.temperature_f {
+            hobj.insert("temperature_f".into(), json!(t));
+        }
+        if let Some(w) = &h.wind_mph {
+            hobj.insert("wind_mph".into(), json!(w));
+        }
+        if let Some(g) = &h.wind_gusts_mph {
+            hobj.insert("wind_gusts_mph".into(), json!(g));
+        }
+        out.insert("hourly".into(), Value::Object(hobj));
         let snowy = |i: &usize| h.snowfall_in[*i].is_some_and(|v| v > 0.0);
         let first = (0..h.time.len()).find(snowy);
         let last = (0..h.time.len()).rev().find(snowy);
@@ -387,10 +467,54 @@ mod tests {
             "hourly_units": {"snowfall": "cm"},
             "hourly": {"time": ["2026-11-18T05:00"], "snowfall": [2.54]},
         });
-        assert_eq!(parse_hourly(&cm).unwrap().snowfall_in, vec![Some(1.0)]);
+        let parsed = parse_hourly(&cm).unwrap();
+        assert_eq!(parsed.snowfall_in, vec![Some(1.0)]);
+        assert!(parsed.temperature_f.is_none());
+        assert!(parsed.wind_mph.is_none());
+        assert!(parsed.wind_gusts_mph.is_none());
         let short = json!({"hourly": {"time": ["2026-11-18T05:00"], "snowfall": []}});
         assert!(parse_hourly(&short).is_none());
         assert!(parse_hourly(&json!({"error": true})).is_none());
+    }
+
+    #[test]
+    fn optional_temp_and_wind_context_are_parsed_and_included_when_present() {
+        let raw = json!({
+            "hourly_units": {
+                "snowfall": "inch",
+                "temperature_2m": "°C",
+                "wind_speed_10m": "km/h",
+                "wind_gusts_10m": "mph"
+            },
+            "hourly": {
+                "time": ["2026-11-18T05:00", "2026-11-18T06:00"],
+                "snowfall": [0.3, 0.8],
+                "temperature_2m": [0.0, -5.0],
+                "wind_speed_10m": [16.0934, 32.1869],
+                "wind_gusts_10m": [25.0, null]
+            }
+        });
+        let h = parse_hourly(&raw).unwrap();
+        assert_eq!(h.temperature_f, Some(vec![Some(32.0), Some(23.0)]));
+        assert_eq!(h.wind_mph, Some(vec![Some(10.0), Some(20.0)]));
+        assert_eq!(h.wind_gusts_mph, Some(vec![Some(25.0), None]));
+        let body = answer(Some(&h), None, Path::new("/none"), 43.0, -85.7, now());
+        assert_eq!(body["hourly"]["temperature_f"], json!([32.0, 23.0]));
+        assert_eq!(body["hourly"]["wind_mph"], json!([10.0, 20.0]));
+        assert_eq!(body["hourly"]["wind_gusts_mph"], json!([25.0, null]));
+        // Mismatched optional series length is dropped without failing the answer.
+        let bad_len = json!({
+            "hourly_units": {"snowfall": "inch"},
+            "hourly": {
+                "time": ["2026-11-18T05:00", "2026-11-18T06:00"],
+                "snowfall": [0.3, 0.8],
+                "temperature_2m": [25.0]
+            }
+        });
+        let h2 = parse_hourly(&bad_len).unwrap();
+        assert!(h2.temperature_f.is_none());
+        let body2 = answer(Some(&h2), None, Path::new("/none"), 43.0, -85.7, now());
+        assert!(body2["hourly"].get("temperature_f").is_none());
     }
 
     #[test]

@@ -66,6 +66,11 @@ export interface OpenMeteoResponse {
     dew_point_2m: Maybe;
     surface_pressure: Maybe;
   };
+  /** Optional units block returned by Open-Meteo. */
+  hourly_units?: {
+    snowfall?: string;
+    precipitation?: string;
+  };
   hourly: {
     time: string[];
     temperature_2m: Maybe[];
@@ -73,6 +78,8 @@ export interface OpenMeteoResponse {
     precipitation: Maybe[];
     weather_code: Maybe[];
     wind_speed_10m: Maybe[];
+    wind_gusts_10m?: Maybe[];
+    snowfall?: Maybe[];
     visibility?: Maybe[];
     cloud_cover?: Maybe[];
   };

@@ -1,4 +1,5 @@
-import { weekAhead, weatherAhead, stormOutlooks, type Signal } from "./shared/weatherAhead";
+import { compareStormModels, weekAhead, weatherAhead, stormOutlooks, type Signal, type StormModelComparisonInput } from "./shared/weatherAhead";
+import { alertBounds, alertEndSummary, alertSeverityTone, parseNwsDescription } from "./shared/alertDetail";
 import { loadOutlooks, pointOutlookHtml } from "./outlookReadout";
 import * as maplibregl from "maplibre-gl";
 import type { Map as MLMap, StyleSpecification } from "maplibre-gl";
@@ -43,6 +44,7 @@ import {
   reversePlace,
   searchPlaces,
   usAqiFromPm25,
+  type Alert,
   type Forecast,
   type ForecastComparison,
   type Place,
@@ -85,8 +87,8 @@ import { SatelliteLayer } from "./satellite";
 import { forecastTimeMs, isNightAt } from "./shared/forecastTime";
 import { wallClock } from "./shared/forecastTime";
 import { niceDayCardHtml } from "./niceDayCard";
-import { snowSpotCardHtml, snowSpotSkeletonHtml } from "./snowSpotCard";
-import { ByteCappedCache, parseSnowSpot, snowCardShows, snowLikely, snowSpotPath, type SnowSpot } from "./shared/snowSpot";
+import { formatSnowBarReadout, snowSpotCardHtml, snowSpotSkeletonHtml } from "./snowSpotCard";
+import { ByteCappedCache, parseSnowSpot, snowCardShows, snowLikely, snowSpotPath, snowSpotView, type SnowBar, type SnowSpot } from "./shared/snowSpot";
 import { whiteChristmasCardHtml } from "./whiteChristmasCard";
 import type { FeatureCollection } from "geojson";
 import { inWhiteChristmasSeason, parseNearestStation, WHITE_CHRISTMAS_STATIONS_PATH, whiteChristmasPath, type WhiteChristmasStation } from "./shared/whiteChristmas";
@@ -233,6 +235,10 @@ const state = {
   ai: stored<boolean>("rng.ai", true),
   /** Optional forecast extras (Nice Day/Bonfire, Coming Up, White Christmas, Sky Tonight); off by default. */
   showWeatherExtras: stored<boolean>("rng.showWeatherExtras", false),
+  viewMode: stored<"simple" | "advanced">("rng.viewMode", "simple") === "advanced" ? "advanced" as const : "simple" as const,
+  alerts: [] as Alert[],
+  alertsExpanded: false,
+  snowBars: [] as SnowBar[],
   forecastModel: parseForecastModel(stored<string>("rng.forecastModel", DEFAULT_FORECAST_MODEL)),
   compareModelsOpen: false,
   modelGuideOpen: false,
@@ -1355,8 +1361,15 @@ async function renderForecast(refresh = false) {
   const scrollTop = body.scrollTop;
   const hourlyLeft = body.querySelector(".hourly")?.scrollLeft ?? 0;
   const briefing = document.getElementById("briefing");
+  const isAdv = state.viewMode === "advanced";
   body.innerHTML = `
-    <h1 class="place">${escapeHtml(state.place.name)}${state.place.admin1 ? `<span class="muted" style="font-size:15px;font-family:var(--ui)"> · ${escapeHtml(state.place.admin1)}</span>` : ""}</h1>
+    <div class="panel-head-row">
+      <h1 class="place">${escapeHtml(state.place.name)}${state.place.admin1 ? `<span class="muted" style="font-size:15px;font-family:var(--ui)"> · ${escapeHtml(state.place.admin1)}</span>` : ""}</h1>
+      <div class="view-mode" role="radiogroup" aria-label="Forecast detail">
+        <button type="button" data-view-mode="simple" class="${isAdv ? "" : "active"}" aria-pressed="${!isAdv}">Simple</button>
+        <button type="button" data-view-mode="advanced" class="${isAdv ? "active" : ""}" aria-pressed="${isAdv}">Adv</button>
+      </div>
+    </div>
     <div id="alerts" class="section" hidden></div>
     <div id="weather-ahead" class="ahead" hidden></div>
     <div class="now">
@@ -1372,7 +1385,7 @@ async function renderForecast(refresh = false) {
     <div id="threat" class="threat" hidden></div>
     <div id="snow-spot" class="section snow-spot"${snowHtml ? "" : " hidden"}>${snowHtml}</div>
     <div id="nexthour" class="section" hidden></div>
-    <div class="section">
+    ${isAdv ? `<div class="section">
       <div class="section-label" style="display:flex;justify-content:space-between;align-items:center">
         <span>${FORECAST_SOURCE_TITLE}</span>
         <span class="model-actions"><button id="model-guide-btn" class="model-guide-btn" type="button" aria-expanded="${state.modelGuideOpen}">${MODEL_GUIDE_LINK}</button>
@@ -1385,16 +1398,16 @@ async function renderForecast(refresh = false) {
       <div class="model-best">${escapeHtml(activeSpec.bestFor)}</div>
       <div class="model-meta">${escapeHtml(forecastModelCaption(activeSpec))}</div>
       <div id="model-comparison"${state.compareModelsOpen ? "" : " hidden"}>${state.compareModelsOpen ? comparisonCardHtml(state.forecastComparison) : ""}</div>
-    </div>
+    </div>` : ""}
     <div class="section">
       <div class="section-label">HOURLY</div>
       <div class="hourly">${hours.map((i, k) => `<div class="hour ${k === 0 ? "now-hour" : ""}"><b>${fmtHour(fc.hourly.time[i], k)}</b>${iconSvg(conditionOf(fc.hourly.weather_code[i]), 22)}<div class="t">${deg(fc.hourly.temperature_2m[i])}</div></div>`).join("")}</div>
     </div>
     ${state.showWeatherExtras ? niceDayCardHtml(fc.hourly, start, wallClock(Date.now(), fc.utc_offset_seconds).dateKey) : ""}
-    <div class="section">
+    ${isAdv ? `<div class="section">
       <div class="section-label" style="display:flex;justify-content:space-between"><span>RAIN · NEXT 24H</span><span>${rainTotal.toFixed(2)}″</span></div>
       <div class="rainbars">${rain.map((v) => `<i class="${v ? "" : "dry"}" style="height:${v ? Math.max(8, (v / peak) * 100) : 6}%"></i>`).join("")}</div>
-    </div>
+    </div>` : ""}
     <div class="section">
       <div class="section-label">${days.length}-DAY</div>
       ${days.map((d, i) => {
@@ -1408,7 +1421,7 @@ async function renderForecast(refresh = false) {
     <div id="countdown" class="section countdown"${countdownHtml ? "" : " hidden"}>${countdownHtml}</div>
     <div id="white-christmas" class="section white-christmas"${wxmasHtml ? "" : " hidden"}>${wxmasHtml}</div>
     <div id="sky-tonight" class="section sky-tonight"${skyHtml ? "" : " hidden"}>${skyHtml}</div>
-    <div id="marine-tides" class="section" hidden></div>
+    ${isAdv ? `<div id="marine-tides" class="section" hidden></div>
     <div id="altitude-card" class="section" hidden></div>
     <div class="section">
       <div class="section-label">CONDITIONS</div>
@@ -1419,7 +1432,7 @@ async function renderForecast(refresh = false) {
         <div class="tile"><b>RAIN TODAY</b><div class="v">${(fc.daily.precipitation_sum[0] ?? 0).toFixed(2)}<small>in</small></div><div class="c">Tomorrow ${(fc.daily.precipitation_sum[1] ?? 0).toFixed(2)}″</div></div>
         ${aqi == null ? "" : `<div class="tile" style="grid-column:1/-1"><b>AIR QUALITY</b><div class="v">${aqi}<small>AQI</small></div><div class="c">${aqiLabel(aqi)} · PM2.5 ${Math.round(aq.pm25!)} µg/m³${aq.ozone == null ? "" : ` · Ozone ${Math.round(aq.ozone)} ppb`}</div></div>`}
       </div>
-    </div>`;
+    </div>` : ""}`;
   body.scrollTop = scrollTop;
   // CSS picks the light or dark stops from the basemap, like the other tokens.
   const gradient = (dark: boolean) => `linear-gradient(180deg, ${conditionGradient(sky, dark).join(", ")})`;
@@ -1430,14 +1443,68 @@ async function renderForecast(refresh = false) {
   void renderAlerts();
   const ahead = $("weather-ahead");
   const hourly = weatherAhead(fc, Date.now());
+  const horizonTitle = (h?: Signal["horizon"]) =>
+    h === "next_week" ? "Next week · Early watch" : h === "week" ? "Later this week" : "Next 72 hours";
+  let lastAheadRows: Signal[] = [];
+  const applyAheadModels = (comp: ForecastComparison | null) => {
+    if (!comp || !ahead.isConnected) return;
+    const compInput = comp as unknown as StormModelComparisonInput;
+    ahead.querySelectorAll<HTMLElement>("[data-ahead-idx]").forEach((slot) => {
+      const s = lastAheadRows[Number(slot.dataset.aheadIdx)];
+      if (!s || s.startMs == null || s.endMs == null) return;
+      const check = compareStormModels(compInput, s.startMs, s.endMs, s.kind);
+      if (!check) return;
+      slot.hidden = false;
+      slot.className = `ahead-models ahead-models--${check.confidence}`;
+      slot.textContent = check.summary;
+    });
+  };
   const showAhead = (risk: Signal[]) => {
     if (!ahead.isConnected) return;
     const { rows, heading, highlighted } = weekAhead(risk, hourly);
+    lastAheadRows = rows;
     ahead.classList.toggle("ahead-highlight", highlighted);
     ahead.hidden = !rows.length;
-    const row = (s: Signal) => `<div class="ahead-row"><small>${escapeHtml(s.when)}</small><strong>${escapeHtml(s.title)}</strong><span>${escapeHtml(s.detail)}</span></div>`;
-    ahead.innerHTML = `<div class="ahead-head">${escapeHtml(heading)}</div>${rows.slice(0, 3).map(row).join("")}` +
-      (rows.length > 3 ? `<details><summary>${rows.length - 3} more forecast events</summary>${rows.slice(3).map(row).join("")}</details>` : "");
+    const rowHtml = (s: Signal, idx: number) => {
+      const sizePill = s.sizeLabel && s.size
+        ? `<span class="ahead-size ahead-size--${s.size}">${escapeHtml(s.sizeLabel)}</span>`
+        : "";
+      const peak = s.peakDetail ? `<span class="ahead-peak">${escapeHtml(s.peakDetail)}</span>` : "";
+      const hype = s.hypeNote ? `<span class="ahead-hype">${escapeHtml(s.hypeNote)}</span>` : "";
+      const needsModel = s.startMs != null && s.endMs != null && (s.kind === "snow" || s.kind === "rain" || s.kind === "ice") && (s.priority ?? 0) >= 1;
+      const modelSlot = needsModel ? `<div class="ahead-models" data-ahead-idx="${idx}" hidden></div>` : "";
+      return `<div class="ahead-row"><div class="ahead-row-top"><small>${escapeHtml(s.when)}</small>${sizePill}</div><strong>${escapeHtml(s.title)}</strong><span>${escapeHtml(s.detail)}</span>${peak}${hype}${modelSlot}</div>`;
+    };
+    const renderList = (items: { s: Signal; idx: number }[]) => {
+      let prevH: Signal["horizon"] | undefined;
+      return items.map(({ s, idx }) => {
+        const hdr = s.horizon && s.horizon !== prevH && items.length > 1
+          ? `<div class="ahead-horizon">${horizonTitle(s.horizon)}</div>`
+          : "";
+        prevH = s.horizon;
+        return `${hdr}${rowHtml(s, idx)}`;
+      }).join("");
+    };
+    const indexed = rows.map((s, idx) => ({ s, idx }));
+    const top = indexed.slice(0, 3);
+    const rest = indexed.slice(3);
+    ahead.innerHTML = `<div class="ahead-head">${escapeHtml(heading)}</div>${renderList(top)}` +
+      (rest.length ? `<details><summary>${rest.length} more forecast events</summary>${renderList(rest)}</details>` : "");
+
+    const hasStormToCheck = rows.some((s) => s.startMs != null && s.endMs != null && (s.kind === "snow" || s.kind === "rain" || s.kind === "ice") && (s.priority ?? 0) >= 1);
+    if (hasStormToCheck) {
+      if (state.forecastComparison && Math.abs(state.forecastComparison.latitude - lat) < 0.15 && Math.abs(state.forecastComparison.longitude - lon) < 0.15) {
+        applyAheadModels(state.forecastComparison);
+      } else {
+        void fetchForecastComparison(lat, lon)
+          .then((comp) => {
+            if (lat !== state.place.latitude || lon !== state.place.longitude) return;
+            state.forecastComparison = comp;
+            applyAheadModels(comp);
+          })
+          .catch(() => {});
+      }
+    }
   };
   showAhead([]);
   void loadOutlooks().then(data => showAhead(stormOutlooks(data, lon, lat, Date.now(), fc.utc_offset_seconds)));
@@ -1454,8 +1521,10 @@ async function renderForecast(refresh = false) {
   }
   void renderSnowSpot(fc, lat, lon);
   void renderNormals(fc, lat, lon);
-  void renderMarineTides(lat, lon);
-  void renderAltitude(lat, lon);
+  if (isAdv) {
+    void renderMarineTides(lat, lon);
+    void renderAltitude(lat, lon);
+  }
 }
 
 /** Normal high and low per point and local date; they never change, so they are kept for the session. */
@@ -1495,11 +1564,19 @@ const setSnowCardVisible = (on: boolean) => {
   snowCardVisible = on;
   renderSheet();
 };
+const canOpenSnowMap = () => Boolean(state.manifest?.layers["snowfall-forecast"] || state.manifest?.layers["snow-depth"]);
 /** Card from a cached answer, a fixed-height skeleton while a snowy forecast loads, else nothing. */
 function snowSpotFor(fc: Forecast, lat: number, lon: number): string {
   const spot = snowSpots.get(snowSpotPath(lat, lon));
   const clock = { timeZone: fc.timezone, utcOffsetSeconds: fc.utc_offset_seconds };
-  if (spot !== undefined) return spot && snowCardShows(spot, Date.now()) ? snowSpotCardHtml(spot, Date.now(), clock) : "";
+  if (spot !== undefined) {
+    if (!spot || !snowCardShows(spot, Date.now())) {
+      state.snowBars = [];
+      return "";
+    }
+    state.snowBars = snowSpotView(spot, Date.now(), clock).bars;
+    return snowSpotCardHtml(spot, Date.now(), clock, { advanced: state.viewMode === "advanced", canOpenSnowMap: canOpenSnowMap() });
+  }
   return snowLikely(fc.hourly, Date.now(), fc.utc_offset_seconds) ? snowSpotSkeletonHtml() : "";
 }
 
@@ -1521,7 +1598,11 @@ async function renderSnowSpot(fc: Forecast, lat: number, lon: number) {
   if (!el || state.forecast !== fc) return;
   const shows = snowCardShows(spot, Date.now());
   setSnowCardVisible(shows);
-  el.innerHTML = spot && shows ? snowSpotCardHtml(spot, Date.now(), { timeZone: fc.timezone, utcOffsetSeconds: fc.utc_offset_seconds }) : "";
+  const clock = { timeZone: fc.timezone, utcOffsetSeconds: fc.utc_offset_seconds };
+  state.snowBars = spot && shows ? snowSpotView(spot, Date.now(), clock).bars : [];
+  el.innerHTML = spot && shows
+    ? snowSpotCardHtml(spot, Date.now(), clock, { advanced: state.viewMode === "advanced", canOpenSnowMap: canOpenSnowMap() })
+    : "";
   el.hidden = !el.innerHTML;
 }
 
@@ -1621,19 +1702,121 @@ async function renderSkyTonight(fc: Forecast, lat: number, lon: number) {
   el.hidden = !el.innerHTML;
 }
 
+function drawAlertsList() {
+  const el = document.getElementById("alerts");
+  if (!el || !document.body.contains(el)) return;
+  const alerts = state.alerts;
+  el.hidden = alerts.length === 0;
+  if (!alerts.length) {
+    el.innerHTML = "";
+    return;
+  }
+  const shown = state.alertsExpanded ? alerts : alerts.slice(0, 3);
+  const items = shown.map((a, i) => {
+    const tone = alertSeverityTone(a.severity);
+    const until = alertEndSummary(a.ends, a.expires) || a.severity;
+    return `<button type="button" class="alert alert--${tone}" data-alert-idx="${i}"><span class="alert-main"><strong>${escapeHtml(a.event)}</strong><span>${escapeHtml(until)}</span></span><span class="alert-chev" aria-hidden="true">›</span></button>`;
+  }).join("");
+  const more = alerts.length > 3
+    ? `<button type="button" class="alerts-more" id="alerts-toggle-more">${state.alertsExpanded ? "Show fewer alerts" : `Show all ${alerts.length} alerts`}</button>`
+    : "";
+  el.innerHTML = items + more;
+}
+
+let alertSheetSeq = 0;
+function closeAlertSheet() {
+  $("alert-sheet").hidden = true;
+}
+
+function fmtAlertTime(raw: string | null | undefined): string {
+  if (!raw) return "—";
+  const ms = Date.parse(raw);
+  if (!Number.isFinite(ms)) return "—";
+  return new Date(ms).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+}
+
+function openAlertSheet(alert: Alert) {
+  const seq = ++alertSheetSeq;
+  toggleSheet(false);
+  toggleReplaySheet(false);
+  if (PHONE.matches) setPanelCollapsed(true);
+  const sheet = $("alert-sheet");
+  sheet.hidden = false;
+  $("alert-sheet-title").textContent = alert.event || "Weather alert";
+  const tone = alertSeverityTone(alert.severity);
+  const bounds = alertBounds(alert.feature?.geometry);
+  const endLabel = alert.ends ? "UNTIL" : "EXPIRES";
+  const endVal = fmtAlertTime(alert.ends ?? alert.expires);
+  const parsed = parseNwsDescription(alert.description);
+  const descHtml = parsed.sections.length
+    ? `${parsed.plain.map((p) => `<div class="nws-sec"><p>${escapeHtml(p)}</p></div>`).join("")}${parsed.sections.map((s) => `<div class="nws-sec"><b>${escapeHtml(s.label)}</b><p>${escapeHtml(s.body)}</p></div>`).join("")}`
+    : parsed.plain.length
+      ? parsed.plain.map((p) => `<div class="nws-sec"><p>${escapeHtml(p)}</p></div>`).join("")
+      : alert.headline
+        ? `<div class="nws-sec"><p>${escapeHtml(alert.headline)}</p></div>`
+        : "";
+  const instructionHtml = alert.instruction
+    ? `<div class="nws-sec nws-sec--action"><b>What to do</b><p>${escapeHtml(alert.instruction.replace(/\s+/g, " ").trim())}</p></div>`
+    : "";
+  const mapBtn = bounds
+    ? `<button type="button" class="alert-map-btn" id="alert-show-map">Show on map →</button>`
+    : "";
+  const alertId = alert.id ?? alert.feature?.properties?.id ?? alert.feature?.id ?? "";
+  const explainSlot = state.ai && alertId
+    ? `<div class="alert-explain" id="alert-explain-slot"><span class="muted">✦ Summarizing in plain English…</span></div>`
+    : "";
+
+  $("alert-sheet-body").innerHTML = `
+    <div class="alert-sheet-pills">
+      <span class="alert-pill alert-pill--${tone}">${escapeHtml(alert.severity || "Unknown")}</span>
+      ${alert.urgency ? `<span class="alert-urgency">${escapeHtml(alert.urgency)}</span>` : ""}
+    </div>
+    ${alert.areaDesc ? `<p class="alert-sheet-area">${escapeHtml(alert.areaDesc)}</p>` : ""}
+    <div class="alert-time-grid">
+      <div><b>ONSET</b><span>${escapeHtml(fmtAlertTime(alert.onset))}</span></div>
+      <div><b>EFFECTIVE</b><span>${escapeHtml(fmtAlertTime(alert.effective))}</span></div>
+      <div><b>${endLabel}</b><span>${escapeHtml(endVal)}</span></div>
+    </div>
+    ${mapBtn}
+    ${explainSlot}
+    ${descHtml}
+    ${instructionHtml}
+    <div class="alert-issuer">${alert.senderName ? `Issued by ${escapeHtml(alert.senderName)} · ` : ""}NWS CAP</div>`;
+
+  if (bounds) {
+    document.getElementById("alert-show-map")?.addEventListener("click", () => {
+      if (!state.overlays.has("warnings")) setOverlay("warnings", true);
+      map.fitBounds([[bounds[0], bounds[1]], [bounds[2], bounds[3]]], { padding: 60, maxZoom: 10 });
+    });
+  }
+  if (state.ai && alertId) {
+    void explainAlert(alertId).then((x) => {
+      if (seq !== alertSheetSeq) return;
+      const slot = document.getElementById("alert-explain-slot");
+      if (!slot) return;
+      if (!x) {
+        slot.remove();
+        return;
+      }
+      const chips = [x.timing ? `When: ${x.timing}` : "", x.impact ? `Impact: ${x.impact}` : ""].filter(Boolean);
+      slot.innerHTML = `<b>✦ In plain English</b>${chips.length ? `<div class="alert-explain-chips">${chips.map((c) => `<span>${escapeHtml(c)}</span>`).join("")}</div>` : ""}<p>${escapeHtml(x.what)}</p>${x.do ? `<p><strong>Do:</strong> ${escapeHtml(x.do)}</p>` : ""}`;
+    });
+  }
+}
+
+$("alert-sheet-close").addEventListener("click", closeAlertSheet);
+
 /** NWS alerts for the place, polled on their own cadence; a failed poll keeps the last result. */
 let placeAlertCount = 0;
 async function renderAlerts() {
-  const el = document.getElementById("alerts");
   const { latitude, longitude } = state.place;
   const alerts = await fetchAlerts(latitude, longitude).catch(() => null);
   if (!alerts || latitude !== state.place.latitude || longitude !== state.place.longitude) return;
+  state.alerts = alerts;
   void nwsNotifications.check(alerts.flatMap(a => a.feature ? [a.feature] : []));
   placeAlertCount = alerts.length;
   labelPanelToggle();
-  if (!el || !document.body.contains(el)) return;
-  el.hidden = alerts.length === 0;
-  el.innerHTML = alerts.slice(0, 3).map((a) => `<div class="alert"><strong>${escapeHtml(a.event)}</strong><span>${a.ends ? `Until ${new Date(a.ends).toLocaleString([], { weekday: "short", hour: "numeric", minute: "2-digit" })}` : escapeHtml(a.severity)}</span></div>`).join("");
+  drawAlertsList();
 }
 
 /** Minute-by-minute rain for the next hour from the radar nowcast (hidden when unavailable). */
@@ -1689,7 +1872,8 @@ async function renderBriefing() {
   const b = await fetchBriefing(state.place, briefingAbort.signal);
   if (!b || !document.body.contains(el)) return;
   el.hidden = false;
-  el.innerHTML = `<div class="briefing-head"><span class="spark">✦</span><strong>${escapeHtml(b.headline || "Right now")}</strong></div><p>${escapeHtml(b.body)}</p><small>AI summary · ${escapeHtml(b.model ?? "local model")}</small>`;
+  const hypeHtml = b.hype_check ? `<div class="briefing-hype">${escapeHtml(b.hype_check)}</div>` : "";
+  el.innerHTML = `<div class="briefing-head"><span class="spark">✦</span><strong>${escapeHtml(b.headline || "Right now")}</strong></div><p>${escapeHtml(b.body)}</p>${hypeHtml}<small>AI summary · ${escapeHtml(b.model ?? "local model")}</small>`;
 }
 
 /** "Storm arriving in ~20 min" when a tracked cell's path crosses the chosen place. */
@@ -1744,6 +1928,10 @@ let locateSeq = 0;
 function setPlace(place: Place, fly = true) {
   locateSeq++;
   state.place = place;
+  state.alerts = [];
+  state.alertsExpanded = false;
+  state.snowBars = [];
+  closeAlertSheet();
   state.forecastComparison = null;
   store("rng.place", place);
   // The closed panel must never show the last city's weather.
@@ -1841,6 +2029,40 @@ function choose(p: Place) {
 
 $("panel-body").addEventListener("click", (e) => {
   const t = e.target as HTMLElement;
+  const viewBtn = t.closest<HTMLElement>("[data-view-mode]");
+  if (viewBtn) {
+    const next = viewBtn.dataset.viewMode === "advanced" ? "advanced" : "simple";
+    if (next !== state.viewMode) {
+      state.viewMode = next;
+      store("rng.viewMode", next);
+      void renderForecast(true);
+    }
+    return;
+  }
+  const alertBtn = t.closest<HTMLElement>("[data-alert-idx]");
+  if (alertBtn) {
+    const alert = state.alerts[Number(alertBtn.dataset.alertIdx)];
+    if (alert) openAlertSheet(alert);
+    return;
+  }
+  if (t.closest("#alerts-toggle-more")) {
+    state.alertsExpanded = !state.alertsExpanded;
+    drawAlertsList();
+    return;
+  }
+  if (t.closest("[data-open-snow-map]")) {
+    const target = state.manifest?.layers["snowfall-forecast"] ? "snowfall-forecast" : "snow-depth";
+    showLayer(target);
+    if (PHONE.matches) setPanelCollapsed(true);
+    return;
+  }
+  const snowBarEl = t.closest<HTMLElement>("[data-snow-bar]");
+  if (snowBarEl) {
+    const bar = state.snowBars[Number(snowBarEl.dataset.snowBar)];
+    const readout = document.querySelector<HTMLElement>("[data-snow-readout]");
+    if (bar && readout) readout.textContent = formatSnowBarReadout(bar);
+    return;
+  }
   const modelBtn = t.closest<HTMLElement>("[data-forecast-model]");
   if (modelBtn) {
     const next = parseForecastModel(modelBtn.dataset.forecastModel) as ForecastModelId;
@@ -1905,6 +2127,16 @@ $("panel-body").addEventListener("click", (e) => {
     void renderSkyTonight(state.forecast, state.place.latitude, state.place.longitude);
   }
 });
+
+const updateSnowBarReadout = (e: Event) => {
+  const barEl = (e.target as HTMLElement).closest?.<HTMLElement>("[data-snow-bar]");
+  if (!barEl) return;
+  const bar = state.snowBars[Number(barEl.dataset.snowBar)];
+  const readout = document.querySelector<HTMLElement>("[data-snow-readout]");
+  if (bar && readout) readout.textContent = formatSnowBarReadout(bar);
+};
+$("panel-body").addEventListener("pointerover", updateSnowBarReadout);
+$("panel-body").addEventListener("focusin", updateSnowBarReadout);
 
 /** The sheet toggle and the next-hour button share one path, so the hint and card stay in step. */
 async function enableRainAlerts() {
@@ -2050,8 +2282,10 @@ function toggleSheet(open?: boolean) {
   const hadFocus = sheet.contains(document.activeElement);
   sheet.hidden = !show;
   $("sheet-toggle").setAttribute("aria-expanded", String(show));
-  if (show) toggleReplaySheet(false);
-  else if (hadFocus) $("sheet-toggle").focus();
+  if (show) {
+    toggleReplaySheet(false);
+    closeAlertSheet();
+  } else if (hadFocus) $("sheet-toggle").focus();
 }
 $("sheet-toggle").addEventListener("click", () => toggleSheet());
 $("sheet-close").addEventListener("click", () => toggleSheet(false));
@@ -2255,6 +2489,7 @@ document.addEventListener("keydown", (e) => {
   } else if (e.key === "Escape") {
     toggleSheet(false);
     toggleReplaySheet(false);
+    closeAlertSheet();
     popup.remove();
   } else if (OVERLAY_KEYS[e.key.toLowerCase()] && !replaying()) {
     const id = OVERLAY_KEYS[e.key.toLowerCase()];
@@ -2275,8 +2510,37 @@ map.on("click", async (e) => {
   if (hit) {
     const html = describeFeature(hit, overlays.cells);
     if (html) {
-      const alertId = hit.layer.id.startsWith("ov-warnings") && state.ai ? String(hit.properties?.id ?? "") : "";
-      popup.setLngLat(e.lngLat).setHTML(`${html}${alertId ? '<div class="explain muted">✦ Explaining…</div>' : ""}<div class="outlook-slot">Loading storm risk outlook…</div>`).addTo(map);
+      const isWarning = hit.layer.id.startsWith("ov-warnings");
+      const rawAlertId = isWarning ? String(hit.properties?.id ?? "") : "";
+      const alertId = isWarning && state.ai ? rawAlertId : "";
+      const detailBtn = isWarning ? `<button type="button" class="popup-detail-btn" id="popup-alert-details">Full details ›</button>` : "";
+      popup.setLngLat(e.lngLat).setHTML(`${html}${detailBtn}${alertId ? '<div class="explain muted">✦ Explaining…</div>' : ""}<div class="outlook-slot">Loading storm risk outlook…</div>`).addTo(map);
+      if (isWarning) {
+        document.getElementById("popup-alert-details")?.addEventListener("click", () => {
+          const matched = state.alerts.find((a) => (a.id ?? a.feature?.properties?.id) === rawAlertId);
+          if (matched) {
+            openAlertSheet(matched);
+          } else {
+            const p = (hit.properties ?? {}) as Record<string, unknown>;
+            openAlertSheet({
+              id: rawAlertId || undefined,
+              event: String(p.event ?? "Weather alert"),
+              headline: p.headline ? String(p.headline) : null,
+              severity: String(p.severity ?? "Unknown"),
+              urgency: p.urgency ? String(p.urgency) : undefined,
+              ends: p.ends ? String(p.ends) : null,
+              expires: p.expires ? String(p.expires) : null,
+              areaDesc: p.areaDesc ? String(p.areaDesc) : undefined,
+              feature: {
+                id: rawAlertId || undefined,
+                geometry: (hit.geometry as { type: string; coordinates: unknown } | null) ?? null,
+                properties: { id: rawAlertId || undefined, event: String(p.event ?? "Weather alert"), severity: String(p.severity ?? "Unknown") },
+              },
+            });
+          }
+          popup.remove();
+        });
+      }
       void outlook.then((result) => {
         if (click !== clickSeq) return;
         const slot = popup.getElement()?.querySelector(".outlook-slot");
@@ -2333,7 +2597,8 @@ async function fillExplanation(alertId: string, click: number) {
   if (!slot) return;
   if (!x) return slot.remove();
   slot.classList.remove("muted");
-  slot.innerHTML = `<b>✦ In plain English</b><p>${escapeHtml(x.what)}</p><p><strong>Do:</strong> ${escapeHtml(x.do)}</p>`;
+  const extra = [x.timing ? `<p><strong>When:</strong> ${escapeHtml(x.timing)}</p>` : "", x.impact ? `<p><strong>Impact:</strong> ${escapeHtml(x.impact)}</p>` : ""].join("");
+  slot.innerHTML = `<b>✦ In plain English</b><p>${escapeHtml(x.what)}</p>${extra}<p><strong>Do:</strong> ${escapeHtml(x.do)}</p>`;
 }
 
 for (const id of ["ov-storm-cells", "ov-warnings-fill", "ov-tropical-position", "ov-tropical-points", "ov-watches-hit", "ov-discussions-hit"]) {
@@ -2563,6 +2828,7 @@ function toggleReplaySheet(open?: boolean) {
     return;
   }
   toggleSheet(false);
+  closeAlertSheet();
   if (PHONE.matches) $("replay-close").focus();
   void loadCatalogue();
 }

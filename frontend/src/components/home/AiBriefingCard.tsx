@@ -19,6 +19,9 @@ export function AiBriefingCard({ briefing }: { briefing: Briefing | null }) {
         <Text style={styles.headline} numberOfLines={1}>{briefing.headline || "Right now"}</Text>
       </View>
       <Text style={styles.body}>{briefing.body}</Text>
+      {briefing.hype_check ? (
+        <Text style={styles.hype}>{briefing.hype_check}</Text>
+      ) : null}
       <Text style={styles.foot}>AI summary{briefing.model ? ` \u00B7 ${briefing.model}` : ""}</Text>
     </View>
   );
@@ -39,5 +42,19 @@ const createStyles = (theme: WeatherClearTheme) =>
     spark: { color: "#7c5cff", fontSize: 14 },
     headline: { flex: 1, color: theme.colors.text, fontSize: 15, fontFamily: theme.typography.uiSemibold },
     body: { color: theme.colors.text, fontSize: 14, lineHeight: 20, marginTop: 6, fontFamily: theme.typography.ui },
+    hype: {
+      color: theme.colors.text,
+      fontSize: 12.5,
+      lineHeight: 17,
+      marginTop: 8,
+      paddingLeft: 9,
+      paddingVertical: 4,
+      borderLeftWidth: 3,
+      borderLeftColor: "#7c5cff",
+      backgroundColor: theme.dark ? "rgba(124,92,255,0.14)" : "rgba(124,92,255,0.08)",
+      borderRadius: 6,
+      overflow: "hidden",
+      fontFamily: theme.typography.uiSemibold,
+    },
     foot: { color: theme.colors.textMuted, fontSize: 11, marginTop: 6, fontFamily: theme.typography.ui },
   });
