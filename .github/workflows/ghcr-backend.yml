@@ -41,31 +41,49 @@ jobs:
     env:
       CARGO_TERM_COLOR: never
       CARGO_INCREMENTAL: '0'
+      RUSTFLAGS: -C link-arg=-fuse-ld=lld
     defaults:
       run:
         working-directory: rust
     steps:
-      - name: Build tools
+      - name: Checkout tools
         working-directory: /
         run: |
           apt-get update
-          apt-get install -y --no-install-recommends ca-certificates curl git zstd gcc libc6-dev make pkg-config protobuf-compiler libprotobuf-dev
+          apt-get install -y --no-install-recommends ca-certificates git zstd
       - uses: actions/checkout@v7
+      # Reuse the replay-gated Bookworm binary on web/-only or retry releases (keyed on the full rust/ tree).
+      - name: Cached gated radar binary
+        id: bin-cache
+        uses: actions/cache@v4
+        with:
+          path: dist/radar
+          key: radar-bin-bookworm-gated-${{ hashFiles('rust/**') }}
+      - name: Build tools
+        if: steps.bin-cache.outputs.cache-hit != 'true'
+        working-directory: /
+        run: |
+          apt-get install -y --no-install-recommends curl gcc libc6-dev lld make pkg-config protobuf-compiler libprotobuf-dev
       # Default toolchain, not just the rust/ override: rust-cache runs `rustc -vV` from the repo root.
       - name: Rust toolchain (rust/rust-toolchain.toml)
+        if: steps.bin-cache.outputs.cache-hit != 'true'
         run: |
           curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal \
             --default-toolchain "$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)"
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
       - uses: Swatinem/rust-cache@v2
+        if: steps.bin-cache.outputs.cache-hit != 'true'
         with:
           workspaces: rust
-          # Shared with ci-rust's `binary` job: same container, toolchain and release profile.
+          # Shared with ci-rust's `binary` job: same container, toolchain, RUSTFLAGS and release profile.
           shared-key: bookworm-release
+          cache-workspace-crates: true
       # Every recorded Python history must replay on the Rust workflows before any tag is pushed.
       - name: Replay gate
+        if: steps.bin-cache.outputs.cache-hit != 'true'
         run: cargo test --release --locked -p radar-worker --test replay
       - name: Build radar
+        if: steps.bin-cache.outputs.cache-hit != 'true'
         run: |
           cargo build --release --locked -p radar
           install -D -m 0755 target/release/radar ../dist/radar
