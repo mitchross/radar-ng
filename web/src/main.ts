@@ -1786,6 +1786,8 @@ function openAlertSheet(alert: Alert) {
   if (bounds) {
     document.getElementById("alert-show-map")?.addEventListener("click", () => {
       if (!state.overlays.has("warnings")) setOverlay("warnings", true);
+      // On phones the sheet covers the area it zooms to.
+      if (PHONE.matches) closeAlertSheet();
       map.fitBounds([[bounds[0], bounds[1]], [bounds[2], bounds[3]]], { padding: 60, maxZoom: 10 });
     });
   }

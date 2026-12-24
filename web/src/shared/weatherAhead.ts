@@ -315,16 +315,16 @@ export function compareStormModels(
     const times = fc.hourly?.time ?? [];
     const vals = (field === "snowfall" ? fc.hourly?.snowfall : fc.hourly?.precipitation) ?? [];
     let sum = 0;
-    let covered = false;
+    // Hours past a model's horizon are missing or null. A partial total would read as disagreement.
+    let lastValueAt = -Infinity;
     for (let i = 0; i < times.length; i++) {
       const t = forecastTimeMs(times[i], fc.utc_offset_seconds);
-      if (t >= padStart && t <= padEnd) {
-        covered = true;
-        const v = vals[i];
-        if (typeof v === "number" && Number.isFinite(v) && v > 0) sum += v;
-      }
+      const v = vals[i];
+      if (typeof v !== "number" || !Number.isFinite(v)) continue;
+      lastValueAt = Math.max(lastValueAt, t);
+      if (t >= padStart && t <= padEnd && v > 0) sum += v;
     }
-    if (covered) items.push({ label: m.label, inches: Number(sum.toFixed(1)) });
+    if (lastValueAt >= endMs) items.push({ label: m.label, inches: Number(sum.toFixed(1)) });
   }
   if (items.length < 2) return null;
   const sorted = [...items].sort((a, b) => b.inches - a.inches);

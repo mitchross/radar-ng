@@ -549,7 +549,7 @@ fn scan_upcoming_storms(forecast: &Value, now: DateTime<Utc>) -> Vec<UpcomingSto
             } else {
                 local
             };
-            if local_wall < min_t || local_wall > max_t {
+            if local_wall <= now_local || local_wall > max_t {
                 return None;
             }
             let utc = (local_wall - chrono::Duration::seconds(offset)).and_utc();
@@ -683,6 +683,8 @@ fn scan_upcoming_storms(forecast: &Value, now: DateTime<Utc>) -> Vec<UpcomingSto
         });
     }
 
+    // Scanning starts now, so a storm that crosses the 24 h mark keeps its real start and total.
+    spans.retain(|s| s.end_naive >= min_t);
     spans.sort_by_key(|s| s.start_naive);
     spans.truncate(5);
     spans
@@ -738,7 +740,8 @@ fn sum_model_in_window(
     let pad_start = start_utc - chrono::Duration::hours(6);
     let pad_end = end_utc + chrono::Duration::hours(6);
     let mut sum = 0.0_f64;
-    let mut hit = false;
+    // Hours past a model's horizon are missing or null. A partial total would read as disagreement.
+    let mut last_value_at = None;
     for (i, t) in times.iter().enumerate() {
         let Some((naive, aware)) = t.as_str().and_then(parse_wall) else {
             continue;
@@ -748,18 +751,19 @@ fn sum_model_in_window(
         } else {
             (naive - chrono::Duration::seconds(offset)).and_utc()
         };
+        let Some(v) = vals
+            .get(i)
+            .and_then(Value::as_f64)
+            .filter(|v| v.is_finite())
+        else {
+            continue;
+        };
+        last_value_at = last_value_at.max(Some(utc));
         if utc >= pad_start && utc <= pad_end {
-            hit = true;
-            if let Some(v) = vals
-                .get(i)
-                .and_then(Value::as_f64)
-                .filter(|v| v.is_finite())
-            {
-                sum += v.max(0.0);
-            }
+            sum += v.max(0.0);
         }
     }
-    hit.then(|| round_digits(sum, 1))
+    (last_value_at >= Some(end_utc)).then(|| round_digits(sum, 1))
 }
 
 fn model_agreement_label(ecmwf: f64, gfs: f64) -> &'static str {
@@ -1109,7 +1113,9 @@ async fn narrate(state: &AppState, lat: f64, lon: f64, place: &str) -> Option<Va
     );
     // For notable upcoming storms, cross-check ECMWF vs GFS (cached in forecast_cache) for anti-hype confidence.
     let spans = scan_upcoming_storms(&forecast, now);
-    if let Some((best_idx, best_span)) = spans.iter().enumerate().max_by(|a, b| {
+    // The check compares snow or rain totals, which say nothing about a wind event.
+    let checkable = spans.iter().enumerate().filter(|(_, s)| s.kind != "wind");
+    if let Some((best_idx, best_span)) = checkable.max_by(|a, b| {
         a.1.total_snow_in
             .total_cmp(&b.1.total_snow_in)
             .then_with(|| a.1.total_rain_in.total_cmp(&b.1.total_rain_in))
@@ -1571,6 +1577,36 @@ mod tests {
         assert_eq!(upcoming[0]["total_snow_in"], json!(7.0));
         assert_eq!(upcoming[0]["size"], json!("significant"));
         assert_eq!(upcoming[0]["days_out"], json!(7));
+
+        // Snow from +22 h to +26 h is one storm with its real start, not one cut at +24 h.
+        let crossing = json!({
+            "utc_offset_seconds": 0,
+            "hourly_units": {"snowfall": "inch"},
+            "hourly": {
+                "time": ["2026-12-25T13:00", "2026-12-25T14:00", "2026-12-25T16:00", "2026-12-25T17:00"],
+                "snowfall": [1.0, 1.0, 1.0, 1.0]
+            }
+        });
+        let upcoming = summarize_upcoming_storms(&crossing, now);
+        assert_eq!(upcoming.len(), 1);
+        assert_eq!(
+            upcoming[0]["when"],
+            json!("Fri 12/25 12 PM to Fri 12/25 5 PM")
+        );
+        assert_eq!(upcoming[0]["total_snow_in"], json!(4.0));
+
+        // A model that ends before the storm does gives no total.
+        let start = now + chrono::Duration::hours(1);
+        let model = |snow: Value| {
+            json!({
+                "hourly_units": {"snowfall": "inch"},
+                "hourly": {"time": ["2026-12-24T16:00", "2026-12-24T17:00"], "snowfall": snow}
+            })
+        };
+        let end = now + chrono::Duration::hours(2);
+        let total = |snow| sum_model_in_window(&model(snow), start, end, "snowfall");
+        assert_eq!(total(json!([1.0, 2.0])), Some(3.0));
+        assert_eq!(total(json!([1.0, null])), None);
 
         assert_eq!(model_agreement_label(4.5, 5.1), "high");
         assert_eq!(model_agreement_label(3.0, 5.5), "moderate");
