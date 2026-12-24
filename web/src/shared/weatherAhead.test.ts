@@ -79,7 +79,7 @@ it("surfaces next-week storms in days 8-14, bridges short snow gaps, and filters
 
 it("cross-checks ECMWF and GFS for anti-hype confidence", () => {
   const start = Date.parse("2026-12-31T15:00Z");
-  const end = Date.parse("2026-12-31T21:00Z");
+  const end = Date.parse("2026-12-31T18:00Z");
   const make = (id: string, label: string, snow: number) => ({
     id, label, available: true,
     forecast: {
@@ -93,6 +93,23 @@ it("cross-checks ECMWF and GFS for anti-hype confidence", () => {
   const split = compareStormModels({ models: [make("ecmwf_ifs025", "ECMWF", 1.1), make("gfs_seamless", "GFS", 8.2)] }, start, end, "snow");
   expect(split?.confidence).toBe("low");
   expect(split?.summary).toContain("Hype check:");
+});
+
+it("leaves out a model whose forecast ends before the storm does", () => {
+  const start = Date.parse("2026-12-31T15:00Z");
+  const end = Date.parse("2026-12-31T18:00Z");
+  const time = ["2026-12-31T15:00", "2026-12-31T16:00", "2026-12-31T17:00", "2026-12-31T18:00"];
+  const make = (label: string, times: string[], snowfall: (number | null)[]) => ({
+    id: label, label, available: true,
+    forecast: { utc_offset_seconds: 0, hourly_units: { snowfall: "inch" }, hourly: { time: times, snowfall } },
+  });
+  const full = [make("ECMWF", time, [1, 2, 2, 1]), make("GFS", time, [1, 2, 1, 1])];
+  const nulls = make("HRRR", time, [1, null, null, null]);
+  const short = make("ICON", time.slice(0, 1), [1]);
+  const check = compareStormModels({ models: [...full, nulls, short] }, start, end, "snow");
+  expect(check?.confidence).toBe("high");
+  expect(check?.models.map((m) => m.label)).toEqual(["ECMWF", "GFS"]);
+  expect(compareStormModels({ models: [full[0], nulls, short] }, start, end, "snow")).toBeNull();
 });
 
 it("keeps the highest SPC risk first without losing the strongest model event", () => {
