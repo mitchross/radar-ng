@@ -22,6 +22,7 @@ export function useStormTilePrefetch() {
   const longitude = useWeatherStore((state) => state.longitude);
   const activePalette = useWeatherStore((state) => state.activePalette);
   const extrasVisible = useWeatherStore((state) => state.extrasVisible);
+  const fastRadar = useWeatherStore((state) => state.fastRadar);
   const position =
     latitude != null && longitude != null
       ? locationKey(latitude, longitude, PRECISION.WEATHER)
@@ -37,14 +38,14 @@ export function useStormTilePrefetch() {
       PREFETCH_ZOOM,
       signal,
     ),
-    enabled: active && extrasVisible && latitude != null && longitude != null,
+    enabled: active && extrasVisible && !fastRadar && latitude != null && longitude != null,
     staleTime: 5 * 60_000,
-    refetchInterval: active && extrasVisible ? 5 * 60_000 : false,
+    refetchInterval: active && extrasVisible && !fastRadar ? 5 * 60_000 : false,
     refetchIntervalInBackground: false,
   });
 
   useEffect(() => {
-    if (!active || !extrasVisible) return;
+    if (!active || !extrasVisible || fastRadar) return;
     const plan = query.data;
     if (!plan?.plan_id || plan.bboxes.length !== 3) return;
     const currentPlan = plan;
@@ -107,7 +108,7 @@ export function useStormTilePrefetch() {
     return () => {
       cancelled = true;
     };
-  }, [active, extrasVisible, query.data]);
+  }, [active, extrasVisible, fastRadar, query.data]);
 
   return query;
 }

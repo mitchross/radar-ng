@@ -1,5 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
+import { useIsFocused } from "expo-router";
 import { useWeatherStore } from "../stores/useWeatherStore";
+import { useAppActive } from "./useAppActive";
 import { trace } from "../lib/telemetry";
 import { fetchWithTimeout } from "../lib/api";
 
@@ -26,6 +28,9 @@ export interface TropicalCollection {
 
 export function useTropical() {
   const serverUrl = useWeatherStore((s) => s.serverUrl);
+  const active = useAppActive();
+  const focused = useIsFocused();
+  const enabled = active && focused;
 
   return useQuery({
     queryKey: ["tropical", serverUrl],
@@ -38,7 +43,8 @@ export function useTropical() {
         span.setAttribute("radar.tropical.storms", json.storm_count ?? json.features.length);
         return json;
       }),
-    refetchInterval: 5 * 60_000,
+    enabled,
+    refetchInterval: enabled ? 5 * 60_000 : false,
     refetchIntervalInBackground: false,
     staleTime: 5 * 60_000,
   });
