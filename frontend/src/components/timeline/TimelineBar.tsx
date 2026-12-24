@@ -12,7 +12,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useWeatherStore } from "../../stores/useWeatherStore";
 import { cumulus } from "../../lib/cumulusTheme";
 import { findClosestIdx } from "../../lib/frameIndex";
-import { forecastJumps, lessCertain, modelDetail, forecastLine, longZoomLabel, offsetLabel, playbackSequence, positionOf, type TimelineZoom } from "../../lib/playbackSequence";
+import { forecastJumps, lessCertain, modelDetail, forecastLine, hourFrames, longZoomLabel, offsetLabel, playbackSequence, positionOf, type TimelineZoom } from "../../lib/playbackSequence";
 import { createThrottle } from "../../lib/throttle";
 import { fullCaseSequence, isReplaySource } from "../../lib/replaySource";
 import { replayAxisLabels, replayTimelineHeader } from "../../lib/replayTimeline";
@@ -206,11 +206,12 @@ export function TimelineBar() {
       <MapChromeSurface style={styles.card} fallbackStyle={styles.cardFill} colorScheme="light">
         <View style={styles.headerRow}>
           <Pressable
-            style={({ pressed }) => [styles.playBtn, pressed ? styles.controlPressed : null]}
+            style={({ pressed }) => [styles.playBtn, pressed ? styles.controlPressed : null, canLoop ? null : styles.controlDisabled]}
+            disabled={!canLoop}
             onPress={() => { tapHaptic(); togglePlaying(); }}
             accessibilityRole="button"
             accessibilityLabel={isPlaying ? "Pause radar animation" : "Play radar animation"}
-            accessibilityState={{ selected: isPlaying }}
+            accessibilityState={{ selected: isPlaying, disabled: !canLoop }}
           >
             <SymbolView
               name={isPlaying ? { ios: "pause.fill", android: "pause" } : { ios: "play.fill", android: "play_arrow" }}
@@ -230,7 +231,7 @@ export function TimelineBar() {
             ) : null}
           </View>
 
-          {replaying || closeUp ? null : <View style={styles.segmented}>
+          {replaying || closeUp || hourFrames(frames, nowSec).length < 2 ? null : <View style={styles.segmented}>
             {(["1h", "48h"] as const).map((z) => (
               <Pressable
                 key={z}
@@ -395,6 +396,7 @@ const styles = StyleSheet.create({
     borderRadius: 22,
   },
   controlPressed: { opacity: 0.68 },
+  controlDisabled: { opacity: 0.4 },
   segActive: {
     backgroundColor: "#fff",
     shadowColor: "#000",

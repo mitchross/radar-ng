@@ -257,6 +257,7 @@ button { font: inherit; color: inherit; cursor: pointer; }
 }
 .timeline-head { display: flex; align-items: center; gap: 12px; }
 .play { width: 44px; height: 44px; border-radius: 22px; border: none; background: var(--accent-soft); color: var(--ink); display: grid; place-items: center; flex: none; }
+.play:disabled { opacity: 0.4; cursor: default; }
 .timeline-title { flex: 1; min-width: 0; }
 .frame-title { font-weight: 700; font-size: 15px; }
 .frame-time { font-size: 13px; color: var(--ink-3); }

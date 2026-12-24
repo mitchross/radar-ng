@@ -45,3 +45,22 @@ test("the play control is a labelled button that toggles playback", async () => 
   await fireEvent.press(play);
   expect(useWeatherStore.getState().isPlaying).toBe(true);
 });
+
+test("a 6-hourly layer plays its whole range and offers no 1h switch", async () => {
+  const at = (minutes: number) => {
+    const timestamp = new Date((now + minutes * 60) * 1000).toISOString();
+    return { time: now + minutes * 60, timestamp, path: timestamp };
+  };
+  useWeatherStore.setState({ frames: [-87, 273, 633].map(at), currentFrameIndex: 0, activeLayer: "snowfall-forecast" });
+  await render(<TimelineBar />);
+  expect(screen.queryByRole("radio")).toBeNull();
+  await fireEvent.press(screen.getByRole("button", { name: "Play radar animation" }));
+  expect(useWeatherStore.getState().isPlaying).toBe(true);
+});
+
+test("play is disabled when the layer has a single frame", async () => {
+  useWeatherStore.setState({ frames: frames.slice(0, 1), currentFrameIndex: 0 });
+  await render(<TimelineBar />);
+  await fireEvent.press(screen.getByRole("button", { name: "Play radar animation" }));
+  expect(useWeatherStore.getState().isPlaying).toBe(false);
+});

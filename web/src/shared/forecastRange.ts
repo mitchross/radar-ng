@@ -13,6 +13,11 @@ export function recentRadar<T extends Timed>(frames: T[], now: number): T[] {
   return scans;
 }
 
+/** Indices of the frames within an hour of now. Fewer than two cannot make a 1h loop. */
+export function hourFrames(frames: readonly Timed[], now: number): number[] {
+  return frames.flatMap((f, i) => (Math.abs(f.time - now) <= HOUR ? [i] : []));
+}
+
 export function longZoomLabel(frames: readonly Timed[], now: number): string {
   const hours = Math.round(((frames[frames.length - 1]?.time ?? now) - now) / HOUR);
   return hours > 1 ? `${hours}h` : "All";
