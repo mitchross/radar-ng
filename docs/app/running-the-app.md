@@ -118,7 +118,10 @@ their own, see [FORKING.md](../../FORKING.md)).
 
 ### TestFlight from CI
 
-If a self-hosted Mac runner is set up, the `build · ios` workflow can upload straight to TestFlight:
+If a self-hosted Mac runner is set up, `build · ios` runs on it after every merge to master that changes
+the app, and attaches the IPA to the run. The Mac must be on: GitHub drops a job that waits over 24 hours.
+
+A manual run can also upload straight to TestFlight:
 
 ```bash
 gh workflow run build-ios.yml --ref master -f scheme=radarng -f testflight=true
