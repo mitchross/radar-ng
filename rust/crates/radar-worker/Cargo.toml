@@ -40,8 +40,10 @@ temporalio-macros.workspace = true
 temporalio-common.workspace = true
 temporalio-workflow.workspace = true
 async-trait.workspace = true
-# Raw WorkflowService RPCs (schedule create/describe/update) use tonic request wrappers.
+# Raw WorkflowService / AdminService RPCs use tonic request wrappers + prost codec.
 tonic = "0.14"
+tonic-prost = "0.14"
+prost = "0.14"
 # Duration messages for the schedule protos. The SDK's protos use prost-wkt-types 0.7.2 (renamed
 # `prost-types` inside temporalio-protos), so this must match that version to name the same type.
 prost-wkt-types = "0.7.2"
@@ -57,4 +59,3 @@ flate2.workspace = true
 # `WorkflowHistory::from_json` expects serde-derive field names, not the proto3 JSON that `temporal workflow
 # show --output json` and the Python SDK export.
 prost-reflect = { version = "0.16", features = ["serde"] }
-prost = "0.14"

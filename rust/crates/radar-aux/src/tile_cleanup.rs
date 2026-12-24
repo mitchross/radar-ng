@@ -15,7 +15,9 @@ use std::time::{Duration, Instant, SystemTime};
 use chrono::{DateTime, NaiveDate, Utc};
 use radar_core::grid_dump::{GridConfig, GridError, cleanup_old_grids};
 use radar_core::manifest::delisted::Delisted;
-use radar_core::manifest::packed::{observation_bucket_start, packed_buckets, run_of_bucket};
+use radar_core::manifest::packed::{
+    observation_bucket_start, packed_buckets, remove_packed_buckets, run_of_bucket,
+};
 use radar_core::manifest::{ManifestError, read_manifest, remove_frame, remove_frames};
 use radar_core::time::parse_iso_as_utc;
 use radar_types::payloads::cleanup::TileCleanupResult;
@@ -191,83 +193,84 @@ pub fn sweep_layer(
         return sweep_layer_s3(s3, cfg, layer, retention_min, now, true, deadline, delisted);
     }
     let base = cfg.tile_dir.join(layer);
-    if !base.exists() {
-        return Ok(0);
-    }
     let now_secs = unix_secs(now);
     let cutoff = now_secs - (retention_min as f64) * 60.0;
     let manifest = read_manifest(&cfg.state_dir)?;
-    let current_run: Option<String> = manifest
-        .layers
-        .get(layer)
-        .and_then(|l| l.extra.get("run_id"))
-        .and_then(|v| v.as_str())
-        .map(str::to_string);
-
-    let mut candidates: Vec<PathBuf> = Vec::new();
-    let mut versioned: Vec<PathBuf> = Vec::new();
-    for entry in sorted_children(&base)? {
-        if !entry.is_dir() {
-            continue;
-        }
-        let name = file_name(&entry);
-        // Staging leftovers (8.5) are candidates wherever they sit. The original Python pseudocode would descend into a
-        // top-level `.tmp-` entry as if it were a palette directory and never remove it (deviation D-13).
-        if is_staging(&name) || name.as_bytes().first().is_some_and(u8::is_ascii_digit) {
-            candidates.push(entry);
-            continue;
-        }
-        let runs_root = entry.join("runs");
-        if runs_root.is_dir() {
-            versioned.extend(child_dirs(&runs_root)?);
-            candidates.extend(
-                child_dirs(&entry)?
-                    .into_iter()
-                    .filter(|p| file_name(p) != "runs"),
-            );
-        } else {
-            candidates.extend(child_dirs(&entry)?);
-        }
-    }
-
     let mut removed = 0i64;
-    for run_dir in versioned {
-        let name = file_name(&run_dir);
-        if current_run.as_deref() == Some(name.as_str()) {
-            continue;
-        }
-        let Some(issued) = parse_stamp(&name) else {
-            continue;
-        };
-        if unix_secs_of(&issued) < cutoff {
-            let _ = fs::remove_dir_all(&run_dir);
-            removed += 1;
-        }
-    }
+    if base.exists() {
+        let current_run: Option<String> = manifest
+            .layers
+            .get(layer)
+            .and_then(|l| l.extra.get("run_id"))
+            .and_then(|v| v.as_str())
+            .map(str::to_string);
 
-    for ts_dir in candidates {
-        let name = file_name(&ts_dir);
-        if is_staging(&name) {
-            if let Ok(modified) = ts_dir.metadata().and_then(|m| m.modified())
-                && unix_secs(modified) < now_secs - STAGING_GRACE_S
-            {
-                let _ = fs::remove_dir_all(&ts_dir);
+        let mut candidates: Vec<PathBuf> = Vec::new();
+        let mut versioned: Vec<PathBuf> = Vec::new();
+        for entry in sorted_children(&base)? {
+            if !entry.is_dir() {
+                continue;
+            }
+            let name = file_name(&entry);
+            // Staging leftovers (8.5) are candidates wherever they sit. The original Python pseudocode would descend into a
+            // top-level `.tmp-` entry as if it were a palette directory and never remove it (deviation D-13).
+            if is_staging(&name) || name.as_bytes().first().is_some_and(u8::is_ascii_digit) {
+                candidates.push(entry);
+                continue;
+            }
+            let runs_root = entry.join("runs");
+            if runs_root.is_dir() {
+                versioned.extend(child_dirs(&runs_root)?);
+                candidates.extend(
+                    child_dirs(&entry)?
+                        .into_iter()
+                        .filter(|p| file_name(p) != "runs"),
+                );
+            } else {
+                candidates.extend(child_dirs(&entry)?);
+            }
+        }
+
+        for run_dir in versioned {
+            let name = file_name(&run_dir);
+            if current_run.as_deref() == Some(name.as_str()) {
+                continue;
+            }
+            let Some(issued) = parse_stamp(&name) else {
+                continue;
+            };
+            if unix_secs_of(&issued) < cutoff {
+                let _ = fs::remove_dir_all(&run_dir);
                 removed += 1;
             }
-            continue;
         }
-        let Some(valid) = parse_stamp(&name) else {
-            continue;
-        };
-        if unix_secs_of(&valid) < cutoff {
-            remove_frame(&cfg.state_dir, layer, &name)?;
-            if delisted.grace_over(&format!("{layer}/{name}")) {
-                let _ = fs::remove_dir_all(&ts_dir);
-                removed += 1;
+
+        for ts_dir in candidates {
+            let name = file_name(&ts_dir);
+            if is_staging(&name) {
+                if let Ok(modified) = ts_dir.metadata().and_then(|m| m.modified())
+                    && unix_secs(modified) < now_secs - STAGING_GRACE_S
+                {
+                    let _ = fs::remove_dir_all(&ts_dir);
+                    removed += 1;
+                }
+                continue;
+            }
+            let Some(valid) = parse_stamp(&name) else {
+                continue;
+            };
+            if unix_secs_of(&valid) < cutoff {
+                remove_frame(&cfg.state_dir, layer, &name)?;
+                if delisted.grace_over(&format!("{layer}/{name}")) {
+                    let _ = fs::remove_dir_all(&ts_dir);
+                    removed += 1;
+                }
             }
         }
     }
-    if let Some(s3) = radar_core::object_store::global()
+    prune_manifest_orphans(&cfg.state_dir, &manifest, layer, cutoff)?;
+    if base.exists()
+        && let Some(s3) = radar_core::object_store::global()
         && let Err(err) = sweep_layer_s3(
             s3,
             cfg,
@@ -284,6 +287,74 @@ pub fn sweep_layer(
     Ok(removed)
 }
 
+/// Timestamps in `manifest.layers.<layer>` strictly older than `cutoff` for non-run-based layers.
+fn expired_manifest_frames(
+    manifest: &radar_core::manifest::Manifest,
+    layer: &str,
+    cutoff: f64,
+) -> Vec<String> {
+    let Some(entry) = manifest.layers.get(layer) else {
+        return Vec::new();
+    };
+    if entry.extra.contains_key("run_id") {
+        return Vec::new();
+    }
+    entry
+        .frames
+        .iter()
+        .map(|f| f.timestamp.as_str())
+        .chain(entry.timestamps.iter().map(String::as_str))
+        .filter(|ts| parse_stamp(ts).is_some_and(|dt| unix_secs_of(&dt) < cutoff))
+        .map(str::to_string)
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect()
+}
+
+/// Packed bucket ids in `manifest.layers.<layer>` strictly older than `cutoff` for non-run-based layers.
+fn expired_manifest_packed_buckets(
+    manifest: &radar_core::manifest::Manifest,
+    layer: &str,
+    cutoff: f64,
+) -> Vec<String> {
+    let Some(entry) = manifest.layers.get(layer) else {
+        return Vec::new();
+    };
+    if entry.extra.contains_key("run_id") {
+        return Vec::new();
+    }
+    packed_buckets(manifest, layer)
+        .into_iter()
+        .filter(|b| packed_bucket_time(&b.id).is_some_and(|t| unix_secs_of(&t) < cutoff))
+        .map(|b| b.id)
+        .collect()
+}
+
+/// Remove expired orphan frame entries and expired packed bucket entries from the manifest.
+/// Returns `true` if the manifest was modified.
+fn prune_manifest_orphans(
+    state_dir: &Path,
+    manifest: &radar_core::manifest::Manifest,
+    layer: &str,
+    cutoff: f64,
+) -> Result<bool, CleanupError> {
+    let mut changed = false;
+    let expired_buckets = expired_manifest_packed_buckets(manifest, layer, cutoff);
+    if !expired_buckets.is_empty() {
+        let gone: std::collections::BTreeSet<&str> =
+            expired_buckets.iter().map(String::as_str).collect();
+        remove_packed_buckets(state_dir, layer, |id| gone.contains(id))?;
+        changed = true;
+    }
+    let orphan_frames = expired_manifest_frames(manifest, layer, cutoff);
+    if !orphan_frames.is_empty() {
+        let refs: Vec<&str> = orphan_frames.iter().map(String::as_str).collect();
+        remove_frames(state_dir, layer, &refs)?;
+        changed = true;
+    }
+    Ok(changed)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn sweep_layer_s3(
     s3: &radar_core::object_store::S3Store,
@@ -297,7 +368,7 @@ fn sweep_layer_s3(
 ) -> Result<i64, CleanupError> {
     let now_secs = unix_secs(now);
     let cutoff = now_secs - (retention_min as f64) * 60.0;
-    let manifest = read_manifest(&cfg.state_dir)?;
+    let mut manifest = read_manifest(&cfg.state_dir)?;
     let current_run: Option<String> = manifest
         .layers
         .get(layer)
@@ -344,10 +415,26 @@ fn sweep_layer_s3(
             }
         }
     }
-    // Manifest first, in one locked write: de-list the frames before their tiles disappear.
-    if update_manifest && !expired_frames.is_empty() {
-        let frames: Vec<&str> = expired_frames.iter().map(String::as_str).collect();
-        remove_frames(&cfg.state_dir, layer, &frames)?;
+    // Manifest first, in one locked write: de-list the frames and expired packed buckets before
+    // their tiles disappear, including orphaned manifest entries with no remaining S3 objects.
+    if update_manifest {
+        let mut manifest_changed = false;
+        let expired_buckets = expired_manifest_packed_buckets(&manifest, layer, cutoff);
+        if !expired_buckets.is_empty() {
+            let gone: std::collections::BTreeSet<&str> =
+                expired_buckets.iter().map(String::as_str).collect();
+            remove_packed_buckets(&cfg.state_dir, layer, |id| gone.contains(id))?;
+            manifest_changed = true;
+        }
+        expired_frames.extend(expired_manifest_frames(&manifest, layer, cutoff));
+        if !expired_frames.is_empty() {
+            let frames: Vec<&str> = expired_frames.iter().map(String::as_str).collect();
+            remove_frames(&cfg.state_dir, layer, &frames)?;
+            manifest_changed = true;
+        }
+        if manifest_changed {
+            manifest = read_manifest(&cfg.state_dir)?;
+        }
     }
     let mut removed = delete_keys(s3, &expired, deadline)?;
     removed += sweep_packed_s3(
@@ -679,6 +766,166 @@ mod tests {
                 "tiles/packed/radar/20261128_21.s00.rts",
                 "tiles/packed/radar/sub/2026-11-28T20:30:00Z.rtb",
             ]
+        );
+    }
+
+    #[test]
+    fn sweep_layer_s3_prunes_orphan_manifest_frames_and_leaves_run_layers_alone() {
+        use radar_core::manifest::{AddOptions, ReplaceOptions, add_frame, replace_layer};
+
+        let (endpoint, _objects) = mock_s3(&[]);
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path().join("state");
+        fs::create_dir_all(&state).unwrap();
+        let s3 = mock_store(endpoint, dir.path());
+        let cfg = TileCleanupConfig::new(dir.path().join("tiles"), &state, dir.path().join("grid"));
+
+        let add_opts = AddOptions {
+            palettes: vec!["classic".into()],
+            ..Default::default()
+        };
+        add_frame(&state, "radar", "2026-11-10T17:15:49+00:00", &add_opts).unwrap();
+        add_frame(&state, "radar", "2026-12-24T16:30:00+00:00", &add_opts).unwrap();
+
+        let mut meta = serde_json::Map::new();
+        meta.insert("run_id".into(), serde_json::json!("20261224_12"));
+        replace_layer(
+            &state,
+            "radar-hrrr",
+            &["2026-11-10T17:00:00+00:00".to_string()],
+            &ReplaceOptions {
+                palettes: vec!["classic".into()],
+                layer_metadata: Some(meta),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let now = SystemTime::from(parse_stamp("2026-12-24T17:00:00+00:00").unwrap());
+        let mut delisted = Delisted::load(&state, "test", unix_secs(now)).unwrap();
+        sweep_layer_s3(
+            &s3,
+            &cfg,
+            "radar",
+            240,
+            now,
+            true,
+            Instant::now() + SWEEP_BUDGET,
+            &mut delisted,
+        )
+        .unwrap();
+        sweep_layer_s3(
+            &s3,
+            &cfg,
+            "radar-hrrr",
+            720,
+            now,
+            true,
+            Instant::now() + SWEEP_BUDGET,
+            &mut delisted,
+        )
+        .unwrap();
+
+        let manifest = read_manifest(&state).unwrap();
+        assert_eq!(
+            manifest.layers["radar"].timestamps,
+            vec!["2026-12-24T16:30:00+00:00"]
+        );
+        assert_eq!(
+            manifest.layers["radar-hrrr"].timestamps,
+            vec!["2026-11-10T17:00:00+00:00"]
+        );
+    }
+
+    #[test]
+    fn sweep_layer_s3_delists_expired_packed_buckets_and_deletes_after_grace() {
+        use radar_core::manifest::packed::{PackedBucket, PackedLayout, upsert_packed_bucket};
+        use radar_core::manifest::{AddOptions, add_frame};
+
+        let keys = [
+            "tiles/packed/radar/2026-12-24T04:00:00Z.rtb",
+            "tiles/packed/radar/2026-12-24T04:00:00Z.bucket.json",
+            "tiles/packed/radar/2026-12-24T16:30:00Z.rtb",
+        ];
+        let (endpoint, objects) = mock_s3(&keys);
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path().join("state");
+        fs::create_dir_all(&state).unwrap();
+        let s3 = mock_store(endpoint, dir.path());
+        let cfg = TileCleanupConfig::new(dir.path().join("tiles"), &state, dir.path().join("grid"));
+
+        let add_opts = AddOptions {
+            palettes: vec!["classic".into()],
+            ..Default::default()
+        };
+        add_frame(&state, "radar", "2026-12-24T16:30:00+00:00", &add_opts).unwrap();
+        let layout = PackedLayout {
+            tile_size: 512,
+            min_zoom: 3,
+            max_zoom: 6,
+            cols: 2,
+            max_slots: 24,
+            color_key: "reflectivity".into(),
+            categorical: false,
+            scale: 2.5,
+            offset: 0.0,
+            types: None,
+        };
+        upsert_packed_bucket(
+            &state,
+            "radar",
+            &layout,
+            &PackedBucket {
+                id: "2026-12-24T04:00:00Z".into(),
+                v: 1,
+                slots: vec!["2026-12-24T04:00:10+00:00".into()],
+            },
+        )
+        .unwrap();
+        upsert_packed_bucket(
+            &state,
+            "radar",
+            &layout,
+            &PackedBucket {
+                id: "2026-12-24T16:30:00Z".into(),
+                v: 1,
+                slots: vec!["2026-12-24T16:30:10+00:00".into()],
+            },
+        )
+        .unwrap();
+
+        let now = SystemTime::from(parse_stamp("2026-12-24T17:00:00+00:00").unwrap());
+        let grace = radar_core::manifest::delisted::DELETE_GRACE_SECS;
+        let run = |t: f64| {
+            let mut delisted = Delisted::load(&state, "test", t).unwrap();
+            let removed = sweep_layer_s3(
+                &s3,
+                &cfg,
+                "radar",
+                240,
+                now,
+                true,
+                Instant::now() + SWEEP_BUDGET,
+                &mut delisted,
+            )
+            .unwrap();
+            delisted.save().unwrap();
+            removed
+        };
+
+        assert_eq!(run(0.0), 0, "first sweep de-lists and starts grace clock");
+        let manifest = read_manifest(&state).unwrap();
+        let ids: Vec<String> = packed_buckets(&manifest, "radar")
+            .into_iter()
+            .map(|b| b.id)
+            .collect();
+        assert_eq!(ids, vec!["2026-12-24T16:30:00Z"]);
+        assert_eq!(objects.lock().unwrap().len(), 3);
+
+        assert_eq!(run(grace), 2, "expired bucket objects removed after grace");
+        assert_eq!(
+            *objects.lock().unwrap(),
+            ["tiles/packed/radar/2026-12-24T16:30:00Z.rtb"]
         );
     }
 }
