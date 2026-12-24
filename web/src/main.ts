@@ -308,8 +308,8 @@ const map: MLMap = new maplibregl.Map({
   hash: "map",
 });
 const PHONE = matchMedia("(max-width: 820px)");
-map.addControl(new maplibregl.AttributionControl({ compact: true }), PHONE.matches ? "bottom-left" : "bottom-right");
-map.addControl(new maplibregl.NavigationControl({ showCompass: false }), "bottom-right");
+const mapCredits = new maplibregl.AttributionControl({ compact: true });
+const mapZoom = new maplibregl.NavigationControl({ showCompass: false });
 
 const overlays = new Overlays(map, state.overlays);
 overlays.setCanadianWarnings(stored("rng.canadianWarnings", false));
@@ -713,7 +713,8 @@ async function syncWind() {
 
 // ---------- rendering: timeline, legend, chips, sheet ----------
 
-const TIME_FMT = new Intl.DateTimeFormat(undefined, { weekday: PHONE.matches ? "short" : "long", hour: "numeric", minute: "2-digit" });
+const timeFormat = () => new Intl.DateTimeFormat(undefined, { weekday: PHONE.matches ? "short" : "long", hour: "numeric", minute: "2-digit" });
+let TIME_FMT = timeFormat();
 const SOURCE_SUFFIX = FRAME_SOURCE_SUFFIX;
 const SOURCE_TITLE = FRAME_SOURCE_TITLE;
 
@@ -1315,6 +1316,7 @@ async function renderForecast(refresh = false) {
     void aqPromise.catch(() => {});
     if (refresh || lat !== state.place.latitude || lon !== state.place.longitude || activeModel !== state.forecastModel) return;
     body.innerHTML = `<p class="muted">Can't reach the forecast API.</p><button id="forecast-retry" class="retry">Retry</button>`;
+    void renderAlerts();
     return;
   }
   const aq = await aqPromise;
@@ -1744,6 +1746,10 @@ function setPlace(place: Place, fly = true) {
   state.place = place;
   state.forecastComparison = null;
   store("rng.place", place);
+  // The closed panel must never show the last city's weather.
+  $("panel-temp").textContent = "";
+  placeAlertCount = 0;
+  labelPanelToggle();
   renderLocationCard(null);
   addPlaceMarker();
   if (fly) map.flyTo({ center: [place.longitude, place.latitude], zoom: Math.max(map.getZoom(), 6.5), duration: 900 });
@@ -1940,9 +1946,16 @@ function placeControls() {
     move(row, "styles", "globe-toggle", "isobars-toggle", "locate", "sheet-toggle");
     $("zoom").before($("storms"), $("speed"));
   }
+  for (const control of [mapCredits, mapZoom]) if (map.hasControl(control)) map.removeControl(control);
+  map.addControl(mapCredits, phone ? "bottom-left" : "bottom-right");
+  map.addControl(mapZoom, "bottom-right");
   setPanelCollapsed(phone);
 }
-PHONE.addEventListener("change", placeControls);
+PHONE.addEventListener("change", () => {
+  placeControls();
+  TIME_FMT = timeFormat();
+  showCurrentFrame();
+});
 placeControls();
 
 // The timeline grows with notices and Level II details; the phone layout stacks on its real height.
@@ -2034,9 +2047,11 @@ $("slider").addEventListener("input", (e) => {
 function toggleSheet(open?: boolean) {
   const sheet = $("sheet");
   const show = open ?? sheet.hidden;
+  const hadFocus = sheet.contains(document.activeElement);
   sheet.hidden = !show;
   $("sheet-toggle").setAttribute("aria-expanded", String(show));
-  if (show) $("replay-sheet").hidden = true;
+  if (show) toggleReplaySheet(false);
+  else if (hadFocus) $("sheet-toggle").focus();
 }
 $("sheet-toggle").addEventListener("click", () => toggleSheet());
 $("sheet-close").addEventListener("click", () => toggleSheet(false));
@@ -2239,6 +2254,7 @@ document.addEventListener("keydown", (e) => {
     showCurrentFrame();
   } else if (e.key === "Escape") {
     toggleSheet(false);
+    toggleReplaySheet(false);
     popup.remove();
   } else if (OVERLAY_KEYS[e.key.toLowerCase()] && !replaying()) {
     const id = OVERLAY_KEYS[e.key.toLowerCase()];
@@ -2539,10 +2555,15 @@ async function returnToLive() {
 function toggleReplaySheet(open?: boolean) {
   const sheet = $("replay-sheet");
   const show = open ?? sheet.hidden;
+  const hadFocus = sheet.contains(document.activeElement);
   sheet.hidden = !show;
   $("storms").setAttribute("aria-expanded", String(show));
-  if (!show) return;
+  if (!show) {
+    if (hadFocus) $(PHONE.matches ? "sheet-toggle" : "storms").focus();
+    return;
+  }
   toggleSheet(false);
+  if (PHONE.matches) $("replay-close").focus();
   void loadCatalogue();
 }
 
