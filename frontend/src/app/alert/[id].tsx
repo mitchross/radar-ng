@@ -18,13 +18,21 @@ import type { NWSAlert } from "../../types/weather";
 import { readingColumnStyle } from "../../lib/tabletLayout";
 import { PlainEnglish } from "../../components/map/MapInfoSheet";
 import { useAlertExplanation } from "../../hooks/useAlertExplanation";
+import { parseNwsDescription } from "../../../../web/src/shared/alertDetail";
 
 const useStyles = createThemedStyles(createStyles);
 
 /** Optional AI summary above the official text; renders nothing when AI is off or down. */
 function AlertExplanation({ alertId }: { alertId: string }) {
   const { explanation } = useAlertExplanation(alertId);
-  return explanation ? <PlainEnglish what={explanation.what} doText={explanation.do} /> : null;
+  return explanation ? (
+    <PlainEnglish
+      what={explanation.what}
+      doText={explanation.do}
+      timing={explanation.timing}
+      impact={explanation.impact}
+    />
+  ) : null;
 }
 
 type Severity = NWSAlert["properties"]["severity"];
@@ -155,10 +163,31 @@ export default function AlertDetailScreen() {
 
           <AlertExplanation alertId={alert.properties.id} />
 
-          {/* Description */}
-          <Section label="DESCRIPTION">
-            <Text selectable style={styles.bodyText}>{alert.properties.description}</Text>
-          </Section>
+          {/* Description (structured NWS bullet sections when present) */}
+          {(() => {
+            const parsed = parseNwsDescription(alert.properties.description);
+            if (parsed.sections.length > 0) {
+              return (
+                <>
+                  {parsed.plain.map((p, i) => (
+                    <Section key={`p-${i}`} label={i === 0 ? "OVERVIEW" : "DETAILS"}>
+                      <Text selectable style={styles.bodyText}>{p}</Text>
+                    </Section>
+                  ))}
+                  {parsed.sections.map((s) => (
+                    <Section key={s.label} label={s.label.toUpperCase()}>
+                      <Text selectable style={styles.bodyText}>{s.body}</Text>
+                    </Section>
+                  ))}
+                </>
+              );
+            }
+            return (
+              <Section label="DESCRIPTION">
+                <Text selectable style={styles.bodyText}>{alert.properties.description}</Text>
+              </Section>
+            );
+          })()}
 
           {/* What to do */}
           {alert.properties.instruction ? (

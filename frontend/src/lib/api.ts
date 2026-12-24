@@ -315,6 +315,7 @@ export async function fetchServerStatus(
 export interface Briefing {
   headline: string;
   body: string;
+  hype_check?: string;
   model?: string;
 }
 
@@ -335,7 +336,14 @@ export async function fetchBriefing(
     const res = await fetchWithTimeout(`${serverUrl}/api/briefing?${q}`, {}, signal, 25_000);
     if (!res.ok) return null;
     const body = (await res.json()) as { available?: boolean } & Partial<Briefing>;
-    return body.available && body.body ? { headline: body.headline ?? "", body: body.body, model: body.model } : null;
+    return body.available && body.body
+      ? {
+          headline: body.headline ?? "",
+          body: body.body,
+          hype_check: body.hype_check || undefined,
+          model: body.model,
+        }
+      : null;
   } catch {
     return null;
   }
@@ -360,12 +368,19 @@ export async function explainAlert(
   serverUrl: string,
   id: string,
   signal?: AbortSignal,
-): Promise<{ what: string; do: string } | null> {
+): Promise<{ what: string; do: string; timing?: string; impact?: string } | null> {
   try {
     const res = await fetchWithTimeout(`${serverUrl}/api/alerts/explain?id=${encodeURIComponent(id)}`, {}, signal, 25_000);
     if (!res.ok) return null;
-    const body = (await res.json()) as { available?: boolean; what?: string; do?: string };
-    return body.available && body.what ? { what: body.what, do: body.do ?? "" } : null;
+    const body = (await res.json()) as { available?: boolean; what?: string; do?: string; timing?: string; impact?: string };
+    return body.available && body.what
+      ? {
+          what: body.what,
+          do: body.do ?? "",
+          timing: body.timing || undefined,
+          impact: body.impact || undefined,
+        }
+      : null;
   } catch {
     return null;
   }

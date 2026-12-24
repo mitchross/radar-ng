@@ -101,3 +101,41 @@ it("splits Michigan snow periods at dry or missing hours and advances after a br
   expect(snowSpotView(spot, time[1], zone).window).toBe("First of 2 · 9 am–10 am · 1 in");
   expect(snowSpotView(spot, time[5], zone).peak).toBeUndefined();
 });
+
+it("computes heaviest dump across all waves, storm scale, snow character, drifting, chances, and models", () => {
+  const at = Date.parse("2026-12-24T15:00Z");
+  const time = Array.from({ length: 12 }, (_, i) => at + (i + 1) * 3600000);
+  const spot = {
+    hourly: {
+      time,
+      snowfallIn: [0.1, 0.2, 0, 0, 0.5, 1.2, 1.6, 0.9, 0.3, 0, 0, 0],
+      temperatureF: [29, 29, 28, 28, 27, 26, 25, 24, 24, 23, 22, 22],
+      windMph: [12, 14, 15, 18, 22, 28, 32, 25, 16, 12, 10, 8],
+      windGustsMph: [18, 20, 22, 25, 33, 41, 46, 36, 24, 18, 15, 12],
+    },
+    nbm24hIn: 5.0,
+    nbm48hIn: 5.1,
+    nbm72hIn: 5.1,
+    chance: [
+      { inches: 8, pct: 18, windowEnd: at + 24 * 3600000 },
+      { inches: 1, pct: 95, windowEnd: at + 24 * 3600000 },
+      { inches: 4, pct: 72, windowEnd: at + 24 * 3600000 },
+    ],
+    sources: ["open-meteo", "nbm", "wpc"],
+  };
+  const v = snowSpotView(spot, at, { timeZone: "America/Detroit", utcOffsetSeconds: -18000 });
+  expect(v.waves).toHaveLength(2);
+  expect(v.waves[0].isHeaviest).toBe(false);
+  expect(v.waves[1].isHeaviest).toBe(true);
+  expect(v.heaviest?.rateInHr).toBe(1.6);
+  expect(v.heaviest?.summary).toContain("Dumps hardest");
+  expect(v.heaviest?.summary).toContain("peak 1.6 in/h");
+  expect(v.scale.tier).toBe("blizzard");
+  expect(v.character).toContain("Packing snow");
+  expect(v.drifting).toContain("Near-whiteout risk");
+  expect(v.drifting).toContain("46 mph");
+  expect(v.chances.map((c) => c.label)).toEqual(['1"+', '4"+', '8"+']);
+  expect(v.models?.agreement).toBe("agree");
+  expect(v.bars.filter((b) => b.isPeak)).toHaveLength(1);
+  expect(v.barAxis.length).toBeGreaterThanOrEqual(2);
+});
