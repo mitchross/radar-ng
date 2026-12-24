@@ -234,6 +234,19 @@ fn has_features(body: &Value) -> bool {
         .is_some_and(Value::is_array)
 }
 
+/// `"tornado warning"` to `"Tornado Warning"`. Clients match NWS event names by exact case.
+fn title_case(text: &str) -> String {
+    text.split_whitespace()
+        .map(|word| {
+            let mut chars = word.chars();
+            chars.next().map_or_else(String::new, |first| {
+                first.to_uppercase().chain(chars).collect()
+            })
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// Normalize Environment and Climate Change Canada (ECCC) OGC weather-alert features into
 /// NWS-compatible GeoJSON features (`status = "Actual"`, mapped `severity`/`urgency`).
 #[must_use]
@@ -258,12 +271,12 @@ pub fn normalize_eccc_features(body: &Value) -> Vec<Value> {
             if str_prop(props, "status_en").is_some_and(|s| s.eq_ignore_ascii_case("ended")) {
                 return None;
             }
-            let raw_id = str_prop(props, "alert_code")
-                .or_else(|| obj.get("id").and_then(Value::as_str).map(str::to_string))?;
+            // `alert_code` is a type code (`SPS`) that many areas share, never an identity.
+            let raw_id = obj.get("id").and_then(Value::as_str)?;
             let id = format!("eccc:{raw_id}");
             let event = str_prop(props, "alert_name_en")
                 .or_else(|| str_prop(props, "alert_short_name_en"))
-                .unwrap_or_else(|| "Weather Alert".into());
+                .map_or_else(|| "Weather Alert".into(), |name| title_case(&name));
             let alert_type = str_prop(props, "alert_type")
                 .unwrap_or_default()
                 .to_ascii_lowercase();
@@ -294,6 +307,7 @@ pub fn normalize_eccc_features(body: &Value) -> Vec<Value> {
                 (None, Some(prov)) => Value::String(prov.to_string()),
                 (None, None) => Value::Null,
             };
+            let time = |key: &str| str_prop(props, key).map_or(Value::Null, Value::String);
             let headline = match &feature_name {
                 Some(area) => Value::String(format!("{event} in effect for {area}")),
                 None => Value::String(event.clone()),
@@ -310,9 +324,12 @@ pub fn normalize_eccc_features(body: &Value) -> Vec<Value> {
                     "urgency": urgency,
                     "headline": headline,
                     "description": str_prop(props, "alert_text_en").map_or(Value::Null, Value::String),
-                    "sent": str_prop(props, "publication_datetime").map_or(Value::Null, Value::String),
-                    "expires": str_prop(props, "expiration_datetime").map_or(Value::Null, Value::String),
-                    "ends": str_prop(props, "event_end_datetime").map_or(Value::Null, Value::String),
+                    "sent": time("publication_datetime"),
+                    // The app hides an alert that has neither `effective` nor `onset`.
+                    "effective": time("publication_datetime"),
+                    "onset": time("validity_datetime"),
+                    "expires": time("expiration_datetime"),
+                    "ends": time("event_end_datetime"),
                     "areaDesc": area_desc,
                     "senderName": "Environment and Climate Change Canada",
                     "affectedZones": [],
@@ -653,55 +670,58 @@ mod tests {
 
     #[test]
     fn normalizes_eccc_alerts_and_drops_ended() {
+        let feature = |id: &str, lon: f64, area: &str, status: &str| {
+            json!({
+                "id": id,
+                "type": "Feature",
+                "geometry": square(lon, 45.0),
+                "properties": {
+                    "alert_code": "TOW",
+                    "alert_type": "warning",
+                    "alert_name_en": "tornado warning",
+                    "alert_text_en": "Take cover.",
+                    "publication_datetime": "2026-12-16T18:00:00.330Z",
+                    "validity_datetime": "2026-12-16T19:00:00.000Z",
+                    "expiration_datetime": "2026-12-17T06:00:00.330Z",
+                    "event_end_datetime": "2026-12-17T08:00:00.000Z",
+                    "risk_colour_en": "red",
+                    "feature_name_en": area,
+                    "province": "ON",
+                    "status_en": status
+                }
+            })
+        };
         let eccc = json!({
             "type": "FeatureCollection",
             "features": [
-                {
-                    "id": "ca-1",
-                    "type": "Feature",
-                    "geometry": square(-76.0, 45.0),
-                    "properties": {
-                        "alert_code": "CA-W-101",
-                        "alert_type": "warning",
-                        "alert_name_en": "Winter Storm Warning",
-                        "alert_text_en": "Heavy snow expected.",
-                        "publication_datetime": "2026-12-16T18:00:00Z",
-                        "expiration_datetime": "2026-12-17T06:00:00Z",
-                        "event_end_datetime": "2026-12-17T06:00:00Z",
-                        "risk_colour_en": "red",
-                        "feature_name_en": "Ottawa North",
-                        "province": "ON",
-                        "status_en": "continued"
-                    }
-                },
-                {
-                    "id": "ca-2",
-                    "type": "Feature",
-                    "geometry": square(-80.0, 43.0),
-                    "properties": {
-                        "alert_code": "CA-E-202",
-                        "alert_type": "advisory",
-                        "alert_name_en": "Ended Advisory",
-                        "status_en": "ended"
-                    }
-                }
+                feature("1_fea1-1", -76.0, "Ottawa North", "continued"),
+                feature("1_fea1-2", -80.0, "Barrie", "issued"),
+                feature("1_fea1-3", -84.0, "Sudbury", "ended"),
             ]
         });
         let out = normalize_eccc_features(&eccc);
-        assert_eq!(out.len(), 1);
+        // Areas under the same alert code keep separate ids.
+        let out_ids: Vec<_> = out.iter().map(|f| f["id"].clone()).collect();
+        assert_eq!(out_ids, ["eccc:1_fea1-1", "eccc:1_fea1-2"]);
         let p = &out[0]["properties"];
-        assert_eq!(out[0]["id"], "eccc:CA-W-101");
+        assert_eq!(p["id"], out[0]["id"]);
         assert_eq!(p["status"], "Actual");
+        assert_eq!(p["event"], "Tornado Warning");
+        assert_eq!(p["headline"], "Tornado Warning in effect for Ottawa North");
         assert_eq!(p["severity"], "Severe");
         assert_eq!(p["urgency"], "Immediate");
         assert_eq!(p["areaDesc"], "Ottawa North, ON");
+        assert_eq!(p["effective"], "2026-12-16T18:00:00.330Z");
+        assert_eq!(p["onset"], "2026-12-16T19:00:00.000Z");
+        assert_eq!(p["expires"], "2026-12-17T06:00:00.330Z");
+        assert_eq!(p["ends"], "2026-12-17T08:00:00.000Z");
         let combined = json!({"type": "FeatureCollection", "features": out});
         let feed = AlertFeed::from_value(&combined).expect("feed");
         assert!(feed.has_polygon_match(45.5, -75.5));
         assert!(!feed.has_polygon_match(25.0, -80.0));
         assert_eq!(
             ids(&feed.point_body(45.5, -75.5, &[])),
-            vec!["eccc:CA-W-101"]
+            vec!["eccc:1_fea1-1"]
         );
     }
 }
