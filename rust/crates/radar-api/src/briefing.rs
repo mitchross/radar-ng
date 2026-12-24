@@ -22,18 +22,19 @@ use serde_json::{Value, json};
 use tokio::sync::watch;
 
 use crate::alerts::alerts_for;
-use crate::forecast::forecast_for;
+use crate::forecast::{ForecastModel, forecast_for, forecast_lookup_model};
 use crate::nowcast::nowcast_point;
 use crate::params::{Issues, query_param};
 use crate::respond;
+use crate::snow::snow_for;
 use crate::state::AppState;
 use crate::upstream;
 
 /// System prompt for the briefing.
-pub const BRIEFING_SYSTEM: &str = r#"You narrate the weather for a personal radar app. Be warm, a little playful, and concise. Use ONLY the JSON facts given; never invent numbers, alerts or storms. If there is an active alert or an incoming storm, say that first and plainly. When snowfall is forecast, mention its timing and peak hourly amount. Do not infer lake effect or warnings. Use local clock times like 2:40 PM. Reply as JSON: {"headline": "<= 8 words", "body": "1-2 short sentences, <= 45 words"}."#;
+pub const BRIEFING_SYSTEM: &str = r#"You narrate the weather for a personal radar app like a calm, sharp, zero-hype local meteorologist. Use ONLY the JSON facts given; never invent numbers, alerts, or storms. Lead plainly with any active alert or incoming storm. When snow_storm is present, name the heaviest dump window/hour, expected local accumulation, and practical impact (roads, blowing/drifting, snow weight). When upcoming_storms has a future system (days 2-14, like next Thursday), state plainly whether it looks small, moderate, or big, and if model_check shows models disagreeing, say it is too early to buy the hype. Do not infer lake effect or warnings. Use local clock times like 2:40 PM. Reply as JSON: {"headline": "<= 8 words", "body": "1-3 short plain sentences, <= 65 words", "hype_check": "optional 1 short anti-hype sentence on storm size or next-week model confidence, or empty string"}."#;
 
-/// System prompt for the alert explainer (spec 7.5, verbatim).
-pub const EXPLAIN_SYSTEM: &str = r#"You explain official NWS weather alerts to a regular person. Use ONLY the alert text given. Reply as JSON: {"what": "one plain sentence on what is happening and where", "do": "one plain sentence on what to do"}. No hype, no emojis."#;
+/// System prompt for the alert explainer (spec 7.5 + timing/impact summary).
+pub const EXPLAIN_SYSTEM: &str = r#"You explain official NWS weather alerts to a regular person. Use ONLY the alert text given. Reply as JSON: {"what": "one plain sentence on what is happening and where", "timing": "optional short phrase for worst/peak timing from the alert text, or empty string", "impact": "optional short phrase for key local impacts (snow/wind/roads) from the alert text, or empty string", "do": "one plain sentence on what to do"}. No hype, no emojis."#;
 
 /// WMO weather codes as labels.
 const WMO: &[(i64, &str)] = &[
@@ -297,7 +298,486 @@ pub fn incoming_storm(storms: &Value, lat: f64, lon: f64) -> Option<Value> {
     best.map(|(_, value)| value)
 }
 
+/// Summarize hyper-local snow storm timing, heaviest dump window, wind/drifting, and character.
+#[must_use]
+pub fn summarize_snow_storm(
+    forecast: &Value,
+    snow: Option<&Value>,
+    now: DateTime<Utc>,
+) -> Option<Value> {
+    let offset = py_int_or_zero(forecast.get("utc_offset_seconds"));
+    let snow = snow?;
+    let hourly = snow.get("hourly");
+    let times: Vec<DateTime<Utc>> = hourly
+        .and_then(|h| h.get("time"))
+        .and_then(Value::as_array)
+        .map_or_default(|a| {
+            a.iter()
+                .filter_map(|t| {
+                    t.as_str()
+                        .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+                })
+                .map(|dt| dt.with_timezone(&Utc))
+                .collect()
+        });
+    let snowfall: Vec<Option<f64>> = hourly
+        .and_then(|h| h.get("snowfall_in"))
+        .and_then(Value::as_array)
+        .map_or_default(|a| a.iter().map(Value::as_f64).collect());
+    let temps: Vec<Option<f64>> = hourly
+        .and_then(|h| h.get("temperature_f"))
+        .and_then(Value::as_array)
+        .map_or_default(|a| a.iter().map(Value::as_f64).collect());
+    let winds: Vec<Option<f64>> = hourly
+        .and_then(|h| h.get("wind_mph"))
+        .and_then(Value::as_array)
+        .map_or_default(|a| a.iter().map(Value::as_f64).collect());
+    let gusts: Vec<Option<f64>> = hourly
+        .and_then(|h| h.get("wind_gusts_mph"))
+        .and_then(Value::as_array)
+        .map_or_default(|a| a.iter().map(Value::as_f64).collect());
+
+    let nbm_24 = snow.get("nbm_24h_in").and_then(Value::as_f64);
+    let nbm_48 = snow.get("nbm_48h_in").and_then(Value::as_f64);
+    let nbm_72 = snow.get("nbm_72h_in").and_then(Value::as_f64);
+    let on_ground = snow.get("on_ground_in").and_then(Value::as_f64);
+    let max_nbm = [nbm_24, nbm_48, nbm_72]
+        .into_iter()
+        .flatten()
+        .fold(0.0_f64, f64::max);
+
+    let future: Vec<(usize, DateTime<Utc>, f64)> = times
+        .iter()
+        .zip(snowfall.iter())
+        .enumerate()
+        .filter_map(|(i, (t, s))| {
+            let amt = (*s)?;
+            (*t > now && *t <= now + chrono::Duration::hours(72)).then_some((i, *t, amt.max(0.0)))
+        })
+        .collect();
+    let total_om: f64 = future.iter().map(|(_, _, a)| *a).sum();
+    if total_om < 0.1 && max_nbm < 0.1 && on_ground.unwrap_or(0.0) < 0.5 {
+        return None;
+    }
+
+    let fmt_local = |dt: DateTime<Utc>| {
+        (dt + chrono::Duration::seconds(offset))
+            .naive_utc()
+            .format("%A %-I:%M %p")
+            .to_string()
+    };
+
+    let mut out = serde_json::Map::new();
+    for (k, v) in [
+        ("nbm_24h_in", nbm_24),
+        ("nbm_48h_in", nbm_48),
+        ("nbm_72h_in", nbm_72),
+        ("on_ground_in", on_ground),
+        (
+            "past_24h_in",
+            snow.get("past_24h_in").and_then(Value::as_f64),
+        ),
+        ("ice_72h_in", snow.get("ice_72h_in").and_then(Value::as_f64)),
+    ] {
+        if let Some(val) = v {
+            out.insert(k.into(), json!(round_digits(val, 2)));
+        }
+    }
+    if let Some(chance) = snow
+        .get("chance")
+        .filter(|c| c.as_array().is_some_and(|a| !a.is_empty()))
+    {
+        out.insert("chance".into(), chance.clone());
+    }
+    if !future.is_empty() {
+        out.insert("total_72h_om_in".into(), json!(round_digits(total_om, 2)));
+        let snowy: Vec<(usize, DateTime<Utc>, f64)> = future
+            .iter()
+            .copied()
+            .filter(|(_, _, a)| *a > 0.0)
+            .collect();
+        if let Some(&(peak_i, peak_t, peak_rate)) = snowy.iter().max_by(|a, b| a.2.total_cmp(&b.2))
+        {
+            out.insert("peak_hour_ending".into(), json!(fmt_local(peak_t)));
+            out.insert("peak_rate_in_hr".into(), json!(round_digits(peak_rate, 2)));
+
+            // Best 3-hour rolling snow window.
+            let mut best_win: Option<(DateTime<Utc>, DateTime<Utc>, f64)> = None;
+            for w in future.windows(3) {
+                let sum = w[0].2 + w[1].2 + w[2].2;
+                if sum > 0.0 && best_win.is_none_or(|(_, _, b)| sum > b) {
+                    best_win = Some((w[0].1 - chrono::Duration::hours(1), w[2].1, sum));
+                }
+            }
+            if let Some((ws, we, sum)) = best_win {
+                out.insert(
+                    "heaviest_window".into(),
+                    json!({
+                        "start": fmt_local(ws),
+                        "end": fmt_local(we),
+                        "inches": round_digits(sum, 2),
+                    }),
+                );
+            }
+
+            let max_wind = snowy
+                .iter()
+                .filter_map(|(i, _, _)| winds.get(*i).copied().flatten())
+                .reduce(f64::max);
+            let max_gust = snowy
+                .iter()
+                .filter_map(|(i, _, _)| gusts.get(*i).copied().flatten())
+                .reduce(f64::max);
+            if let Some(w) = max_wind {
+                out.insert(
+                    "max_wind_mph_during_snow".into(),
+                    json!(round_half_even(w) as i64),
+                );
+            }
+            if let Some(g) = max_gust {
+                out.insert(
+                    "max_gust_mph_during_snow".into(),
+                    json!(round_half_even(g) as i64),
+                );
+            }
+
+            let snow_temps: Vec<f64> = snowy
+                .iter()
+                .filter_map(|(i, _, _)| temps.get(*i).copied().flatten())
+                .collect();
+            let char_temp = if !snow_temps.is_empty() {
+                Some(snow_temps.iter().sum::<f64>() / snow_temps.len() as f64)
+            } else {
+                temps.get(peak_i).copied().flatten()
+            };
+            if let Some(tf) = char_temp {
+                let label = if tf >= 31.0 {
+                    "wet and heavy"
+                } else if tf >= 24.0 {
+                    "packing snow"
+                } else if tf >= 15.0 {
+                    "dry and powdery"
+                } else {
+                    "light and fluffy"
+                };
+                out.insert("snow_character".into(), json!(label));
+            }
+        }
+    }
+    Some(Value::Object(out))
+}
+
+#[derive(Debug, Clone)]
+struct UpcomingStormSpan {
+    start_naive: NaiveDateTime,
+    end_naive: NaiveDateTime,
+    start_utc: DateTime<Utc>,
+    end_utc: DateTime<Utc>,
+    kind: &'static str,
+    total_snow_in: f64,
+    total_rain_in: f64,
+    peak_rate_in_hr: f64,
+    max_wind_mph: f64,
+    size: &'static str,
+    days_out: i64,
+}
+
+fn snow_size_label(total_in: f64) -> &'static str {
+    if total_in >= 10.0 {
+        "major"
+    } else if total_in >= 6.0 {
+        "significant"
+    } else if total_in >= 3.0 {
+        "moderate"
+    } else {
+        "small"
+    }
+}
+
+fn scan_upcoming_storms(forecast: &Value, now: DateTime<Utc>) -> Vec<UpcomingStormSpan> {
+    let offset = py_int_or_zero(forecast.get("utc_offset_seconds"));
+    let now_local = (now + chrono::Duration::seconds(offset)).naive_utc();
+    let snow_is_inch = forecast
+        .pointer("/hourly_units/snowfall")
+        .and_then(Value::as_str)
+        == Some("inch");
+    let precip_is_inch = forecast
+        .pointer("/hourly_units/precipitation")
+        .and_then(Value::as_str)
+        == Some("inch");
+    let Some(hourly) = truthy(forecast.get("hourly")) else {
+        return Vec::new();
+    };
+    let Some(times) = hourly.get("time").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let get_f = |k: &str, i: usize| -> Option<f64> {
+        hourly
+            .get(k)
+            .and_then(Value::as_array)
+            .and_then(|a| a.get(i))
+            .and_then(Value::as_f64)
+            .filter(|v| v.is_finite())
+    };
+    let get_i = |k: &str, i: usize| -> Option<i64> {
+        hourly
+            .get(k)
+            .and_then(Value::as_array)
+            .and_then(|a| a.get(i))
+            .and_then(Value::as_i64)
+    };
+
+    #[derive(Clone, Copy)]
+    struct HourSample {
+        local: NaiveDateTime,
+        utc: DateTime<Utc>,
+        snow: f64,
+        rain: f64,
+        wind: f64,
+        freezing: bool,
+    }
+
+    let min_t = now_local + chrono::Duration::hours(24);
+    let max_t = now_local + chrono::Duration::hours(336);
+    let samples: Vec<HourSample> = times
+        .iter()
+        .enumerate()
+        .filter_map(|(i, tv)| {
+            let (local, aware) = parse_wall(tv.as_str()?)?;
+            let local_wall = if aware {
+                local + chrono::Duration::seconds(offset)
+            } else {
+                local
+            };
+            if local_wall < min_t || local_wall > max_t {
+                return None;
+            }
+            let utc = (local_wall - chrono::Duration::seconds(offset)).and_utc();
+            let snow = if snow_is_inch {
+                get_f("snowfall", i).unwrap_or(0.0).max(0.0)
+            } else {
+                0.0
+            };
+            let rain = if precip_is_inch {
+                get_f("precipitation", i).unwrap_or(0.0).max(0.0)
+            } else {
+                0.0
+            };
+            let wind = get_f("wind_speed_10m", i).unwrap_or(0.0).max(0.0);
+            let code = get_i("weather_code", i).unwrap_or(-1);
+            let freezing = matches!(code, 56 | 57 | 66 | 67);
+            Some(HourSample {
+                local: local_wall,
+                utc,
+                snow,
+                rain,
+                wind,
+                freezing,
+            })
+        })
+        .collect();
+
+    // Group active snow bursts allowing <= 4 h breaks so one storm stays one entry.
+    let mut spans: Vec<UpcomingStormSpan> = Vec::new();
+    let mut snow_groups: Vec<Vec<HourSample>> = Vec::new();
+    for s in samples.iter().copied().filter(|s| s.snow > 0.0) {
+        if let Some(last) = snow_groups.last_mut()
+            && let Some(prev) = last.last()
+            && s.local - prev.local <= chrono::Duration::hours(4)
+        {
+            last.push(s);
+        } else {
+            snow_groups.push(vec![s]);
+        }
+    }
+    for g in snow_groups {
+        let total_snow: f64 = g.iter().map(|s| s.snow).sum();
+        if total_snow < 1.0 {
+            continue;
+        }
+        let peak_rate = g.iter().map(|s| s.snow).fold(0.0_f64, f64::max);
+        let max_wind = g.iter().map(|s| s.wind).fold(0.0_f64, f64::max);
+        let first = g[0];
+        let last = g[g.len() - 1];
+        let days_out = ((first.local - now_local).num_hours() as f64 / 24.0).round() as i64;
+        spans.push(UpcomingStormSpan {
+            start_naive: first.local - chrono::Duration::hours(1),
+            end_naive: last.local,
+            start_utc: first.utc - chrono::Duration::hours(1),
+            end_utc: last.utc,
+            kind: "snow",
+            total_snow_in: round_digits(total_snow, 1),
+            total_rain_in: 0.0,
+            peak_rate_in_hr: round_digits(peak_rate, 2),
+            max_wind_mph: round_half_even(max_wind),
+            size: snow_size_label(total_snow),
+            days_out: days_out.max(1),
+        });
+    }
+
+    // Also pick up freezing rain, strong wind (>= 30 mph), or heavy rain (>= 1.0 in) events.
+    let mut other_groups: Vec<Vec<HourSample>> = Vec::new();
+    for s in samples
+        .iter()
+        .copied()
+        .filter(|s| s.freezing || s.wind >= 30.0 || (s.snow == 0.0 && s.rain >= 0.35))
+    {
+        if let Some(last) = other_groups.last_mut()
+            && let Some(prev) = last.last()
+            && s.local - prev.local <= chrono::Duration::hours(2)
+        {
+            last.push(s);
+        } else {
+            other_groups.push(vec![s]);
+        }
+    }
+    for g in other_groups {
+        let has_ice = g.iter().any(|s| s.freezing);
+        let max_wind = g.iter().map(|s| s.wind).fold(0.0_f64, f64::max);
+        let total_rain: f64 = g.iter().map(|s| s.rain).sum();
+        let (kind, size) = if has_ice {
+            (
+                "ice",
+                if total_rain >= 0.25 {
+                    "significant"
+                } else {
+                    "moderate"
+                },
+            )
+        } else if total_rain >= 1.0 {
+            (
+                "rain",
+                if total_rain >= 2.0 {
+                    "significant"
+                } else {
+                    "moderate"
+                },
+            )
+        } else if max_wind >= 30.0 {
+            (
+                "wind",
+                if max_wind >= 45.0 {
+                    "significant"
+                } else {
+                    "moderate"
+                },
+            )
+        } else {
+            continue;
+        };
+        let first = g[0];
+        let last = g[g.len() - 1];
+        let days_out = ((first.local - now_local).num_hours() as f64 / 24.0).round() as i64;
+        spans.push(UpcomingStormSpan {
+            start_naive: first.local,
+            end_naive: last.local,
+            start_utc: first.utc,
+            end_utc: last.utc,
+            kind,
+            total_snow_in: 0.0,
+            total_rain_in: round_digits(total_rain, 2),
+            peak_rate_in_hr: 0.0,
+            max_wind_mph: round_half_even(max_wind),
+            size,
+            days_out: days_out.max(1),
+        });
+    }
+
+    spans.sort_by_key(|s| s.start_naive);
+    spans.truncate(5);
+    spans
+}
+
+/// Summarize notable storms 2–14 days out so the briefing can give an anti-hype long-range heads-up.
+#[must_use]
+pub fn summarize_upcoming_storms(forecast: &Value, now: DateTime<Utc>) -> Vec<Value> {
+    scan_upcoming_storms(forecast, now)
+        .into_iter()
+        .map(|s| {
+            let when = format!(
+                "{} to {}",
+                s.start_naive.format("%a %-m/%-d %-I %p"),
+                s.end_naive.format("%a %-m/%-d %-I %p")
+            );
+            let mut obj = json!({
+                "when": when,
+                "days_out": s.days_out,
+                "kind": s.kind,
+                "size": s.size,
+                "max_wind_mph": s.max_wind_mph as i64,
+            });
+            if s.total_snow_in > 0.0 {
+                obj["total_snow_in"] = json!(s.total_snow_in);
+                obj["peak_rate_in_hr"] = json!(s.peak_rate_in_hr);
+            }
+            if s.total_rain_in > 0.0 {
+                obj["total_rain_in"] = json!(s.total_rain_in);
+            }
+            obj
+        })
+        .collect()
+}
+
+fn sum_model_in_window(
+    model_fc: &Value,
+    start_utc: DateTime<Utc>,
+    end_utc: DateTime<Utc>,
+    field: &str,
+) -> Option<f64> {
+    let unit_ok = model_fc
+        .pointer(&format!("/hourly_units/{field}"))
+        .and_then(Value::as_str)
+        == Some("inch");
+    if !unit_ok {
+        return None;
+    }
+    let offset = py_int_or_zero(model_fc.get("utc_offset_seconds"));
+    let hourly = model_fc.get("hourly")?;
+    let times = hourly.get("time")?.as_array()?;
+    let vals = hourly.get(field)?.as_array()?;
+    let pad_start = start_utc - chrono::Duration::hours(6);
+    let pad_end = end_utc + chrono::Duration::hours(6);
+    let mut sum = 0.0_f64;
+    let mut hit = false;
+    for (i, t) in times.iter().enumerate() {
+        let Some((naive, aware)) = t.as_str().and_then(parse_wall) else {
+            continue;
+        };
+        let utc = if aware {
+            naive.and_utc()
+        } else {
+            (naive - chrono::Duration::seconds(offset)).and_utc()
+        };
+        if utc >= pad_start && utc <= pad_end {
+            hit = true;
+            if let Some(v) = vals
+                .get(i)
+                .and_then(Value::as_f64)
+                .filter(|v| v.is_finite())
+            {
+                sum += v.max(0.0);
+            }
+        }
+    }
+    hit.then(|| round_digits(sum, 1))
+}
+
+fn model_agreement_label(ecmwf: f64, gfs: f64) -> &'static str {
+    let lo = ecmwf.min(gfs);
+    let hi = ecmwf.max(gfs);
+    let spread = hi - lo;
+    let ratio = hi / lo.max(0.2);
+    if spread <= 1.5 || ratio <= 1.5 {
+        "high"
+    } else if (hi >= 4.0 && lo < 1.5) || (spread >= 3.0 && ratio >= 2.2) {
+        "disagree"
+    } else {
+        "moderate"
+    }
+}
+
 /// The facts object sent to the model in a fixed key order.
+#[cfg(test)]
 #[must_use]
 pub fn build_facts(
     place: &str,
@@ -305,6 +785,20 @@ pub fn build_facts(
     nowcast: &Value,
     alerts: &[Value],
     storm: Option<Value>,
+    now: DateTime<Utc>,
+) -> Value {
+    build_facts_with_snow(place, forecast, nowcast, alerts, storm, None, now)
+}
+
+/// The facts object sent to the model, optionally enriched with `/api/snow` and 14-day storm watch.
+#[must_use]
+pub fn build_facts_with_snow(
+    place: &str,
+    forecast: &Value,
+    nowcast: &Value,
+    alerts: &[Value],
+    storm: Option<Value>,
+    snow: Option<&Value>,
     now: DateTime<Utc>,
 ) -> Value {
     let offset = py_int_or_zero(forecast.get("utc_offset_seconds"));
@@ -403,15 +897,22 @@ pub fn build_facts(
         .and_then(Value::as_str)
         == Some("inch")
     {
-        let snow: Vec<Value> = times.iter().enumerate().filter_map(|(i, stamp)| {
+        let snow_hours: Vec<Value> = times.iter().enumerate().filter_map(|(i, stamp)| {
             let (end, _) = parse_wall(stamp)?;
             let amount = series("snowfall", i).as_f64()?;
             (end > now_local && end <= now_local + chrono::Duration::hours(24) && amount > 0.0)
                 .then(|| json!({"hour_ending": end.format("%A %-I %p").to_string(), "inches": amount}))
         }).collect();
-        if !snow.is_empty() {
-            facts["forecast_snowfall"] = Value::Array(snow);
+        if !snow_hours.is_empty() {
+            facts["forecast_snowfall"] = Value::Array(snow_hours);
         }
+    }
+    if let Some(ss) = summarize_snow_storm(forecast, snow, now) {
+        facts["snow_storm"] = ss;
+    }
+    let upcoming = summarize_upcoming_storms(forecast, now);
+    if !upcoming.is_empty() {
+        facts["upcoming_storms"] = Value::Array(upcoming);
     }
     facts
 }
@@ -529,7 +1030,11 @@ pub async fn chat(state: &AppState, system: &str, user: &str, max_tokens: u32) -
 }
 
 /// Sensor and forecast inputs for one briefing. Each is best effort.
-async fn gather(state: &AppState, lat: f64, lon: f64) -> (Value, Value, Value, Vec<Value>) {
+async fn gather(
+    state: &AppState,
+    lat: f64,
+    lon: f64,
+) -> (Value, Value, Value, Vec<Value>, Option<Value>) {
     let forecast = async {
         forecast_for(state, lat, lon)
             .await
@@ -571,7 +1076,8 @@ async fn gather(state: &AppState, lat: f64, lon: f64) -> (Value, Value, Value, V
         }
         out
     };
-    tokio::join!(forecast, nowcast, storms, alerts)
+    let snow = snow_for(state, lat, lon);
+    tokio::join!(forecast, nowcast, storms, alerts, snow)
 }
 
 /// Removes this request's single-flight entry when the leader finishes, fails or is cancelled.
@@ -588,20 +1094,72 @@ impl Drop for InflightGuard<'_> {
 
 /// The briefing body for a leader, or `None` when there is nothing to say.
 async fn narrate(state: &AppState, lat: f64, lon: f64, place: &str) -> Option<Value> {
-    let (forecast, nowcast, storms, alerts) = gather(state, lat, lon).await;
+    let now = Utc::now();
+    let (forecast, nowcast, storms, alerts, snow) = gather(state, lat, lon).await;
     truthy(forecast.get("current"))?;
     let storm = incoming_storm(&storms, lat, lon);
-    let facts = build_facts(place, &forecast, &nowcast, &alerts, storm, Utc::now());
+    let mut facts = build_facts_with_snow(
+        place,
+        &forecast,
+        &nowcast,
+        &alerts,
+        storm,
+        snow.as_ref(),
+        now,
+    );
+    // For notable upcoming storms, cross-check ECMWF vs GFS (cached in forecast_cache) for anti-hype confidence.
+    let spans = scan_upcoming_storms(&forecast, now);
+    if let Some((best_idx, best_span)) = spans.iter().enumerate().max_by(|a, b| {
+        a.1.total_snow_in
+            .total_cmp(&b.1.total_snow_in)
+            .then_with(|| a.1.total_rain_in.total_cmp(&b.1.total_rain_in))
+    }) {
+        let field = if best_span.kind == "snow" {
+            "snowfall"
+        } else {
+            "precipitation"
+        };
+        let (ecmwf_res, gfs_res) = tokio::join!(
+            forecast_lookup_model(state, lat, lon, ForecastModel::EcmwfIfs025),
+            forecast_lookup_model(state, lat, lon, ForecastModel::GfsSeamless),
+        );
+        let ecmwf_val = ecmwf_res
+            .ok()
+            .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+            .and_then(|v| sum_model_in_window(&v, best_span.start_utc, best_span.end_utc, field));
+        let gfs_val = gfs_res
+            .ok()
+            .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+            .and_then(|v| sum_model_in_window(&v, best_span.start_utc, best_span.end_utc, field));
+        if let (Some(e), Some(g)) = (ecmwf_val, gfs_val)
+            && let Some(arr) = facts
+                .get_mut("upcoming_storms")
+                .and_then(Value::as_array_mut)
+            && let Some(target) = arr.get_mut(best_idx)
+        {
+            target["model_check"] = json!({
+                "metric": field,
+                "ecmwf_in": e,
+                "gfs_in": g,
+                "agreement": model_agreement_label(e, g),
+            });
+        }
+    }
     let user = dumps_value(&facts, Style::Default, false);
-    let reply = chat(state, BRIEFING_SYSTEM, &user, 160).await?;
+    let reply = chat(state, BRIEFING_SYSTEM, &user, 260).await?;
     truthy(reply.get("body"))?;
-    Some(json!({
+    let hype_check = clean(reply.get("hype_check"), 220);
+    let mut body = json!({
         "available": true,
         "headline": clean(reply.get("headline"), 80),
         "body": clean(reply.get("body"), 400),
         "generated_at": now_isoformat(),
         "model": state.config.llm_model,
-    }))
+    });
+    if !hype_check.is_empty() {
+        body["hype_check"] = json!(hype_check);
+    }
+    Some(body)
 }
 
 /// `GET /api/briefing?lat=&lon=&place=`.
@@ -778,16 +1336,25 @@ pub async fn explain_alert(State(state): State<AppState>, uri: Uri) -> Response 
         "ends": truthy(props.get("ends")).or_else(|| props.get("expires")).cloned().unwrap_or(Value::Null),
     });
     let user = dumps_value(&text, Style::Default, false);
-    let reply = chat(&state, EXPLAIN_SYSTEM, &user, 140).await;
+    let reply = chat(&state, EXPLAIN_SYSTEM, &user, 200).await;
     let Some(reply) = reply.filter(|r| truthy(r.get("what")).is_some()) else {
         return unavailable("llm_unavailable");
     };
-    let body = Arc::new(json!({
+    let mut out = json!({
         "available": true,
         "what": clean(reply.get("what"), 300),
         "do": clean(reply.get("do"), 300),
         "model": state.config.llm_model,
-    }));
+    });
+    let timing = clean(reply.get("timing"), 160);
+    if !timing.is_empty() {
+        out["timing"] = json!(timing);
+    }
+    let impact = clean(reply.get("impact"), 220);
+    if !impact.is_empty() {
+        out["impact"] = json!(impact);
+    }
+    let body = Arc::new(out);
     state.briefing_cache.insert(key, body.clone());
     ok_json(&body, 600)
 }
@@ -950,6 +1517,64 @@ mod tests {
         assert_eq!(facts["next_hour_radar"], json!("radar nowcast unavailable"));
         // 2026-10-13 is a Tuesday; 12:00 UTC at UTC-4 is 8:00 AM.
         assert_eq!(facts["local_time"], json!("Tuesday 8:00 AM"));
+    }
+
+    #[test]
+    fn snow_storm_and_upcoming_storms_summarize_heavy_windows_and_long_range() {
+        let now = Utc
+            .with_ymd_and_hms(2026, 12, 24, 15, 0, 0)
+            .single()
+            .unwrap();
+        let forecast = json!({
+            "utc_offset_seconds": -18000,
+            "hourly_units": {"snowfall": "inch", "precipitation": "inch"},
+            "hourly": {
+                "time": [
+                    "2026-12-31T14:00",
+                    "2026-12-31T15:00",
+                    "2026-12-31T18:00",
+                    "2026-12-31T19:00"
+                ],
+                "temperature_2m": [25.0, 24.0, 22.0, 21.0],
+                "weather_code": [73, 75, 73, 71],
+                "precipitation": [0.2, 0.3, 0.1, 0.05],
+                "snowfall": [2.0, 3.0, 1.5, 0.5],
+                "wind_speed_10m": [18.0, 24.0, 20.0, 12.0]
+            }
+        });
+        let snow = json!({
+            "nbm_24h_in": 4.2,
+            "nbm_72h_in": 6.5,
+            "on_ground_in": 3.0,
+            "hourly": {
+                "time": [
+                    "2026-12-24T16:00:00Z",
+                    "2026-12-24T17:00:00Z",
+                    "2026-12-24T18:00:00Z",
+                    "2026-12-24T19:00:00Z"
+                ],
+                "snowfall_in": [0.3, 1.1, 1.4, 0.4],
+                "temperature_f": [28.0, 27.0, 26.0, 25.0],
+                "wind_mph": [15.0, 22.0, 26.0, 18.0],
+                "wind_gusts_mph": [24.0, 34.0, 38.0, 25.0]
+            }
+        });
+        let ss = summarize_snow_storm(&forecast, Some(&snow), now).expect("snow_storm");
+        assert_eq!(ss["peak_rate_in_hr"], json!(1.4));
+        assert_eq!(ss["heaviest_window"]["inches"], json!(2.9));
+        assert_eq!(ss["max_gust_mph_during_snow"], json!(38));
+        assert_eq!(ss["snow_character"], json!("packing snow"));
+
+        let upcoming = summarize_upcoming_storms(&forecast, now);
+        assert_eq!(upcoming.len(), 1);
+        assert_eq!(upcoming[0]["kind"], json!("snow"));
+        assert_eq!(upcoming[0]["total_snow_in"], json!(7.0));
+        assert_eq!(upcoming[0]["size"], json!("significant"));
+        assert_eq!(upcoming[0]["days_out"], json!(7));
+
+        assert_eq!(model_agreement_label(4.5, 5.1), "high");
+        assert_eq!(model_agreement_label(3.0, 5.5), "moderate");
+        assert_eq!(model_agreement_label(1.0, 8.2), "disagree");
     }
 
     #[test]

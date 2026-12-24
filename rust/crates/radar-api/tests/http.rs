@@ -2924,7 +2924,15 @@ async fn snow_spot_is_cached_per_cell_and_a_failed_upstream_is_no_store() {
             let calls = om_calls.clone();
             async move {
                 calls.fetch_add(1, Ordering::SeqCst);
-                assert_eq!(q.get("hourly").map(String::as_str), Some("snowfall"));
+                assert_eq!(
+                    q.get("hourly").map(String::as_str),
+                    Some("snowfall,temperature_2m,wind_speed_10m,wind_gusts_10m")
+                );
+                assert_eq!(
+                    q.get("temperature_unit").map(String::as_str),
+                    Some("fahrenheit")
+                );
+                assert_eq!(q.get("wind_speed_unit").map(String::as_str), Some("mph"));
                 Json(json!({
                     "hourly_units": {"snowfall": "inch"},
                     "hourly": {"time": ["2026-11-18T04:00", "2026-11-18T05:00"], "snowfall": [0.0, 0.4]},

@@ -117,13 +117,8 @@ export default function HomeScreen() {
   const serverUrl = useWeatherStore((s) => s.serverUrl);
   // Lower 48 only; hidden until the server has built the normals.
   const { data: normals } = useNormals(serverUrl, forecast?.latitude ?? 0, forecast?.longitude ?? 0, forecast?.daily.time[0]);
-  const firstAlert = alertData?.features[0];
-  const firstAlertEnd = firstAlert ? getAlertDisplayEnd(firstAlert) : null;
-  const firstAlertEndLabel = firstAlertEnd
-    ? `${firstAlertEnd.label} ${new Date(firstAlertEnd.time).toLocaleString([], {
-        weekday: "short", hour: "numeric", minute: "2-digit",
-      })}`
-    : "";
+  const activeAlerts = alertData?.features ?? [];
+  const visibleAlerts = activeAlerts.slice(0, 3);
   const queryClient = useQueryClient();
   const [refreshing, setRefreshing] = useState(false);
 
@@ -353,31 +348,66 @@ export default function HomeScreen() {
             </Text>
           ) : null}
 
-          {/* Active alerts */}
-          {firstAlert && firstAlertEnd !== null ? (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={`${firstAlert.properties.event}. ${firstAlertEndLabel}. ${
-                alertStatus.kind === "current" ? "" : `${alertStatus.accessibilityLabel} `
-              }Open alert details`}
-              style={styles.alertCard}
-              onPress={() =>
-                router.push({
-                  pathname: "/alert/[id]",
-                  params: { id: firstAlert.properties.id },
-                })
-              }
-            >
-              <View style={styles.alertIndicatorDot} />
-              <View style={{ flex: 1 }}>
-                <Text style={styles.alertTitle}>{firstAlert.properties.event}</Text>
-                <Text style={styles.alertSub} numberOfLines={1}>
-                  {firstAlertEndLabel}
-                  {alertStatus.kind === "current" ? "" : ` · ${alertStatus.label}`}
-                </Text>
-              </View>
-              <Text style={styles.chevron}>{"\u203A"}</Text>
-            </Pressable>
+          {/* Active alerts (up to 3 clickable + overflow link) */}
+          {visibleAlerts.length > 0 ? (
+            <>
+              {visibleAlerts.map((alert) => {
+                const end = getAlertDisplayEnd(alert);
+                if (end === null) return null;
+                const endLabel = `${end.label} ${new Date(end.time).toLocaleString([], {
+                  weekday: "short",
+                  hour: "numeric",
+                  minute: "2-digit",
+                })}`;
+                const dotColor =
+                  alert.properties.severity === "Extreme"
+                    ? theme.colors.destructive
+                    : alert.properties.severity === "Moderate"
+                      ? theme.colors.warning
+                      : alert.properties.severity === "Minor"
+                        ? theme.colors.rain
+                        : theme.colors.accent;
+                return (
+                  <Pressable
+                    key={alert.id || alert.properties.id}
+                    accessibilityRole="button"
+                    accessibilityLabel={`${alert.properties.event}. ${endLabel}. ${
+                      alertStatus.kind === "current" ? "" : `${alertStatus.accessibilityLabel} `
+                    }Open alert details`}
+                    style={styles.alertCard}
+                    onPress={() =>
+                      router.push({
+                        pathname: "/alert/[id]",
+                        params: { id: alert.properties.id || alert.id },
+                      })
+                    }
+                  >
+                    <View style={[styles.alertIndicatorDot, { backgroundColor: dotColor }]} />
+                    <View style={{ flex: 1 }}>
+                      <Text style={styles.alertTitle}>{alert.properties.event}</Text>
+                      <Text style={styles.alertSub} numberOfLines={1}>
+                        {endLabel}
+                        {alertStatus.kind === "current" ? "" : ` · ${alertStatus.label}`}
+                      </Text>
+                    </View>
+                    <Text style={styles.chevron}>{"\u203A"}</Text>
+                  </Pressable>
+                );
+              })}
+              {activeAlerts.length > 3 ? (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={`View all ${activeAlerts.length} active weather alerts`}
+                  style={[styles.alertCard, { paddingVertical: 10 }]}
+                  onPress={() => router.push("/alerts")}
+                >
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.alertSub}>+{activeAlerts.length - 3} more active alerts</Text>
+                  </View>
+                  <Text style={styles.chevron}>{"\u203A"}</Text>
+                </Pressable>
+              ) : null}
+            </>
           ) : alertStatus.kind !== "current" ? (
             <Pressable
               accessibilityRole="button"

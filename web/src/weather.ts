@@ -29,7 +29,18 @@ export interface Forecast {
     wind_gusts_10m: number | null;
     wind_direction_10m: number | null;
   };
-  hourly: { time: string[]; temperature_2m: (number | null)[]; precipitation: (number | null)[]; weather_code: (number | null)[]; cloud_cover?: (number | null)[] };
+  /** Optional units block returned by Open-Meteo. */
+  hourly_units?: { snowfall?: string; precipitation?: string };
+  hourly: {
+    time: string[];
+    temperature_2m: (number | null)[];
+    precipitation: (number | null)[];
+    weather_code: (number | null)[];
+    cloud_cover?: (number | null)[];
+    wind_speed_10m?: (number | null)[];
+    wind_gusts_10m?: (number | null)[];
+    snowfall?: (number | null)[];
+  };
   daily: {
     time: string[];
     temperature_2m_max: (number | null)[];
@@ -51,10 +62,19 @@ export interface Place {
 
 export interface Alert {
   feature?: AlertFeature;
+  id?: string;
   event: string;
-  headline: string;
+  headline: string | null;
+  description?: string;
+  instruction?: string | null;
   severity: string;
+  urgency?: string;
+  onset?: string | null;
+  effective?: string | null;
+  expires?: string | null;
   ends: string | null;
+  areaDesc?: string;
+  senderName?: string | null;
 }
 
 async function json<T>(url: string, signal?: AbortSignal): Promise<T> {
@@ -163,6 +183,7 @@ export async function fetchAlerts(lat: number, lon: number): Promise<Alert[]> {
 export interface Briefing {
   headline: string;
   body: string;
+  hype_check?: string;
   model?: string;
 }
 
@@ -171,16 +192,34 @@ export async function fetchBriefing(place: Place, signal?: AbortSignal): Promise
   const q = new URLSearchParams({ lat: String(round(place.latitude, 2)), lon: String(round(place.longitude, 2)), place: place.name });
   try {
     const body = await json<{ available: boolean } & Partial<Briefing>>(`/api/briefing?${q}`, signal);
-    return body.available && body.body ? { headline: body.headline ?? "", body: body.body, model: body.model } : null;
+    return body.available && body.body
+      ? {
+          headline: body.headline ?? "",
+          body: body.body,
+          hype_check: body.hype_check || undefined,
+          model: body.model,
+        }
+      : null;
   } catch {
     return null;
   }
 }
 
-export async function explainAlert(id: string): Promise<{ what: string; do: string } | null> {
+export async function explainAlert(
+  id: string,
+): Promise<{ what: string; do: string; timing?: string; impact?: string } | null> {
   try {
-    const body = await json<{ available: boolean; what?: string; do?: string }>(`/api/alerts/explain?id=${encodeURIComponent(id)}`);
-    return body.available && body.what ? { what: body.what, do: body.do ?? "" } : null;
+    const body = await json<{ available: boolean; what?: string; do?: string; timing?: string; impact?: string }>(
+      `/api/alerts/explain?id=${encodeURIComponent(id)}`,
+    );
+    return body.available && body.what
+      ? {
+          what: body.what,
+          do: body.do ?? "",
+          timing: body.timing || undefined,
+          impact: body.impact || undefined,
+        }
+      : null;
   } catch {
     return null;
   }

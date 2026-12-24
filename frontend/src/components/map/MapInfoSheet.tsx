@@ -76,10 +76,28 @@ export function MapInfoSheet({
 }
 
 /** "✦ In plain English" block shared by warning sheets and the alert screen. */
-export function PlainEnglish({ what, doText }: { what: string; doText: string }) {
+export function PlainEnglish({
+  what,
+  doText,
+  timing,
+  impact,
+}: {
+  what: string;
+  doText: string;
+  timing?: string;
+  impact?: string;
+}) {
+  const chips = [timing ? `When: ${timing}` : "", impact ? `Impact: ${impact}` : ""].filter(Boolean);
   return (
     <View style={styles.ai} accessibilityLabel={`In plain English. ${what} Do: ${doText}`}>
       <Text style={styles.aiTitle}>{"✦"} In plain English</Text>
+      {chips.length > 0 ? (
+        <View style={styles.aiChips}>
+          {chips.map((c) => (
+            <Text key={c} style={styles.aiChip}>{c}</Text>
+          ))}
+        </View>
+      ) : null}
       <Text style={styles.aiText}>{what}</Text>
       {doText ? <Text style={styles.aiText}><Text style={styles.aiDo}>Do: </Text>{doText}</Text> : null}
     </View>
@@ -111,6 +129,19 @@ const styles = StyleSheet.create({
   metricUnit: { fontSize: 12, color: cumulus.inkDim, fontFamily: cumulusFonts.ui },
   ai: { marginTop: 14, padding: 12, borderRadius: 16, backgroundColor: "rgba(124,92,255,0.08)", borderWidth: 1, borderColor: "rgba(124,92,255,0.25)" },
   aiTitle: { color: "#6a4df0", fontSize: 12, fontWeight: "700", marginBottom: 4 },
+  aiChips: { flexDirection: "row", flexWrap: "wrap", gap: 6, marginVertical: 4 },
+  aiChip: {
+    fontSize: 11,
+    fontWeight: "600",
+    color: cumulus.ink,
+    backgroundColor: "rgba(255,255,255,0.75)",
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: "rgba(124,92,255,0.28)",
+    borderRadius: 999,
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    overflow: "hidden",
+  },
   aiText: { color: cumulus.ink, fontSize: 14, lineHeight: 20, marginTop: 2 },
   aiDo: { fontWeight: "700" },
 });
