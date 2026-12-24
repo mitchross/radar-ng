@@ -2,8 +2,8 @@
 //! plus the two Rust-only global-model schedules and the Rust-only `ingest-iss`.
 
 use radar_types::schedules::{
-    GFS013_VARIABLES, GFS025_SURFACE_VARIABLES, HRRR_VARIABLES, OverlapPolicy, ScheduleDef,
-    action_workflow_id, all_schedules, schedule_action_queue, should_seed_schedules,
+    ECMWF_VARIABLES, GFS013_VARIABLES, GFS025_SURFACE_VARIABLES, HRRR_VARIABLES, OverlapPolicy,
+    ScheduleDef, action_workflow_id, all_schedules, schedule_action_queue, should_seed_schedules,
 };
 use radar_types::wire::WorkerRole;
 use serde_json::{Value, json};
@@ -151,6 +151,16 @@ fn expected_table() -> Vec<Row> {
             3300,
             "radar-ng-aux",
             json!([{"model": "ncep_hrrr_conus", "variables": HRRR_VARIABLES, "past_days": 1}]),
+        ),
+        (
+            "open-meteo-sync-ecmwf",
+            "OpenMeteoSyncWorkflow",
+            10800,
+            None,
+            3600,
+            3600,
+            "radar-ng-aux",
+            json!([{"model": "ecmwf_ifs025", "variables": ECMWF_VARIABLES, "past_days": 2}]),
         ),
         (
             "ingest-gfs-radar",
@@ -319,7 +329,7 @@ fn expected_table() -> Vec<Row> {
 fn all_schedules_matches_spec_table_in_order() {
     let defs = all_schedules();
     let expected = expected_table();
-    assert_eq!(defs.len(), 29);
+    assert_eq!(defs.len(), 30);
     assert_eq!(defs.len(), expected.len());
     for (def, row) in defs.iter().zip(expected.iter()) {
         let (id, wf, interval, jitter, catchup, timeout, queue, args) = row;

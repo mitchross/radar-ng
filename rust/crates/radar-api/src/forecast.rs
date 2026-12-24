@@ -50,7 +50,7 @@ pub enum ForecastModel {
     BestMatch,
     /// ECMWF IFS 0.25° global model (4× daily, up to 15 days).
     EcmwfIfs025,
-    /// NOAA GFS Seamless global model (4× daily, up to 16 days).
+    /// NOAA GFS global model without the HRRR blend (4× daily, up to 16 days).
     GfsSeamless,
     /// DWD ICON Seamless global model (4× daily, up to 7 days).
     IconSeamless,
@@ -147,7 +147,8 @@ impl ForecastModel {
         match self {
             Self::BestMatch => None,
             Self::EcmwfIfs025 => Some("ecmwf_ifs025"),
-            Self::GfsSeamless => Some("gfs_seamless"),
+            // Upstream `gfs_seamless` uses HRRR for the first two days, so it cannot check HRRR.
+            Self::GfsSeamless => Some("gfs_global"),
             Self::IconSeamless => Some("icon_seamless"),
             Self::HrrrConus => Some("ncep_hrrr_conus"),
             Self::NamConus => Some("ncep_nam_conus"),
@@ -461,6 +462,12 @@ mod tests {
         assert_eq!(ecmwf_key, "43.0,-85.7:ecmwf_ifs025");
         assert_eq!(ForecastModel::BestMatch.forecast_days(), 16);
         assert_eq!(ForecastModel::EcmwfIfs025.forecast_days(), 15);
+        // The client id stays; upstream must be the model that does not embed HRRR.
+        assert_eq!(ForecastModel::GfsSeamless.id(), "gfs_seamless");
+        assert_eq!(
+            ForecastModel::GfsSeamless.upstream_model(),
+            Some("gfs_global")
+        );
     }
 
     #[test]

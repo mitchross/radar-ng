@@ -57,7 +57,7 @@ Encoding and decoding rules, applied to every struct:
 - `schedule_action_queue(def, use_isolated)` applies the routing rule.
 - `should_seed_schedules(role, SEED_SCHEDULES, SKIP_SCHEDULE_SEED)` and
   `should_seed_schedules_from_env(role)` match the worker's seeding rule. Values are compared raw and exactly.
-- The `GFS013_VARIABLES`, `GFS025_SURFACE_VARIABLES` and `HRRR_VARIABLES` strings and the
+- The `GFS013_VARIABLES`, `GFS025_SURFACE_VARIABLES`, `HRRR_VARIABLES` and `ECMWF_VARIABLES` strings and the
   `SCHEDULE_*` ID constants are public.
 
 ### `retry`
