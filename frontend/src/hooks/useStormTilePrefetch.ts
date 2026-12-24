@@ -5,10 +5,28 @@ import { locationKey, PRECISION } from "../lib/coordinates";
 import { logEvent } from "../lib/telemetry";
 import { telemetryErrorType } from "../lib/telemetryPrivacy";
 import { useAppActive } from "./useAppActive";
+import { useInMapFrameState } from "./useInMapStats";
+import { useManifestQuery } from "./useManifest";
 import { useWeatherStore } from "../stores/useWeatherStore";
 
 const PREFETCH_ZOOM = 6;
 const PACK_KIND = "radar-ng-storm-prefetch";
+
+/**
+ * Whether MapLibre raster storm prefetching should run.
+ * Skips wasted raster fetches when Fast Radar (packed GPU tiles) is healthy,
+ * but re-enables prefetch when Fast Radar is off, falls back at runtime, or
+ * the server manifest carries no packed radar/nowcast metadata.
+ */
+export function shouldPrefetchStormRasters(input: {
+  fastRadar: boolean;
+  frameState: "pending" | "ready" | "fallback";
+  hasPackedRadarOrNowcast: boolean | null;
+}): boolean {
+  if (!input.fastRadar) return true;
+  if (input.frameState === "fallback") return true;
+  return input.hasPackedRadarOrNowcast === false;
+}
 
 /**
  * Loads three small storm-track regions through MapLibre's native offline
@@ -23,6 +41,17 @@ export function useStormTilePrefetch() {
   const activePalette = useWeatherStore((state) => state.activePalette);
   const extrasVisible = useWeatherStore((state) => state.extrasVisible);
   const fastRadar = useWeatherStore((state) => state.fastRadar);
+  const frameState = useInMapFrameState();
+  const manifest = useManifestQuery().data;
+  const hasPackedRadarOrNowcast =
+    manifest == null
+      ? null
+      : Boolean(manifest.layers.radar?.packed || manifest.layers.nowcast?.packed);
+  const rasterNeeded = shouldPrefetchStormRasters({
+    fastRadar,
+    frameState,
+    hasPackedRadarOrNowcast,
+  });
   const position =
     latitude != null && longitude != null
       ? locationKey(latitude, longitude, PRECISION.WEATHER)
@@ -38,14 +67,14 @@ export function useStormTilePrefetch() {
       PREFETCH_ZOOM,
       signal,
     ),
-    enabled: active && extrasVisible && !fastRadar && latitude != null && longitude != null,
+    enabled: active && extrasVisible && rasterNeeded && latitude != null && longitude != null,
     staleTime: 5 * 60_000,
-    refetchInterval: active && extrasVisible && !fastRadar ? 5 * 60_000 : false,
+    refetchInterval: active && extrasVisible && rasterNeeded ? 5 * 60_000 : false,
     refetchIntervalInBackground: false,
   });
 
   useEffect(() => {
-    if (!active || !extrasVisible || fastRadar) return;
+    if (!active || !extrasVisible || !rasterNeeded) return;
     const plan = query.data;
     if (!plan?.plan_id || plan.bboxes.length !== 3) return;
     const currentPlan = plan;
@@ -108,7 +137,7 @@ export function useStormTilePrefetch() {
     return () => {
       cancelled = true;
     };
-  }, [active, extrasVisible, fastRadar, query.data]);
+  }, [active, extrasVisible, rasterNeeded, query.data]);
 
   return query;
 }
