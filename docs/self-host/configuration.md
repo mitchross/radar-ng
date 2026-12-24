@@ -208,7 +208,7 @@ EXPO_PUBLIC_BASEMAP_DARK_STYLE_URL=https://maps.vanillax.me/styles/dark.json
 | `RADAR_NA_CACHE_MAX_BYTES` | `67108864` (64 MiB) | In-process Moka byte budget shared by cached `radar-na` and `precip-sat` PNG tiles. |
 | `PRECIP_SAT_ENABLED` | `1` | Enable the `/tiles/precip-sat/*` proxy and `precip-sat` manifest layer (NASA GIBS IMERG 30-min global precipitation rate, zooms 2–6, via `GIBS_WMTS_BASE`). `0` turns it off. |
 | `ECCC_ALERTS_ENABLED` | `1` | Best-effort merge of active ECCC Canadian weather alerts into `/api/alerts` and `/api/alerts/map`. `0` disables ECCC alerts. |
-| `ECCC_ALERTS_URL` | `https://api.weather.gc.ca/collections/weather-alerts/items?f=json&limit=500` | ECCC OGC API Features GeoJSON endpoint polled on each `/api/alerts` feed refresh. |
+| `ECCC_ALERTS_URL` | `https://api.weather.gc.ca/collections/weather-alerts/items?f=json&limit=2000` | ECCC OGC API Features GeoJSON endpoint polled on each `/api/alerts` feed refresh. |
 | `OTLP_UPSTREAM` | unset | OTLP/HTTP collector base (for example `http://otel-collector:4318`). Turns on `POST /api/telemetry/v1/{traces,logs}`, which forwards the app's telemetry there. Unset answers 404. |
 | `TELEMETRY_TOKEN` | unset | When set, the relay requires `Authorization: Bearer <token>` (401 otherwise). Build the app with the same value in `EXPO_PUBLIC_TELEMETRY_TOKEN`. It ships inside the app, so treat it as a revocable abuse filter, not a secret. |
 | `TELEMETRY_RATE_PER_MIN` / `TELEMETRY_RATE_BURST` | `60` / `20` | Per-client limit for the relay, on top of the API limit. Bodies over 1 MiB answer 413. |

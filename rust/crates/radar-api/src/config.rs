@@ -307,7 +307,7 @@ impl Config {
             eccc_alerts_enabled: std::env::var("ECCC_ALERTS_ENABLED").as_deref() != Ok("0"),
             eccc_alerts_url: str_var(
                 "ECCC_ALERTS_URL",
-                "https://api.weather.gc.ca/collections/weather-alerts/items?f=json&limit=500",
+                "https://api.weather.gc.ca/collections/weather-alerts/items?f=json&limit=2000",
             ),
             trusted_proxies_extra: str_var("TRUSTED_PROXIES", ""),
             otlp_upstream: str_var("OTLP_UPSTREAM", "")

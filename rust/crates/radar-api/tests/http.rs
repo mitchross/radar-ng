@@ -3285,16 +3285,16 @@ async fn eccc_alerts_merge_into_map_and_match_canadian_points() {
                     Json(json!({
                         "type": "FeatureCollection",
                         "features": [{
-                            "id": "ca-ott",
+                            "id": "1_fea1-1",
                             "type": "Feature",
                             "geometry": {
                                 "type": "Polygon",
                                 "coordinates": [[[-76.0, 45.0], [-75.0, 45.0], [-75.0, 46.0], [-76.0, 46.0], [-76.0, 45.0]]]
                             },
                             "properties": {
-                                "alert_code": "CA-OTT-1",
+                                "alert_code": "SQW",
                                 "alert_type": "warning",
-                                "alert_name_en": "Snow Squall Warning",
+                                "alert_name_en": "snow squall warning",
                                 "feature_name_en": "Ottawa",
                                 "province": "ON",
                                 "status_en": "continued"
@@ -3317,7 +3317,7 @@ async fn eccc_alerts_merge_into_map_and_match_canadian_points() {
     // Ottawa matches the merged ECCC polygon alert.
     let (s, _, ott) = get_json(&app, "/api/alerts?lat=45.42&lon=-75.69").await;
     assert_eq!(s, StatusCode::OK);
-    assert_eq!(feature_ids(&ott), vec!["eccc:CA-OTT-1"]);
+    assert_eq!(feature_ids(&ott), vec!["eccc:1_fea1-1"]);
 
     // Mexico City (outside both NWS and ECCC polygons) returns 200 empty rather than 502 when NWS ?point= 400s.
     let (s, _, mex) = get_json(&app, "/api/alerts?lat=19.43&lon=-99.13").await;
@@ -3327,6 +3327,6 @@ async fn eccc_alerts_merge_into_map_and_match_canadian_points() {
     // /api/alerts/map carries the ECCC polygon too.
     let (s, _, map) = get_json(&app, "/api/alerts/map").await;
     assert_eq!(s, StatusCode::OK);
-    assert_eq!(map["features"][0]["properties"]["id"], "eccc:CA-OTT-1");
+    assert_eq!(map["features"][0]["properties"]["id"], "eccc:1_fea1-1");
     assert_eq!(nws_calls.load(Ordering::SeqCst), 1);
 }
