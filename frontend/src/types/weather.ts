@@ -74,12 +74,14 @@ export interface OpenMeteoResponse {
   hourly: {
     time: string[];
     temperature_2m: Maybe[];
+    apparent_temperature?: Maybe[];
     precipitation_probability: Maybe[];
     precipitation: Maybe[];
     weather_code: Maybe[];
     wind_speed_10m: Maybe[];
     wind_gusts_10m?: Maybe[];
     snowfall?: Maybe[];
+    relative_humidity_2m?: Maybe[];
     visibility?: Maybe[];
     cloud_cover?: Maybe[];
   };

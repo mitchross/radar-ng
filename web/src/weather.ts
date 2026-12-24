@@ -34,9 +34,12 @@ export interface Forecast {
   hourly: {
     time: string[];
     temperature_2m: (number | null)[];
+    apparent_temperature?: (number | null)[];
     precipitation: (number | null)[];
+    precipitation_probability?: (number | null)[];
     weather_code: (number | null)[];
     cloud_cover?: (number | null)[];
+    relative_humidity_2m?: (number | null)[];
     wind_speed_10m?: (number | null)[];
     wind_gusts_10m?: (number | null)[];
     snowfall?: (number | null)[];
@@ -47,6 +50,7 @@ export interface Forecast {
     temperature_2m_min: (number | null)[];
     weather_code: (number | null)[];
     precipitation_sum: (number | null)[];
+    precipitation_probability_max?: (number | null)[];
     uv_index_max?: (number | null)[];
     sunrise: string[];
     sunset: string[];
