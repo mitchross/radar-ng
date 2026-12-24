@@ -310,10 +310,12 @@ const map: MLMap = new maplibregl.Map({
   maxBounds: isWithinCoverageBounds(state.place.latitude, state.place.longitude)
     ? [[COVERAGE_BOUNDS[0], COVERAGE_BOUNDS[1]], [COVERAGE_BOUNDS[2], COVERAGE_BOUNDS[3]]]
     : undefined,
-  attributionControl: { compact: true },
+  attributionControl: false,
   hash: "map",
 });
-map.addControl(new maplibregl.NavigationControl({ showCompass: false }), "bottom-right");
+const PHONE = matchMedia("(max-width: 820px)");
+const mapCredits = new maplibregl.AttributionControl({ compact: true });
+const mapZoom = new maplibregl.NavigationControl({ showCompass: false });
 
 const overlays = new Overlays(map, state.overlays);
 overlays.setCanadianWarnings(stored("rng.canadianWarnings", false));
@@ -717,7 +719,8 @@ async function syncWind() {
 
 // ---------- rendering: timeline, legend, chips, sheet ----------
 
-const TIME_FMT = new Intl.DateTimeFormat(undefined, { weekday: "long", hour: "numeric", minute: "2-digit" });
+const timeFormat = () => new Intl.DateTimeFormat(undefined, { weekday: PHONE.matches ? "short" : "long", hour: "numeric", minute: "2-digit" });
+let TIME_FMT = timeFormat();
 const SOURCE_SUFFIX = FRAME_SOURCE_SUFFIX;
 const SOURCE_TITLE = FRAME_SOURCE_TITLE;
 
@@ -1319,6 +1322,7 @@ async function renderForecast(refresh = false) {
     void aqPromise.catch(() => {});
     if (refresh || lat !== state.place.latitude || lon !== state.place.longitude || activeModel !== state.forecastModel) return;
     body.innerHTML = `<p class="muted">Can't reach the forecast API.</p><button id="forecast-retry" class="retry">Retry</button>`;
+    void renderAlerts();
     return;
   }
   const aq = await aqPromise;
@@ -1326,6 +1330,7 @@ async function renderForecast(refresh = false) {
   if (lat !== state.place.latitude || lon !== state.place.longitude || activeModel !== state.forecastModel) return;
   state.forecast = fc;
   const c = fc.current;
+  $("panel-temp").textContent = c.temperature_2m == null ? "" : deg(c.temperature_2m);
   const cond = conditionOf(c.weather_code);
   const sky = getCumulusCondition(c.weather_code, isNightAt(Date.now(), fc.daily, fc.utc_offset_seconds));
   const start = hourIndex(fc.hourly.time, fc.utc_offset_seconds);
@@ -1732,8 +1737,9 @@ function fmtAlertTime(raw: string | null | undefined): string {
 
 function openAlertSheet(alert: Alert) {
   const seq = ++alertSheetSeq;
-  $("sheet").hidden = true;
-  $("replay-sheet").hidden = true;
+  toggleSheet(false);
+  toggleReplaySheet(false);
+  if (PHONE.matches) setPanelCollapsed(true);
   const sheet = $("alert-sheet");
   sheet.hidden = false;
   $("alert-sheet-title").textContent = alert.event || "Weather alert";
@@ -1801,12 +1807,15 @@ function openAlertSheet(alert: Alert) {
 $("alert-sheet-close").addEventListener("click", closeAlertSheet);
 
 /** NWS alerts for the place, polled on their own cadence; a failed poll keeps the last result. */
+let placeAlertCount = 0;
 async function renderAlerts() {
   const { latitude, longitude } = state.place;
   const alerts = await fetchAlerts(latitude, longitude).catch(() => null);
   if (!alerts || latitude !== state.place.latitude || longitude !== state.place.longitude) return;
   state.alerts = alerts;
   void nwsNotifications.check(alerts.flatMap(a => a.feature ? [a.feature] : []));
+  placeAlertCount = alerts.length;
+  labelPanelToggle();
   drawAlertsList();
 }
 
@@ -1925,6 +1934,10 @@ function setPlace(place: Place, fly = true) {
   closeAlertSheet();
   state.forecastComparison = null;
   store("rng.place", place);
+  // The closed panel must never show the last city's weather.
+  $("panel-temp").textContent = "";
+  placeAlertCount = 0;
+  labelPanelToggle();
   renderLocationCard(null);
   addPlaceMarker();
   if (fly) map.flyTo({ center: [place.longitude, place.latitude], zoom: Math.max(map.getZoom(), 6.5), duration: 900 });
@@ -2040,6 +2053,7 @@ $("panel-body").addEventListener("click", (e) => {
   if (t.closest("[data-open-snow-map]")) {
     const target = state.manifest?.layers["snowfall-forecast"] ? "snowfall-forecast" : "snow-depth";
     showLayer(target);
+    if (PHONE.matches) setPanelCollapsed(true);
     return;
   }
   const snowBarEl = t.closest<HTMLElement>("[data-snow-bar]");
@@ -2132,12 +2146,54 @@ async function enableRainAlerts() {
   void renderNextHour();
 }
 
-$("panel-toggle").addEventListener("click", () => {
-  const panel = $("panel");
-  const collapsed = panel.classList.toggle("collapsed");
-  $("panel-toggle").setAttribute("aria-expanded", String(!collapsed));
-  $("panel-toggle").setAttribute("aria-label", collapsed ? "Expand forecast" : "Collapse forecast");
+/** The closed panel hides the alert cards, so its button carries the count. */
+function labelPanelToggle() {
+  const collapsed = $("panel").classList.contains("collapsed");
+  const button = $("panel-toggle");
+  const alerts = placeAlertCount ? `, ${placeAlertCount} weather alert${placeAlertCount === 1 ? "" : "s"}` : "";
+  button.classList.toggle("has-alerts", placeAlertCount > 0);
+  button.setAttribute("aria-expanded", String(!collapsed));
+  button.setAttribute("aria-label", (collapsed ? "Expand forecast" : "Collapse forecast") + alerts);
+}
+
+function setPanelCollapsed(collapsed: boolean) {
+  $("panel").classList.toggle("collapsed", collapsed);
+  labelPanelToggle();
+}
+
+$("panel-toggle").addEventListener("click", () => setPanelCollapsed(!$("panel").classList.contains("collapsed")));
+
+/** Phones keep the map clear: only layers and locate float, the other controls live in the sheet. */
+function placeControls() {
+  const phone = PHONE.matches;
+  const move = (slot: Element, ...ids: string[]) => slot.append(...ids.map((id) => $(id)));
+  const row = document.querySelector(".control-row")!;
+  $("sheet-quick").hidden = !phone;
+  if (phone) {
+    move($("slot-layers"), "layers");
+    move($("slot-styles"), "styles");
+    move($("slot-tools"), "globe-toggle", "isobars-toggle", "storms", "speed");
+  } else {
+    row.before($("layers"));
+    move(row, "styles", "globe-toggle", "isobars-toggle", "locate", "sheet-toggle");
+    $("zoom").before($("storms"), $("speed"));
+  }
+  for (const control of [mapCredits, mapZoom]) if (map.hasControl(control)) map.removeControl(control);
+  map.addControl(mapCredits, phone ? "bottom-left" : "bottom-right");
+  map.addControl(mapZoom, "bottom-right");
+  setPanelCollapsed(phone);
+}
+PHONE.addEventListener("change", () => {
+  placeControls();
+  TIME_FMT = timeFormat();
+  showCurrentFrame();
 });
+placeControls();
+
+// The timeline grows with notices and Level II details; the phone layout stacks on its real height.
+new ResizeObserver(([entry]) => {
+  document.documentElement.style.setProperty("--dock-h", `${Math.ceil(entry.borderBoxSize[0].blockSize)}px`);
+}).observe(document.querySelector(".timeline")!);
 
 $("layers").addEventListener("click", (e) => {
   const b = (e.target as HTMLElement).closest<HTMLButtonElement>("button[data-layer]");
@@ -2148,6 +2204,7 @@ $("layers").addEventListener("click", (e) => {
   clearFrames();
   renderChips();
   rebuildFrames();
+  if (PHONE.matches) toggleSheet(false);
 });
 
 /** Switch the map to a layer from outside the layer row (the sky card's star map link). */
@@ -2222,9 +2279,13 @@ $("slider").addEventListener("input", (e) => {
 function toggleSheet(open?: boolean) {
   const sheet = $("sheet");
   const show = open ?? sheet.hidden;
+  const hadFocus = sheet.contains(document.activeElement);
   sheet.hidden = !show;
   $("sheet-toggle").setAttribute("aria-expanded", String(show));
-  if (show) $("replay-sheet").hidden = true;
+  if (show) {
+    toggleReplaySheet(false);
+    closeAlertSheet();
+  } else if (hadFocus) $("sheet-toggle").focus();
 }
 $("sheet-toggle").addEventListener("click", () => toggleSheet());
 $("sheet-close").addEventListener("click", () => toggleSheet(false));
@@ -2427,6 +2488,7 @@ document.addEventListener("keydown", (e) => {
     showCurrentFrame();
   } else if (e.key === "Escape") {
     toggleSheet(false);
+    toggleReplaySheet(false);
     closeAlertSheet();
     popup.remove();
   } else if (OVERLAY_KEYS[e.key.toLowerCase()] && !replaying()) {
@@ -2758,10 +2820,16 @@ async function returnToLive() {
 function toggleReplaySheet(open?: boolean) {
   const sheet = $("replay-sheet");
   const show = open ?? sheet.hidden;
+  const hadFocus = sheet.contains(document.activeElement);
   sheet.hidden = !show;
   $("storms").setAttribute("aria-expanded", String(show));
-  if (!show) return;
+  if (!show) {
+    if (hadFocus) $(PHONE.matches ? "sheet-toggle" : "storms").focus();
+    return;
+  }
   toggleSheet(false);
+  closeAlertSheet();
+  if (PHONE.matches) $("replay-close").focus();
   void loadCatalogue();
 }
 
