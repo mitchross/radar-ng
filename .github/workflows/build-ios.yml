@@ -19,9 +19,9 @@ on:
         default: radarng
         type: string
       testflight:
-        description: Upload to TestFlight instead of attaching the IPA
+        description: Upload to TestFlight (IPA is always attached)
         required: false
-        default: false
+        default: true
         type: boolean
       carplay:
         description: Include CarPlay (needs the carplay-maps entitlement Apple granted this App ID)
@@ -111,7 +111,7 @@ jobs:
       # Xcode's distribution pipeline, which fails on the headless runner (errSecInternalComponent).
       # altool finds the key at ~/.appstoreconnect/private_keys/AuthKey_<id>.p8.
       - name: Upload to TestFlight
-        if: ${{ inputs.testflight }}
+        if: ${{ github.event_name == 'push' || inputs.testflight }}
         working-directory: frontend/ios/build
         run: |
           set -euo pipefail
