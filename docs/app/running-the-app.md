@@ -119,9 +119,11 @@ their own, see [FORKING.md](../../FORKING.md)).
 ### TestFlight from CI
 
 If a self-hosted Mac runner is set up, `build · ios` runs on it after every merge to master that changes
-the app, and attaches the IPA to the run. The Mac must be on: GitHub drops a job that waits over 24 hours.
+the app, attaches the IPA artifact, and uploads it straight to TestFlight. The Mac must be on: GitHub
+drops a job that waits over 24 hours.
 
-A manual run can also upload straight to TestFlight:
+You can also trigger a build manually (pass `-f testflight=false` to skip the TestFlight upload and
+only attach the IPA artifact):
 
 ```bash
 gh workflow run build-ios.yml --ref master -f scheme=radarng -f testflight=true
