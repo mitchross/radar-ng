@@ -12,6 +12,7 @@ import "./style.css";
 import { ANALYTICS_AVAILABLE, analyticsEnabled, initAnalytics, setAnalyticsEnabled, startReplay, track } from "./analytics";
 import { buildFrames, forecastJumps, lessCertain, modelDetail, forecastLine, forecastTitle, hourFrames, isForecastSource, longZoomLabel, nowIndex, offsetLabel, playbackSequence, refreshKeepTime, sameFrames, type Frame, type Manifest, type Zoom } from "./frames";
 import { escapeHtml } from "./html";
+import { createMapOrFallback } from "./mapInit";
 import { bannerHtml, fetchReplayCatalogue, fetchReplayManifest, fetchReplayWarnings, pickerHtml } from "./replay";
 import type { ReplayCase } from "./shared/replayApi";
 import type { ReplayWarningHistory } from "./shared/replayWarnings";
@@ -131,7 +132,7 @@ const nwsNotifications = new BrowserAlertNotifications(rainAlerts, openNotificat
 
 function openNotificationRadar(bounds: AlertBounds | null): void {
   toggleSheet(false);
-  if (bounds) map.fitBounds([[bounds[0], bounds[1]], [bounds[2], bounds[3]]], { padding: 60, maxZoom: 11 });
+  if (map && bounds) map.fitBounds([[bounds[0], bounds[1]], [bounds[2], bounds[3]]], { padding: 60, maxZoom: 11 });
 }
 
 if ("serviceWorker" in navigator) navigator.serviceWorker.addEventListener("message", (event) => {
@@ -303,44 +304,53 @@ if (sanitizedHash !== location.hash) {
   history.replaceState(null, "", sanitizedHash || `${location.pathname}${location.search}`);
 }
 
-const map: MLMap = new maplibregl.Map({
-  container: "map",
-  style: { version: 8, sources: {}, layers: [] },
-  center: [state.place.longitude, state.place.latitude],
-  zoom: 6.5,
-  minZoom: 4,
-  maxZoom: 11,
-  maxBounds: isWithinCoverageBounds(state.place.latitude, state.place.longitude)
-    ? [[COVERAGE_BOUNDS[0], COVERAGE_BOUNDS[1]], [COVERAGE_BOUNDS[2], COVERAGE_BOUNDS[3]]]
-    : undefined,
-  attributionControl: false,
-  hash: "map",
-});
+const map: MLMap | null = createMapOrFallback(
+  () =>
+    new maplibregl.Map({
+      container: "map",
+      style: { version: 8, sources: {}, layers: [] },
+      center: [state.place.longitude, state.place.latitude],
+      zoom: 6.5,
+      minZoom: 4,
+      maxZoom: 11,
+      maxBounds: isWithinCoverageBounds(state.place.latitude, state.place.longitude)
+        ? [[COVERAGE_BOUNDS[0], COVERAGE_BOUNDS[1]], [COVERAGE_BOUNDS[2], COVERAGE_BOUNDS[3]]]
+        : undefined,
+      attributionControl: false,
+      hash: "map",
+    }),
+  $("map"),
+);
+if (!map) document.body.classList.add("no-webgl");
 const PHONE = matchMedia("(max-width: 820px)");
-const mapCredits = new maplibregl.AttributionControl({ compact: true });
-const mapZoom = new maplibregl.NavigationControl({ showCompass: false });
+const mapCredits = map ? new maplibregl.AttributionControl({ compact: true }) : null;
+const mapZoom = map ? new maplibregl.NavigationControl({ showCompass: false }) : null;
 
-const overlays = new Overlays(map, state.overlays);
-overlays.setCanadianWarnings(stored("rng.canadianWarnings", false));
-const wind = new WindLayer(map);
+const overlays = map ? new Overlays(map, state.overlays) : null;
+overlays?.setCanadianWarnings(stored("rng.canadianWarnings", false));
+const wind = map ? new WindLayer(map) : null;
 /** Packed data tiles (docs/reference/packed-tiles.md); `?raster=1` turns them off. */
-const packed = new URLSearchParams(location.search).get("raster") === "1" ? null : new PackedRadarLayer(state.palette, state.opacity, !state.steppedBands);
+const packed = !map || new URLSearchParams(location.search).get("raster") === "1" ? null : new PackedRadarLayer(state.palette, state.opacity, !state.steppedBands);
 
 /** GOES imagery goes under the lowest radar layer (raster frame or packed), else under the labels. */
-const satellite = new SatelliteLayer(map, state.satellite, () => map.getStyle().layers?.find((l) => l.id.startsWith("wx-") || l.id === packed?.id)?.id ?? radarBeforeId());
+const satellite = map
+  ? new SatelliteLayer(map, state.satellite, () => map.getStyle().layers?.find((l) => l.id.startsWith("wx-") || l.id === packed?.id)?.id ?? radarBeforeId())
+  : null;
 
 /** Level II close-up: only while Observed radar is the live layer; everything else is MRMS as before. */
-const level2 = new Level2Layer(map, {
-  palette: () => state.palette,
-  active: () => state.layer === "radar" && !replaying(),
-  opacity: () => state.opacity,
-  beforeId: () => radarBeforeId(),
-  changed: () => {
-    const was = closeUpOn;
-    rebuildFrames(was && level2.snapshot().view ? currentFrame()?.time : undefined);
-    renderLevel2();
-  },
-});
+const level2 = map
+  ? new Level2Layer(map, {
+      palette: () => state.palette,
+      active: () => state.layer === "radar" && !replaying(),
+      opacity: () => state.opacity,
+      beforeId: () => radarBeforeId(),
+      changed: () => {
+        const was = closeUpOn;
+        rebuildFrames(was && level2?.snapshot().view ? currentFrame()?.time : undefined);
+        renderLevel2();
+      },
+    })
+  : null;
 let closeUpOn = false;
 
 /** True between a style's "style.load" and the next setStyle; overlays can be added only then. */
@@ -356,7 +366,7 @@ function frameKey(f: Frame) {
 
 /** Radar sits under the basemap labels and every vector overlay. */
 function radarBeforeId(): string | undefined {
-  return map.getStyle().layers?.find((l) => l.type === "symbol" || l.id.startsWith("ov-"))?.id;
+  return map?.getStyle().layers?.find((l) => l.type === "symbol" || l.id.startsWith("ov-"))?.id;
 }
 
 /** The packed slot reference for a frame, or null when the frame uses raster tiles. */
@@ -365,7 +375,7 @@ function packedRef(f: Frame): PackedFrameRef | null {
 }
 
 function ensurePackedLayer() {
-  if (!state.globe3d && packed && !packed.failed && !map.getLayer(packed.id)) map.addLayer(packed, radarBeforeId());
+  if (map && !state.globe3d && packed && !packed.failed && !map.getLayer(packed.id)) map.addLayer(packed, radarBeforeId());
 }
 
 /** Hands the manifest and the playback order to the packed layer. */
@@ -384,6 +394,7 @@ function ensureFrame(f: Frame): string {
     cached.set(key, existing);
     return existing;
   }
+  if (!map) return "";
   const id = `wx-${Math.random().toString(36).slice(2, 10)}`;
   const path = f.path.split("/").map(encodeURIComponent).join("/");
   const template = state.replay?.manifest?.tile_url_template;
@@ -420,6 +431,7 @@ function ensureFrame(f: Frame): string {
 }
 
 function evict(keep: Set<string>) {
+  if (!map) return;
   for (const [key, id] of cached) {
     if (cached.size <= MAX_CACHED_FRAMES) break;
     if (keep.has(key)) continue;
@@ -430,10 +442,12 @@ function evict(keep: Set<string>) {
 }
 
 function clearFrames() {
-  level2.clear();
-  for (const id of cached.values()) {
-    if (map.getLayer(id)) map.removeLayer(id);
-    if (map.getSource(id)) map.removeSource(id);
+  level2?.clear();
+  if (map) {
+    for (const id of cached.values()) {
+      if (map.getLayer(id)) map.removeLayer(id);
+      if (map.getSource(id)) map.removeSource(id);
+    }
   }
   cached.clear();
   shownKey = null;
@@ -446,10 +460,10 @@ function currentFrame(): Frame | undefined {
 function showCurrentFrame() {
   renderTimeline();
   syncReplayWarnings();
-  if (!styleReady || state.seq.length === 0) return;
+  if (!map || !styleReady || state.seq.length === 0) return;
   const frame = currentFrame();
   if (!frame) return;
-  overlays.setFrameTime(frame.time);
+  overlays?.setFrameTime(frame.time);
   ensurePackedLayer();
   const keep = new Set<string>();
   for (const at of lookaheadPositions(state.pos, state.seq.length, PREFETCH_AHEAD)) {
@@ -469,25 +483,26 @@ function showCurrentFrame() {
   }
   shownKey = key;
   evict(keep);
-  level2.sync();
-  level2.show(currentFrame()?.level2 ?? null);
+  level2?.sync();
+  level2?.show(currentFrame()?.level2 ?? null);
   renderLevel2();
   syncSatellite();
-  if (wind.enabled && !replaying()) void syncWind();
+  if (wind?.enabled && !replaying()) void syncWind();
 }
 
 /** The satellite frame for the playhead, with the next PREFETCH_AHEAD timeline frames preloading. */
 function syncSatellite() {
   const frame = currentFrame();
-  if (!styleReady || !frame || !satellite.enabled || replaying()) return;
+  if (!styleReady || !frame || !satellite?.enabled || replaying()) return;
   const ahead = Array.from({ length: PREFETCH_AHEAD }, (_, k) => state.frames[state.seq[(state.pos + k + 1) % state.seq.length]]?.time ?? frame.time);
   satellite.show(frame.time, ahead);
 }
 
 function nextFrameReady(): boolean {
+  if (!map) return true;
   const f = state.frames[state.seq[(state.pos + 1) % state.seq.length]];
   if (f?.gap) return true;
-  if (f && !replaying() && !satellite.isReady(f.time)) return false;
+  if (f && !replaying() && satellite && !satellite.isReady(f.time)) return false;
   const ref = f && packedRef(f);
   if (ref) return packed!.isFrameReady(ref);
   const id = f && cached.get(frameKey(f));
@@ -501,6 +516,10 @@ async function applyMapStyle(id: MapStyleId) {
   state.mapStyle = id;
   store("rng.mapStyle", id);
   document.documentElement.dataset.map = id;
+  if (!map) {
+    renderChips();
+    return;
+  }
   let style: StyleSpecification;
   try {
     style = await loadStyle(id);
@@ -512,7 +531,7 @@ async function applyMapStyle(id: MapStyleId) {
   }
   if (seq !== styleSeq) return;
   clearFrames();
-  satellite.clear();
+  satellite?.clear();
   styleReady = false;
   // The persistent "style.load" handler re-adds the frames on the new style.
   map.setStyle(style);
@@ -522,6 +541,7 @@ async function applyMapStyle(id: MapStyleId) {
 let placeMarker: maplibregl.Marker | null = null;
 function addPlaceMarker() {
   placeMarker?.remove();
+  if (!map) return;
   const el = document.createElement("div");
   el.className = "place-dot";
   placeMarker = new maplibregl.Marker({ element: el }).setLngLat([state.place.longitude, state.place.latitude]).addTo(map);
@@ -535,7 +555,7 @@ const replayLayer = () => (state.layer === "radar" && state.product === "radar-c
 /** Live frames: the normal MRMS timeline, or the last six Level II sweeps over their MRMS frames. */
 function liveTimeline(manifest: Manifest, now: number): { frames: Frame[]; seq: number[]; closeUp: boolean } {
   const base = buildFrames(manifest, state.layer, now, state.product);
-  const view = state.layer === "radar" ? level2.snapshot().view : null;
+  const view = state.layer === "radar" ? (level2?.snapshot().view ?? null) : null;
   if (view) {
     const observed = base.filter((f) => !isForecastSource(f.source) && f.time <= now);
     const frames = closeUpFrames(view, observed).map((c): Frame =>
@@ -631,7 +651,7 @@ async function refreshManifest() {
     if (!ticket.current()) return;
     state.manifest = fresh;
     state.manifestFailed = false;
-    satellite.setFrames(satelliteFrames(state.manifest));
+    satellite?.setFrames(satelliteFrames(state.manifest));
     // renderChips also rebuilds the open settings sheet, so skip it unless availability changed.
     if (!hadManifest || availabilityKey() !== chipsBefore) renderChips();
     if (!LAYERS.some((l) => l.id === state.layer && layerAvailable(l.needs)) && !((severeLayer(state.layer) || winterLayer(state.layer)) && layerAvailable(state.layer))) state.layer = "radar";
@@ -713,6 +733,7 @@ function windTimestamp(): string | null {
 }
 
 async function syncWind() {
+  if (!wind) return;
   const ok = await wind.load(windTimestamp());
   if (!ok && wind.enabled) {
     wind.setEnabled(false);
@@ -1071,7 +1092,7 @@ const WORLD_LAND_LAYER = "world-land-fill";
 const WORLD_COAST_LAYER = "world-land-coast";
 
 function syncWorldFallbackLayers() {
-  if (!styleReady) return;
+  if (!map || !styleReady) return;
   for (const id of [WORLD_COAST_LAYER, WORLD_LAND_LAYER, WORLD_OCEAN_LAYER]) {
     if (map.getLayer(id)) map.removeLayer(id);
   }
@@ -1117,7 +1138,7 @@ function applyGlobeProjection() {
     btn.classList.toggle("active", state.globe3d);
     btn.setAttribute("aria-pressed", String(state.globe3d));
   }
-  if (!styleReady) return;
+  if (!map || !styleReady) return;
   try {
     map.setMinZoom(state.globe3d ? 1.5 : 4);
     map.setProjection({ type: state.globe3d ? "globe" : "mercator" });
@@ -1141,7 +1162,7 @@ async function syncIsobarsLayer() {
     btn.classList.toggle("active", state.isobars);
     btn.setAttribute("aria-pressed", String(state.isobars));
   }
-  if (!styleReady) return;
+  if (!map || !styleReady) return;
   if (!state.isobars) {
     if (map.getLayer(ISOBARS_LABEL_LAYER)) map.removeLayer(ISOBARS_LABEL_LAYER);
     if (map.getLayer(ISOBARS_LINE_LAYER)) map.removeLayer(ISOBARS_LINE_LAYER);
@@ -1186,14 +1207,14 @@ async function syncIsobarsLayer() {
 }
 
 function clearArchiveOverlay() {
-  if (!styleReady) return;
+  if (!map || !styleReady) return;
   if (map.getLayer(ARCHIVE_LAYER)) map.removeLayer(ARCHIVE_LAYER);
   if (map.getSource(ARCHIVE_SOURCE)) map.removeSource(ARCHIVE_SOURCE);
 }
 
 function syncArchiveOverlay() {
   clearArchiveOverlay();
-  if (!styleReady || !state.archiveActive || state.archiveFrames.length === 0) return;
+  if (!map || !styleReady || !state.archiveActive || state.archiveFrames.length === 0) return;
   const frame = state.archiveFrames[state.archiveIndex];
   if (!frame || !state.archiveTemplate) return;
   const tileUrl = state.archiveTemplate.replace("{path}", encodeURIComponent(frame.path));
@@ -1556,7 +1577,7 @@ const setSnowCardVisible = (on: boolean) => {
   snowCardVisible = on;
   renderSheet();
 };
-const canOpenSnowMap = () => Boolean(state.manifest?.layers["snowfall-forecast"] || state.manifest?.layers["snow-depth"]);
+const canOpenSnowMap = () => Boolean(map && (state.manifest?.layers["snowfall-forecast"] || state.manifest?.layers["snow-depth"]));
 /** Card from a cached answer, a fixed-height skeleton while a snowy forecast loads, else nothing. */
 function snowSpotFor(fc: Forecast, lat: number, lon: number): string {
   const spot = snowSpots.get(snowSpotPath(lat, lon));
@@ -1601,7 +1622,7 @@ async function renderSnowSpot(fc: Forecast, lat: number, lon: number) {
 /** Nearest White Christmas station per rounded point; the table never changes, so it is kept for the session. */
 const wxmasNearest = new Map<string, WhiteChristmasStation | null>();
 const whiteChristmasFor = (fc: Forecast, lat: number, lon: number) =>
-  whiteChristmasCardHtml(wallClock(Date.now(), fc.utc_offset_seconds).dateKey, wxmasNearest.get(whiteChristmasPath(lat, lon)) ?? null, overlays.whiteChristmasOn);
+  whiteChristmasCardHtml(wallClock(Date.now(), fc.utc_offset_seconds).dateKey, wxmasNearest.get(whiteChristmasPath(lat, lon)) ?? null, Boolean(overlays?.whiteChristmasOn));
 
 async function renderWhiteChristmas(fc: Forecast, lat: number, lon: number) {
   const path = whiteChristmasPath(lat, lon);
@@ -1622,6 +1643,7 @@ async function renderWhiteChristmas(fc: Forecast, lat: number, lon: number) {
 /** The card's link: fetch every station once and toggle the dots. No interpolation, just the stations. */
 let wxmasStations: FeatureCollection | null = null;
 async function toggleWhiteChristmasDots() {
+  if (!map || !overlays) return;
   if (overlays.whiteChristmasOn) overlays.setWhiteChristmas(null);
   else {
     try {
@@ -1827,7 +1849,7 @@ function openAlertSheet(alert: Alert) {
   const instructionHtml = alert.instruction
     ? `<div class="nws-sec nws-sec--action"><b>What to do</b><p>${escapeHtml(alert.instruction.replace(/\s+/g, " ").trim())}</p></div>`
     : "";
-  const mapBtn = bounds
+  const mapBtn = map && bounds
     ? `<button type="button" class="alert-map-btn" id="alert-show-map">Show on map →</button>`
     : "";
   const alertId = alert.id ?? alert.feature?.properties?.id ?? alert.feature?.id ?? "";
@@ -1852,7 +1874,7 @@ function openAlertSheet(alert: Alert) {
     ${instructionHtml}
     <div class="alert-issuer">${alert.senderName ? `Issued by ${escapeHtml(alert.senderName)} · ` : ""}NWS CAP</div>`;
 
-  if (bounds) {
+  if (map && bounds) {
     document.getElementById("alert-show-map")?.addEventListener("click", () => {
       if (!state.overlays.has("warnings")) setOverlay("warnings", true);
       // On phones the sheet covers the area it zooms to.
@@ -1951,6 +1973,10 @@ async function renderBriefing() {
 function renderThreat() {
   const el = document.getElementById("threat");
   if (!el) return;
+  if (!overlays) {
+    el.hidden = true;
+    return;
+  }
   const place: [number, number] = [state.place.longitude, state.place.latitude];
   const approaches = stormNotice.check(overlays.cells, place);
   const t = incomingStorm(overlays.cells, place);
@@ -2012,7 +2038,7 @@ function setPlace(place: Place, fly = true) {
   labelPanelToggle();
   renderLocationCard(null);
   addPlaceMarker();
-  if (fly) map.flyTo({ center: [place.longitude, place.latitude], zoom: Math.max(map.getZoom(), 6.5), duration: 900 });
+  if (fly && map) map.flyTo({ center: [place.longitude, place.latitude], zoom: Math.max(map.getZoom(), 6.5), duration: 900 });
   void renderForecast();
 }
 
@@ -2258,10 +2284,12 @@ function placeControls() {
     move(row, "styles", "globe-toggle", "isobars-toggle", "locate", "sheet-toggle");
     $("zoom").before($("storms"), $("speed"));
   }
-  for (const control of [mapCredits, mapZoom]) if (map.hasControl(control)) map.removeControl(control);
-  map.addControl(mapCredits, phone ? "bottom-left" : "bottom-right");
-  map.addControl(mapZoom, "bottom-right");
-  setPanelCollapsed(phone);
+  if (map && mapCredits && mapZoom) {
+    for (const control of [mapCredits, mapZoom]) if (map.hasControl(control)) map.removeControl(control);
+    map.addControl(mapCredits, phone ? "bottom-left" : "bottom-right");
+    map.addControl(mapZoom, "bottom-right");
+  }
+  setPanelCollapsed(phone && Boolean(map));
 }
 PHONE.addEventListener("change", () => {
   placeControls();
@@ -2436,8 +2464,8 @@ $("sheet-body").addEventListener("input", (e) => {
   state.opacity = Number(el.value);
   packed?.setOpacity(state.opacity);
   const id = shownKey && cached.get(shownKey);
-  if (id) map.setPaintProperty(id, "raster-opacity", state.opacity);
-  level2.repaint();
+  if (id && map) map.setPaintProperty(id, "raster-opacity", state.opacity);
+  if (level2) level2.repaint();
 });
 
 function setOverlay(id: OverlayId | "wind" | "ai" | "satellite", on: boolean) {
@@ -2445,7 +2473,7 @@ function setOverlay(id: OverlayId | "wind" | "ai" | "satellite", on: boolean) {
   if (id === "satellite") {
     state.satellite = on;
     store("rng.satellite", on);
-    satellite.setEnabled(on);
+    satellite?.setEnabled(on);
     syncSatellite();
   } else if (id === "ai") {
     state.ai = on;
@@ -2454,10 +2482,10 @@ function setOverlay(id: OverlayId | "wind" | "ai" | "satellite", on: boolean) {
   } else if (id === "wind") {
     state.wind = on;
     store("rng.wind", on);
-    wind.setEnabled(on);
+    wind?.setEnabled(on);
     if (on) void syncWind();
   } else {
-    overlays.setEnabled(id, on);
+    overlays?.setEnabled(id, on);
     store("rng.overlays", [...state.overlays]);
   }
   renderSheet();
@@ -2486,7 +2514,7 @@ $("sheet-body").addEventListener("change", (e) => {
   } else if (el.id === "show-weather-extras") {
     state.showWeatherExtras = el.checked;
     store("rng.showWeatherExtras", el.checked);
-    if (!el.checked && overlays.whiteChristmasOn) overlays.setWhiteChristmas(null);
+    if (!el.checked && overlays?.whiteChristmasOn) overlays.setWhiteChristmas(null);
     void renderForecast(true);
   } else if (el.id === "storm-notice") {
     void stormNotice.setEnabled(el.checked).then(renderThreat);
@@ -2501,7 +2529,7 @@ $("sheet-body").addEventListener("change", (e) => {
   }
   if (el.dataset.overlay === "canadianWarnings") {
     store("rng.canadianWarnings", el.checked);
-    overlays.setCanadianWarnings(el.checked);
+    overlays?.setCanadianWarnings(el.checked);
   } else if (el.dataset.overlay) setOverlay(el.dataset.overlay as OverlayId | "wind" | "ai" | "satellite", el.checked);
 });
 
@@ -2570,7 +2598,7 @@ document.addEventListener("keydown", (e) => {
     toggleSheet(false);
     toggleReplaySheet(false);
     closeAlertSheet();
-    popup.remove();
+    popup?.remove();
   } else if (OVERLAY_KEYS[e.key.toLowerCase()] && !replaying()) {
     const id = OVERLAY_KEYS[e.key.toLowerCase()];
     setOverlay(id, !state.overlays.has(id));
@@ -2579,101 +2607,103 @@ document.addEventListener("keydown", (e) => {
 });
 
 // Click the map: an overlay feature if one is under the cursor, else the shown frame's value there.
-const popup = new maplibregl.Popup({ closeButton: true, maxWidth: "260px" });
+const popup = map ? new maplibregl.Popup({ closeButton: true, maxWidth: "260px" }) : null;
 let clickSeq = 0;
-map.on("click", async (e) => {
-  const click = ++clickSeq;
-  if (replaying()) return showReplayWarningPopup(e);
-  const outlook = pointOutlookHtml(e.lngLat.lng, e.lngLat.lat);
-  const layers = overlays.clickable();
-  const hit = layers.length ? map.queryRenderedFeatures(e.point, { layers })[0] : undefined;
-  if (hit) {
-    const html = describeFeature(hit, overlays.cells);
-    if (html) {
-      const isWarning = hit.layer.id.startsWith("ov-warnings");
-      const rawAlertId = isWarning ? String(hit.properties?.id ?? "") : "";
-      const alertId = isWarning && state.ai ? rawAlertId : "";
-      const detailBtn = isWarning ? `<button type="button" class="popup-detail-btn" id="popup-alert-details">Full details ›</button>` : "";
-      popup.setLngLat(e.lngLat).setHTML(`${html}${detailBtn}${alertId ? '<div class="explain muted">✦ Explaining…</div>' : ""}<div class="outlook-slot">Loading storm risk outlook…</div>`).addTo(map);
-      if (isWarning) {
-        document.getElementById("popup-alert-details")?.addEventListener("click", () => {
-          const matched = state.alerts.find((a) => (a.id ?? a.feature?.properties?.id) === rawAlertId);
-          if (matched) {
-            openAlertSheet(matched);
-          } else {
-            const p = (hit.properties ?? {}) as Record<string, unknown>;
-            openAlertSheet({
-              id: rawAlertId || undefined,
-              event: String(p.event ?? "Weather alert"),
-              headline: p.headline ? String(p.headline) : null,
-              severity: String(p.severity ?? "Unknown"),
-              urgency: p.urgency ? String(p.urgency) : undefined,
-              ends: p.ends ? String(p.ends) : null,
-              expires: p.expires ? String(p.expires) : null,
-              areaDesc: p.areaDesc ? String(p.areaDesc) : undefined,
-              feature: {
+if (map && popup && overlays) {
+  map.on("click", async (e) => {
+    const click = ++clickSeq;
+    if (replaying()) return showReplayWarningPopup(e);
+    const outlook = pointOutlookHtml(e.lngLat.lng, e.lngLat.lat);
+    const layers = overlays.clickable();
+    const hit = layers.length ? map.queryRenderedFeatures(e.point, { layers })[0] : undefined;
+    if (hit) {
+      const html = describeFeature(hit, overlays.cells);
+      if (html) {
+        const isWarning = hit.layer.id.startsWith("ov-warnings");
+        const rawAlertId = isWarning ? String(hit.properties?.id ?? "") : "";
+        const alertId = isWarning && state.ai ? rawAlertId : "";
+        const detailBtn = isWarning ? `<button type="button" class="popup-detail-btn" id="popup-alert-details">Full details ›</button>` : "";
+        popup.setLngLat(e.lngLat).setHTML(`${html}${detailBtn}${alertId ? '<div class="explain muted">✦ Explaining…</div>' : ""}<div class="outlook-slot">Loading storm risk outlook…</div>`).addTo(map);
+        if (isWarning) {
+          document.getElementById("popup-alert-details")?.addEventListener("click", () => {
+            const matched = state.alerts.find((a) => (a.id ?? a.feature?.properties?.id) === rawAlertId);
+            if (matched) {
+              openAlertSheet(matched);
+            } else {
+              const p = (hit.properties ?? {}) as Record<string, unknown>;
+              openAlertSheet({
                 id: rawAlertId || undefined,
-                geometry: (hit.geometry as { type: string; coordinates: unknown } | null) ?? null,
-                properties: { id: rawAlertId || undefined, event: String(p.event ?? "Weather alert"), severity: String(p.severity ?? "Unknown") },
-              },
-            });
-          }
-          popup.remove();
+                event: String(p.event ?? "Weather alert"),
+                headline: p.headline ? String(p.headline) : null,
+                severity: String(p.severity ?? "Unknown"),
+                urgency: p.urgency ? String(p.urgency) : undefined,
+                ends: p.ends ? String(p.ends) : null,
+                expires: p.expires ? String(p.expires) : null,
+                areaDesc: p.areaDesc ? String(p.areaDesc) : undefined,
+                feature: {
+                  id: rawAlertId || undefined,
+                  geometry: (hit.geometry as { type: string; coordinates: unknown } | null) ?? null,
+                  properties: { id: rawAlertId || undefined, event: String(p.event ?? "Weather alert"), severity: String(p.severity ?? "Unknown") },
+                },
+              });
+            }
+            popup.remove();
+          });
+        }
+        void outlook.then((result) => {
+          if (click !== clickSeq) return;
+          const slot = popup.getElement()?.querySelector(".outlook-slot");
+          if (slot) slot.innerHTML = result;
         });
+        track("overlay_inspected", { layer: hit.layer.id });
+        if (alertId) void fillExplanation(alertId, click);
+        return;
       }
-      void outlook.then((result) => {
-        if (click !== clickSeq) return;
-        const slot = popup.getElement()?.querySelector(".outlook-slot");
-        if (slot) slot.innerHTML = result;
-      });
-      track("overlay_inspected", { layer: hit.layer.id });
-      if (alertId) void fillExplanation(alertId, click);
+    }
+    const frame = currentFrame();
+    if (!frame) {
+      popup.setLngLat(e.lngLat).setHTML('<div class="outlook-slot">Loading storm risk outlook…</div>').addTo(map);
+      const html = await outlook;
+      if (click === clickSeq) popup.setHTML(html);
       return;
     }
-  }
-  const frame = currentFrame();
-  if (!frame) {
-    popup.setLngLat(e.lngLat).setHTML('<div class="outlook-slot">Loading storm risk outlook…</div>').addTo(map);
-    const html = await outlook;
-    if (click === clickSeq) popup.setHTML(html);
-    return;
-  }
-  const { lat, lng } = e.lngLat;
-  popup.setLngLat(e.lngLat).setHTML('<div class="readout"><small>Reading…</small></div>').addTo(map);
-  const detail: { note?: string | null } = {};
-  const value = await readPoint(state.layer, frame.source, frame.timestamp, lat, lng, detail).catch(() => null);
-  if (click !== clickSeq) return; // a newer click owns the popup now
-  track("point_inspected", { layer: state.layer, source: frame.source, has_value: value != null });
-  const title = forecastTitle(frame.source, frame.time, nowSec()) ?? SOURCE_TITLE[frame.source] ?? (LAYERS.find((l) => l.id === state.layer)?.name ?? severeLayer(state.layer)?.name ?? winterLayer(state.layer)?.name ?? "").toUpperCase();
-  let text = "No data here";
-  if (value != null) {
-    if (state.layer === "radar") text = `${describeDbz(value)} <small>${Math.round(value)} dBZ</small>` + (detail.note ? `<small class="precip-note">${detail.note}</small>` : "");
-    else if (state.layer === "air-quality") text = `AQI ${usAqiFromPm25(value)} · ${aqiLabel(usAqiFromPm25(value))} <small>${Math.round(value)} µg/m³</small>`;
-    else if (state.layer === "ozone") text = `${Math.round(value)} ppb`;
-    else if (["temperature", "feels-like", "dewpoint"].includes(state.layer)) text = `${Math.round(value)}°F`;
-    else if (state.layer === "wind") text = `${Math.round(value)} mph`;
-    else if (state.layer === "cloud") text = `${Math.round(value)}%`;
-    else if (state.layer === NICE_DAY_LAYER.id) text = formatNiceDayReading(value) ?? `${Math.round(value)}`;
-    else if (state.layer === STARGAZING_LAYER.id) text = (formatStargazingReading(value) ?? `${Math.round(value)}`) + (detail.note ? `<small class="precip-note">${escapeHtml(detail.note)}</small>` : "");
-    else if (state.layer === TEMP_NORMAL_LAYER.id) text = formatAnomalyReading(value) ?? `${Math.round(value)}°F`;
-    else if (state.layer === "precip-accum" || state.layer === "precip-24h") text = `${value.toFixed(2)} in`;
-    else if (state.layer === "uv") text = `UV ${Math.round(value)} · ${uvCategory(value)}`;
-    else if (severeLayer(state.layer)) text = formatSevereReading(state.layer, value) ?? `${value.toFixed(1)}`;
-    else if (winterLayer(state.layer)) text = formatWinterReading(state.layer, value) ?? `${value.toFixed(2)}`;
-    else text = `${value.toFixed(1)}`;
-  }
-  popup.setHTML(`<div class="readout"><b>${title}</b><div class="v">${text}</div><small>${lat.toFixed(3)}, ${lng.toFixed(3)}</small></div><div class="outlook-slot">Loading storm risk outlook…</div>`);
-  const outlookHtml = await outlook;
-  if (click !== clickSeq) return;
-  const slot = popup.getElement()?.querySelector(".outlook-slot");
-  if (slot) slot.innerHTML = outlookHtml;
-});
+    const { lat, lng } = e.lngLat;
+    popup.setLngLat(e.lngLat).setHTML('<div class="readout"><small>Reading…</small></div>').addTo(map);
+    const detail: { note?: string | null } = {};
+    const value = await readPoint(state.layer, frame.source, frame.timestamp, lat, lng, detail).catch(() => null);
+    if (click !== clickSeq) return; // a newer click owns the popup now
+    track("point_inspected", { layer: state.layer, source: frame.source, has_value: value != null });
+    const title = forecastTitle(frame.source, frame.time, nowSec()) ?? SOURCE_TITLE[frame.source] ?? (LAYERS.find((l) => l.id === state.layer)?.name ?? severeLayer(state.layer)?.name ?? winterLayer(state.layer)?.name ?? "").toUpperCase();
+    let text = "No data here";
+    if (value != null) {
+      if (state.layer === "radar") text = `${describeDbz(value)} <small>${Math.round(value)} dBZ</small>` + (detail.note ? `<small class="precip-note">${detail.note}</small>` : "");
+      else if (state.layer === "air-quality") text = `AQI ${usAqiFromPm25(value)} · ${aqiLabel(usAqiFromPm25(value))} <small>${Math.round(value)} µg/m³</small>`;
+      else if (state.layer === "ozone") text = `${Math.round(value)} ppb`;
+      else if (["temperature", "feels-like", "dewpoint"].includes(state.layer)) text = `${Math.round(value)}°F`;
+      else if (state.layer === "wind") text = `${Math.round(value)} mph`;
+      else if (state.layer === "cloud") text = `${Math.round(value)}%`;
+      else if (state.layer === NICE_DAY_LAYER.id) text = formatNiceDayReading(value) ?? `${Math.round(value)}`;
+      else if (state.layer === STARGAZING_LAYER.id) text = (formatStargazingReading(value) ?? `${Math.round(value)}`) + (detail.note ? `<small class="precip-note">${escapeHtml(detail.note)}</small>` : "");
+      else if (state.layer === TEMP_NORMAL_LAYER.id) text = formatAnomalyReading(value) ?? `${Math.round(value)}°F`;
+      else if (state.layer === "precip-accum" || state.layer === "precip-24h") text = `${value.toFixed(2)} in`;
+      else if (state.layer === "uv") text = `UV ${Math.round(value)} · ${uvCategory(value)}`;
+      else if (severeLayer(state.layer)) text = formatSevereReading(state.layer, value) ?? `${value.toFixed(1)}`;
+      else if (winterLayer(state.layer)) text = formatWinterReading(state.layer, value) ?? `${value.toFixed(2)}`;
+      else text = `${value.toFixed(1)}`;
+    }
+    popup.setHTML(`<div class="readout"><b>${title}</b><div class="v">${text}</div><small>${lat.toFixed(3)}, ${lng.toFixed(3)}</small></div><div class="outlook-slot">Loading storm risk outlook…</div>`);
+    const outlookHtml = await outlook;
+    if (click !== clickSeq) return;
+    const slot = popup.getElement()?.querySelector(".outlook-slot");
+    if (slot) slot.innerHTML = outlookHtml;
+  });
+}
 
 /** Adds the LLM's plain-English take to an open warning popup, or quietly removes the placeholder. */
 async function fillExplanation(alertId: string, click: number) {
   const x = await explainAlert(alertId);
   if (click !== clickSeq) return;
-  const slot = popup.getElement()?.querySelector<HTMLElement>(".explain");
+  const slot = popup?.getElement()?.querySelector<HTMLElement>(".explain");
   if (!slot) return;
   if (!x) return slot.remove();
   slot.classList.remove("muted");
@@ -2681,9 +2711,11 @@ async function fillExplanation(alertId: string, click: number) {
   slot.innerHTML = `<b>✦ In plain English</b><p>${escapeHtml(x.what)}</p>${extra}<p><strong>Do:</strong> ${escapeHtml(x.do)}</p>`;
 }
 
-for (const id of ["ov-storm-cells", "ov-warnings-fill", "ov-tropical-position", "ov-tropical-points", "ov-watches-hit", "ov-discussions-hit"]) {
-  map.on("mouseenter", id, () => (map.getCanvas().style.cursor = "pointer"));
-  map.on("mouseleave", id, () => (map.getCanvas().style.cursor = ""));
+if (map) {
+  for (const id of ["ov-storm-cells", "ov-warnings-fill", "ov-tropical-position", "ov-tropical-points", "ov-watches-hit", "ov-discussions-hit"]) {
+    map.on("mouseenter", id, () => (map.getCanvas().style.cursor = "pointer"));
+    map.on("mouseleave", id, () => (map.getCanvas().style.cursor = ""));
+  }
 }
 
 // ---------- replay ----------
@@ -2692,6 +2724,7 @@ let l2PanelKey = "";
 
 /** The Level II provenance line and panel for the shown sweep, and the MRMS fallback chip. */
 function renderLevel2() {
+  if (!level2) return;
   const fb = level2.fallback();
   const chip = $("level2-fallback");
   chip.hidden = !fb;
@@ -2719,11 +2752,13 @@ $("level2-note").addEventListener("click", () => {
   $("level2-note").setAttribute("aria-expanded", String(!panel.hidden));
 });
 
-map.on("zoom", () => level2.sync());
-map.on("moveend", () => {
-  level2.sync();
-  renderLevel2();
-});
+if (map && level2) {
+  map.on("zoom", () => level2.sync());
+  map.on("moveend", () => {
+    level2.sync();
+    renderLevel2();
+  });
+}
 
 const EMPTY_FC = { type: "FeatureCollection" as const, features: [] };
 let liveLayer = state.layer;
@@ -2790,10 +2825,11 @@ function syncReplayWarnings() {
   const key = replayWarningKey(fc);
   if (key === replayWarnKey) return;
   replayWarnKey = key;
-  overlays.setReplayWarnings(fc as never);
+  overlays?.setReplayWarnings(fc as never);
 }
 
 function showReplayWarningPopup(e: maplibregl.MapMouseEvent) {
+  if (!map || !overlays || !popup) return;
   const layers = overlays.clickable();
   const hit = layers.length ? map.queryRenderedFeatures(e.point, { layers })[0] : undefined;
   if (!hit) return popup.remove();
@@ -2820,12 +2856,12 @@ async function enterReplay(c: ReplayCase) {
   const ticket = sourceGuard.ticket();
   if (!replaying()) liveLayer = state.layer;
   setPlaying(false);
-  popup.remove();
+  popup?.remove();
   toggleReplaySheet(false);
   toggleSheet(false);
   state.source = { kind: "replay", caseId: c.id, revision: c.revision };
   state.replay = { case: c, manifest: null, warnings: null, error: null };
-  level2.sync();
+  level2?.sync();
   closeUpOn = false;
   document.body.classList.remove("closeup");
   state.frames = [];
@@ -2835,14 +2871,14 @@ async function enterReplay(c: ReplayCase) {
   if (!(REPLAY_LAYERS as readonly string[]).includes(state.layer)) state.layer = "radar";
   clearFrames();
   syncPacked();
-  satellite.setEnabled(false);
-  wind.setEnabled(false);
-  overlays.setReplay(true);
-  overlays.setReplayWarnings(EMPTY_FC);
+  satellite?.setEnabled(false);
+  wind?.setEnabled(false);
+  overlays?.setReplay(true);
+  overlays?.setReplayWarnings(EMPTY_FC);
   document.body.classList.add("replay");
-  map.setMaxBounds(null);
-  map.fitBounds([[c.bounds[0], c.bounds[1]], [c.bounds[2], c.bounds[3]]], { padding: 40, duration: 0 });
-  map.setMaxBounds(paddedBounds(c.bounds));
+  map?.setMaxBounds(null);
+  map?.fitBounds([[c.bounds[0], c.bounds[1]], [c.bounds[2], c.bounds[3]]], { padding: 40, duration: 0 });
+  map?.setMaxBounds(paddedBounds(c.bounds));
   renderReplayBanner();
   renderRadarStatus();
   renderChips();
@@ -2869,7 +2905,7 @@ async function enterReplay(c: ReplayCase) {
 async function returnToLive() {
   sourceGuard.cancel();
   setPlaying(false);
-  popup.remove();
+  popup?.remove();
   state.source = LIVE_SOURCE;
   state.replay = null;
   state.frames = [];
@@ -2880,12 +2916,12 @@ async function returnToLive() {
   state.layer = liveLayer;
   replayWarnKey = "";
   clearFrames();
-  level2.sync();
+  level2?.sync();
   document.body.classList.remove("replay");
-  map.setMaxBounds(null);
-  overlays.setReplay(false);
-  satellite.setEnabled(state.satellite);
-  wind.setEnabled(state.wind);
+  map?.setMaxBounds(null);
+  overlays?.setReplay(false);
+  satellite?.setEnabled(state.satellite);
+  wind?.setEnabled(state.wind);
   syncPacked();
   renderReplayBanner();
   renderChips();
@@ -2948,52 +2984,61 @@ $("replay-banner").addEventListener("click", (e) => {
 // ---------- boot ----------
 
 // Every style (first load and each switch) needs the overlays put back.
-map.on("style.load", () => {
-  styleReady = true;
-  overlays.install();
-  addPlaceMarker();
-  showCurrentFrame();
-  applyGlobeProjection();
-  void syncIsobarsLayer();
-  syncArchiveOverlay();
-});
+if (map) {
+  map.on("style.load", () => {
+    styleReady = true;
+    overlays?.install();
+    addPlaceMarker();
+    showCurrentFrame();
+    applyGlobeProjection();
+    void syncIsobarsLayer();
+    syncArchiveOverlay();
+  });
+}
 
-overlays.onStorms = renderThreat;
+if (overlays) overlays.onStorms = renderThreat;
 
 /** The basemap style is the one boot request that cannot be retried later; without it the page is blank. */
 async function boot() {
   $("boot-error").hidden = true;
   renderRadarStatus();
-  try {
-    map.setStyle(await loadStyle(state.mapStyle));
-  } catch (err) {
-    console.error(err);
-    $("boot-error").hidden = false;
-    $("panel-body").innerHTML = '<p class="muted">The radar API is unreachable.</p>';
-    renderRadarStatus();
-    return;
+  if (map) {
+    try {
+      map.setStyle(await loadStyle(state.mapStyle));
+    } catch (err) {
+      console.error(err);
+      $("boot-error").hidden = false;
+      $("panel-body").innerHTML = '<p class="muted">The radar API is unreachable.</p>';
+      renderRadarStatus();
+      return;
+    }
+    // Only reflectivity has a built-in table; other layers turn packed once the server tables arrive.
+    if (packed)
+      void serverPalettesReady.then((p) => {
+        if (!p) return;
+        packed.setServerPalettes(p);
+        syncPacked();
+        showCurrentFrame();
+      });
+    await refreshManifest();
+    const alertBounds = new URL(location.href).searchParams.get("alertBounds");
+    if (alertBounds) {
+      try { openNotificationRadar(parseAlertBounds(JSON.parse(alertBounds))); } catch { /* invalid link */ }
+      const url = new URL(location.href);
+      url.searchParams.delete("alertBounds");
+      history.replaceState(null, "", url);
+    }
+    startReplay();
+    overlays?.start();
+    if (rainAlerts.enabled) void rainAlerts.connect();
+    if (state.wind) setOverlay("wind", true);
+    void renderForecast();
+  } else {
+    void renderForecast();
+    void refreshManifest();
+    startReplay();
+    if (rainAlerts.enabled) void rainAlerts.connect();
   }
-  // Only reflectivity has a built-in table; other layers turn packed once the server tables arrive.
-  if (packed)
-    void serverPalettesReady.then((p) => {
-      if (!p) return;
-      packed.setServerPalettes(p);
-      syncPacked();
-      showCurrentFrame();
-    });
-  await refreshManifest();
-  const alertBounds = new URL(location.href).searchParams.get("alertBounds");
-  if (alertBounds) {
-    try { openNotificationRadar(parseAlertBounds(JSON.parse(alertBounds))); } catch { /* invalid link */ }
-    const url = new URL(location.href);
-    url.searchParams.delete("alertBounds");
-    history.replaceState(null, "", url);
-  }
-  startReplay();
-  overlays.start();
-  if (rainAlerts.enabled) void rainAlerts.connect();
-  if (state.wind) setOverlay("wind", true);
-  void renderForecast();
   startPeriodic(() => void refreshManifest(), MANIFEST_POLL_MS);
   // Keep "Now" and the radar age honest between manifest polls.
   startPeriodic(() => {
