@@ -134,7 +134,7 @@ jobs:
       - uses: actions/checkout@v7
       # Reuse an exact rust/** Bookworm binary from CI or a prior replay-gated release.
       - name: Cached radar binary
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: dist/radar
           key: radar-bin-bookworm-ci-${{ hashFiles('rust/**') }}

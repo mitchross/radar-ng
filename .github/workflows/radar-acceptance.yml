@@ -20,7 +20,7 @@ jobs:
       - run: bun run e2e replay.e2e.ts
         env:
           E2E_BASE_URL: https://radar.vanillax.me
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: replay-web
