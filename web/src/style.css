@@ -42,6 +42,18 @@
 html, body { margin: 0; height: 100%; overflow: hidden; background: var(--canvas); color: var(--ink); font-family: var(--ui); }
 button { font: inherit; color: inherit; cursor: pointer; }
 #map { position: fixed; inset: 0; }
+body.no-webgl #map { display: flex; align-items: center; justify-content: center; padding: 24px 24px 24px 400px; }
+.map-fallback { max-width: 420px; padding: 22px 24px; border-radius: 20px; text-align: left; }
+.map-fallback h2 { margin: 0 0 8px; font-size: 18px; }
+.map-fallback p { margin: 8px 0 0; font-size: 14px; line-height: 1.5; }
+body.no-webgl .panel { bottom: 16px; }
+body.no-webgl .timeline,
+body.no-webgl #legend,
+body.no-webgl #layers,
+body.no-webgl #styles,
+body.no-webgl #globe-toggle,
+body.no-webgl #isobars-toggle,
+body.no-webgl #storms { display: none; }
 
 .glass {
   background: var(--surface);
@@ -399,6 +411,8 @@ kbd { font: 11px var(--ui); padding: 1px 5px; border-radius: 5px; border: 1px so
   .glass { background: var(--surface-solid); backdrop-filter: none; -webkit-backdrop-filter: none; box-shadow: 0 2px 10px rgba(30, 25, 15, 0.18); }
 
   .panel { top: calc(var(--gap) + env(safe-area-inset-top)); left: var(--edge-l); right: var(--edge-r); width: auto; bottom: auto; max-height: calc(100dvh - var(--dock-top) - var(--gap) - env(safe-area-inset-top)); border-radius: 16px; z-index: 7; }
+  body.no-webgl #map { align-items: flex-end; padding: 16px; }
+  body.no-webgl .panel { bottom: auto; max-height: calc(100dvh - 180px - env(safe-area-inset-top) - env(safe-area-inset-bottom)); }
   :root .panel.collapsed { background: var(--surface-solid); }
   .panel-head { gap: 0; padding: 0; }
   .panel:not(.collapsed) .panel-head { background: var(--surface-solid); border-bottom: 1px solid var(--border); }
