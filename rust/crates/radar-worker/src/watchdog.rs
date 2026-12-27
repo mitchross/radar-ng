@@ -16,7 +16,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use chrono::{DateTime, Utc};
 use futures::future::join_all;
+use radar_types::retry::LEVEL2_TICK;
 use radar_types::schedules::{ScheduleDef, all_schedules};
+use radar_types::wire::LEVEL2_POOL_WORKFLOW_ID;
 use temporalio_client::grpc::WorkflowService;
 use temporalio_client::schedules::ScheduleDescriptionAction;
 use temporalio_client::{
@@ -24,6 +26,7 @@ use temporalio_client::{
     WorkflowExecutionStatus, WorkflowTerminateOptions,
 };
 use temporalio_common::protos::temporal::api::common::v1::WorkflowExecution;
+use temporalio_common::protos::temporal::api::workflow::v1::PendingActivityInfo;
 use temporalio_common::protos::temporal::api::workflowservice::v1::DescribeNamespaceRequest;
 
 /// Time between sweeps (`CHECK_EVERY`).
@@ -36,6 +39,9 @@ pub const OVERDUE_INTERVALS: u32 = 2;
 pub const MIN_STALL_AGE: Duration = Duration::from_secs(5 * 60);
 /// Grace past `execution_timeout` before a still-running workflow is treated as a zombie.
 pub const ZOMBIE_GRACE: Duration = Duration::from_secs(5 * 60);
+/// Maximum time a pending `level2-pool` activity may go without progress before recovery fires.
+pub const LEVEL2_POOL_MAX_ACTIVITY_AGE: Duration =
+    Duration::from_secs(LEVEL2_TICK.start_to_close_s + ZOMBIE_GRACE.as_secs());
 /// Per-key cooldown between automatic recovery attempts.
 pub const RECOVERY_COOLDOWN: Duration = Duration::from_secs(10 * 60);
 /// Env var to disable automatic watchdog recovery (`0` or `false`).
@@ -295,11 +301,39 @@ async fn resolve_namespace_id(
     Ok(id)
 }
 
-/// Invoke `AdminService/RefreshWorkflowTasks` on `temporal-sys-scheduler:<schedule_id>`.
-async fn refresh_scheduler_workflow_tasks(
+/// True when a pending activity's last progress timestamp is strictly older than `max_age`.
+pub fn is_stuck_pending_activity(
+    last_progress: Option<SystemTime>,
+    max_age: Duration,
+    now: SystemTime,
+) -> bool {
+    let Some(last) = last_progress else {
+        return false;
+    };
+    last.checked_add(max_age).is_some_and(|limit| limit < now)
+}
+
+fn proto_timestamp_to_system_time(ts: &prost_wkt_types::Timestamp) -> Option<SystemTime> {
+    if ts.seconds < 0 || ts.nanos < 0 {
+        return None;
+    }
+    UNIX_EPOCH.checked_add(Duration::new(ts.seconds as u64, ts.nanos as u32))
+}
+
+/// Prefer heartbeat over start over schedule time so actively heartbeating activities stay healthy.
+fn pending_activity_last_progress(act: &PendingActivityInfo) -> Option<SystemTime> {
+    act.last_heartbeat_time
+        .as_ref()
+        .or(act.last_started_time.as_ref())
+        .or(act.scheduled_time.as_ref())
+        .and_then(proto_timestamp_to_system_time)
+}
+
+/// Invoke `AdminService/RefreshWorkflowTasks` on any workflow execution.
+async fn refresh_workflow_tasks(
     endpoint: &str,
     namespace_id: &str,
-    schedule_id: &str,
+    workflow_id: &str,
 ) -> Result<(), String> {
     let channel = tonic::transport::Endpoint::from_shared(endpoint.to_owned())
         .map_err(|e| format!("invalid endpoint: {e}"))?
@@ -314,7 +348,7 @@ async fn refresh_scheduler_workflow_tasks(
         .map_err(|e| format!("channel not ready: {e}"))?;
     let req = RefreshWorkflowTasksRequest {
         execution: Some(WorkflowExecution {
-            workflow_id: format!("{SCHEDULER_WF_PREFIX}{schedule_id}"),
+            workflow_id: workflow_id.to_owned(),
             run_id: String::new(),
         }),
         namespace_id: namespace_id.to_owned(),
@@ -332,6 +366,16 @@ async fn refresh_scheduler_workflow_tasks(
     .map_err(|_| "refresh_workflow_tasks deadline exceeded".to_owned())?
     .map_err(|e| format!("refresh_workflow_tasks failed: {}", e.code()))?;
     Ok(())
+}
+
+/// Invoke `AdminService/RefreshWorkflowTasks` on `temporal-sys-scheduler:<schedule_id>`.
+async fn refresh_scheduler_workflow_tasks(
+    endpoint: &str,
+    namespace_id: &str,
+    schedule_id: &str,
+) -> Result<(), String> {
+    let workflow_id = format!("{SCHEDULER_WF_PREFIX}{schedule_id}");
+    refresh_workflow_tasks(endpoint, namespace_id, &workflow_id).await
 }
 
 /// Try to re-arm a stalled schedule's skipped Temporal timer.
@@ -574,6 +618,127 @@ pub async fn check_schedule(
     }
 }
 
+/// Check the singleton `level2-pool` workflow for pending activities whose timeout timer was skipped
+/// by Temporal (e.g. `level2_tick` stuck in `Started` past `LEVEL2_POOL_MAX_ACTIVITY_AGE`).
+pub async fn check_level2_pool(client: &Client, state: &WatchdogState, now: SystemTime) {
+    let wf_handle = WorkflowExecutionInfo::builder()
+        .namespace(NamespacedClient::namespace(client))
+        .workflow_id(LEVEL2_POOL_WORKFLOW_ID.to_owned())
+        .run_id(String::new())
+        .build()
+        .bind_untyped(client.clone());
+    let desc = match tokio::time::timeout(
+        RPC_TIMEOUT,
+        wf_handle.describe(WorkflowDescribeOptions::default()),
+    )
+    .await
+    {
+        Ok(Ok(d)) => d,
+        // `level2-pool` is absent when Level II is not deployed; stay quiet.
+        Ok(Err(_)) => return,
+        Err(_) => {
+            observation_failed(LEVEL2_POOL_WORKFLOW_ID, "RPCError[DEADLINE_EXCEEDED]");
+            return;
+        }
+    };
+    if desc.status() != WorkflowExecutionStatus::Running {
+        return;
+    }
+    let Some((act, last_progress)) =
+        desc.raw_description
+            .pending_activities
+            .iter()
+            .find_map(|act| {
+                let last = pending_activity_last_progress(act);
+                is_stuck_pending_activity(last, LEVEL2_POOL_MAX_ACTIVITY_AGE, now)
+                    .then_some((act, last?))
+            })
+    else {
+        return;
+    };
+    let age_secs = now
+        .duration_since(last_progress)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let activity_type = act
+        .activity_type
+        .as_ref()
+        .map_or("unknown", |t| t.name.as_str());
+    tracing::error!(
+        event = "TEMPORAL_LEVEL2_POOL_STALLED",
+        workflow_id = LEVEL2_POOL_WORKFLOW_ID,
+        activity_id = %act.activity_id,
+        activity_type = %activity_type,
+        age_seconds = age_secs,
+        automatic_recovery = state.auto_recover,
+        "detected stalled activity {} ({}) on {} (no progress for {}s)",
+        act.activity_id,
+        activity_type,
+        LEVEL2_POOL_WORKFLOW_ID,
+        age_secs
+    );
+    if !state.auto_recover {
+        return;
+    }
+    let key = format!("workflow:{LEVEL2_POOL_WORKFLOW_ID}");
+    let allowed = {
+        let mut tracker = state
+            .recovery
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if !tracker.can_attempt(&key, now) {
+            return;
+        }
+        tracker.record(&key, now);
+        true
+    };
+    if !allowed {
+        return;
+    }
+    let Some(endpoint) = temporal_admin_endpoint() else {
+        tracing::warn!(
+            event = "TEMPORAL_LEVEL2_POOL_RECOVERY_SKIPPED",
+            workflow_id = LEVEL2_POOL_WORKFLOW_ID,
+            reason = "tls_or_empty_endpoint",
+            "skipping AdminService/RefreshWorkflowTasks for {} because TEMPORAL_TLS is enabled or endpoint is unset",
+            LEVEL2_POOL_WORKFLOW_ID
+        );
+        return;
+    };
+    let result = match resolve_namespace_id(client, &state.namespace_id).await {
+        Ok(ns_id) => refresh_workflow_tasks(&endpoint, &ns_id, LEVEL2_POOL_WORKFLOW_ID).await,
+        Err(err) => Err(err),
+    };
+    match result {
+        Ok(()) => {
+            tracing::warn!(
+                event = "TEMPORAL_LEVEL2_POOL_AUTO_RECOVERED",
+                workflow_id = LEVEL2_POOL_WORKFLOW_ID,
+                activity_id = %act.activity_id,
+                activity_type = %activity_type,
+                age_seconds = age_secs,
+                method = "AdminService/RefreshWorkflowTasks",
+                "re-armed stalled {} workflow (activity {} was stuck {}s)",
+                LEVEL2_POOL_WORKFLOW_ID,
+                act.activity_id,
+                age_secs
+            );
+        }
+        Err(err) => {
+            tracing::error!(
+                event = "TEMPORAL_LEVEL2_POOL_RECOVERY_FAILED",
+                workflow_id = LEVEL2_POOL_WORKFLOW_ID,
+                activity_id = %act.activity_id,
+                activity_type = %activity_type,
+                age_seconds = age_secs,
+                error = %err,
+                "failed to re-arm stalled {} workflow",
+                LEVEL2_POOL_WORKFLOW_ID
+            );
+        }
+    }
+}
+
 /// Watch every schedule forever. Each sweep runs the checks concurrently so one slow describe cannot hold up
 /// the others.
 pub async fn watch_schedules(client: Client, schedules: Vec<ScheduleDef>) {
@@ -587,6 +752,7 @@ pub async fn watch_schedules(client: Client, schedules: Vec<ScheduleDef>) {
                 .map(|def| check_schedule(&client, def, &state, now)),
         )
         .await;
+        check_level2_pool(&client, &state, now).await;
     }
 }
 
@@ -790,5 +956,43 @@ mod tests {
         assert!(bytes.windows(8).any(|w| w == b"\x1a\x06ns-123"));
         let decoded = RefreshWorkflowTasksRequest::decode(bytes.as_slice()).unwrap();
         assert_eq!(decoded, req);
+    }
+
+    #[test]
+    fn stuck_pending_activity_uses_strict_age_boundary() {
+        let max_age = LEVEL2_POOL_MAX_ACTIVITY_AGE;
+        let last = at(1_000);
+        let limit = 1_000 + max_age.as_secs();
+        assert!(!is_stuck_pending_activity(None, max_age, at(limit + 60)));
+        assert!(!is_stuck_pending_activity(
+            Some(last),
+            max_age,
+            at(limit - 1)
+        ));
+        assert!(!is_stuck_pending_activity(Some(last), max_age, at(limit)));
+        assert!(is_stuck_pending_activity(
+            Some(last),
+            max_age,
+            at(limit + 1)
+        ));
+    }
+
+    #[test]
+    fn pending_activity_progress_prefers_heartbeat_then_started_then_scheduled() {
+        let ts = |s: i64| {
+            Some(prost_wkt_types::Timestamp {
+                seconds: s,
+                nanos: 0,
+            })
+        };
+        let mut act = PendingActivityInfo {
+            scheduled_time: ts(100),
+            ..Default::default()
+        };
+        assert_eq!(pending_activity_last_progress(&act), Some(at(100)));
+        act.last_started_time = ts(200);
+        assert_eq!(pending_activity_last_progress(&act), Some(at(200)));
+        act.last_heartbeat_time = ts(300);
+        assert_eq!(pending_activity_last_progress(&act), Some(at(300)));
     }
 }
