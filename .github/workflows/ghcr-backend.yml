@@ -55,7 +55,7 @@ jobs:
       # Reuse the replay-gated Bookworm binary on web/-only or retry releases (keyed on the full rust/ tree).
       - name: Cached gated radar binary
         id: bin-cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: dist/radar
           key: radar-bin-bookworm-gated-${{ hashFiles('rust/**') }}

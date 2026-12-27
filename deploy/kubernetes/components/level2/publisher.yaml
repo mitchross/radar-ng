@@ -31,7 +31,7 @@ spec:
       terminationGracePeriodSeconds: 30
       containers:
         - name: publisher
-          image: ghcr.io/mitchross/radar-ng-temporal-worker:v2.0.75@sha256:f3b2de5391fa08a0f56720c913fc9211950beb930dfc04aa5178813b8360d324
+          image: ghcr.io/mitchross/radar-ng-temporal-worker:v2.0.109@sha256:e872c44f1b5703eeff0eb494832c69c736591c69186352c70da4704a3e9f7272
           imagePullPolicy: IfNotPresent
           args: [level2-publish]
           securityContext:

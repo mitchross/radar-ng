@@ -161,7 +161,7 @@ services:
   # --- Workers ---------------------------------------------------------------
   # Legacy role: all workflows on radar-ng. This worker also seeds the Schedules at boot. One seeder only, so leave SEED_SCHEDULES=1 on this service alone.
   worker:
-    image: ${RADAR_WORKER_IMAGE:-ghcr.io/mitchross/radar-ng-temporal-worker:v2.0.75@sha256:f3b2de5391fa08a0f56720c913fc9211950beb930dfc04aa5178813b8360d324}
+    image: ${RADAR_WORKER_IMAGE:-ghcr.io/mitchross/radar-ng-temporal-worker:v2.0.109@sha256:e872c44f1b5703eeff0eb494832c69c736591c69186352c70da4704a3e9f7272}
     command: ["worker", "--role", "legacy"]
     environment:
       <<: *worker-env
@@ -183,7 +183,7 @@ services:
   # open-meteo role: the radar binary on the Open-Meteo image. Syncs GFS/HRRR model data into
   # openmeteo-data, which the open-meteo service serves. The `open-meteo` target of the same Dockerfile.
   open-meteo-worker:
-    image: ${RADAR_OPEN_METEO_WORKER_IMAGE:-ghcr.io/mitchross/radar-ng-open-meteo-worker:v2.0.75@sha256:1880dbbb66bc8f780bba5afb9b00affa0a441ba99cb99fd9a5a10b1c0005bd34}
+    image: ${RADAR_OPEN_METEO_WORKER_IMAGE:-ghcr.io/mitchross/radar-ng-open-meteo-worker:v2.0.109@sha256:6ae5a65654a82d3d21a08a72bfc4e9979fdb5062a4b098c43b8d7b6386e18de0}
     command: ["worker", "--role", "open-meteo"]
     environment:
       <<: *temporal-env
@@ -254,7 +254,7 @@ services:
   # The Rust api serves tiles, the manifest, the basemap (PMTiles and styles), and /api/*. The
   # Caddy and FastAPI sidecars are gone. The public endpoint is this service.
   api:
-    image: ${RADAR_API_IMAGE:-ghcr.io/mitchross/radar-ng-tile-server:v2.0.75@sha256:1cb222f011def48d98506f18e1a93a9e5aaf40a57913b9ebab7cd6ad929e15f4}
+    image: ${RADAR_API_IMAGE:-ghcr.io/mitchross/radar-ng-tile-server:v2.0.109@sha256:45b7de046f9f70130dd577f4fa29a6e197bff5ec5decf9c441fe51ecfc97ef88}
     command: ["api"]
     ports:
       - "${TILE_SERVER_PORT:-8080}:8080"
