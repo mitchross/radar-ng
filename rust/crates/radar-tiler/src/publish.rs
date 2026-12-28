@@ -98,6 +98,14 @@ impl MultiPaletteRenderResult {
             .collect()
     }
 
+    /// Whether every palette has a pyramid, new or existing. An existing S3 bundle reports no tile
+    /// count, so the status decides, not the count.
+    pub fn all_published(&self) -> bool {
+        self.outcomes
+            .iter()
+            .all(|(_, o)| o.status != PublishStatus::Empty)
+    }
+
     /// Outcome for one palette.
     pub fn outcome(&self, palette: &str) -> Option<&PalettePublishOutcome> {
         self.outcomes
@@ -665,6 +673,14 @@ pub fn check_s3_palettes(
     Ok((outcomes, unresolved))
 }
 
+/// Whether the bundle of the pyramid at `pyramid_dir` is in S3. `None` when S3 is not the tile
+/// store or the check fails: the caller then inspects the local pyramid.
+pub fn s3_bundle_published(pyramid_dir: &Path) -> Option<bool> {
+    let s3 = radar_core::object_store::global().filter(|s| s.read_tiles_s3())?;
+    let key = s3.tile_bundle_key_for_dir(&resolve_nonstrict(pyramid_dir).ok()?)?;
+    s3.head_blocking(&key).ok().map(|meta| meta.is_some())
+}
+
 /// Upload in-memory rendered `(z, x, y, png_bytes)` tile sets as `RTB1` bundles to S3, bypassing
 /// temporary directories and local PNG filesystem I/O.
 pub fn upload_s3_palette_bundles(
@@ -909,6 +925,29 @@ mod tests {
             again.outcome("classic").unwrap().status,
             PublishStatus::ExistingValid
         );
+    }
+
+    #[test]
+    fn an_existing_bundle_without_a_tile_count_is_published() {
+        let outcome = |status| PalettePublishOutcome {
+            status,
+            tile_count: 0,
+        };
+        let existing = MultiPaletteRenderResult {
+            outcomes: vec![
+                ("classic".to_string(), outcome(PublishStatus::ExistingValid)),
+                ("muted".to_string(), outcome(PublishStatus::Created)),
+            ],
+        };
+        assert!(existing.all_published());
+        assert!(existing.rendered_palettes().is_empty());
+        let empty = MultiPaletteRenderResult {
+            outcomes: vec![
+                ("classic".to_string(), outcome(PublishStatus::ExistingValid)),
+                ("muted".to_string(), outcome(PublishStatus::Empty)),
+            ],
+        };
+        assert!(!empty.all_published());
     }
 
     #[test]

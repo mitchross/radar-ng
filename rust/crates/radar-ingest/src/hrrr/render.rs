@@ -16,6 +16,7 @@ use radar_tiler::identity::{
 use radar_tiler::palettes::Palette;
 use radar_tiler::{
     ColorTable, FrameOptions, TypePlane, complete_pyramid_identity, render_frame_palettes,
+    s3_bundle_published,
 };
 
 use super::dump::{Resampler, safe_dump, target_axes};
@@ -138,17 +139,9 @@ pub fn render_layer_typed(
         keep_empty: super::state::KEEP_EMPTY_LAYERS.contains(&layer),
         ..FrameOptions::default()
     };
-    let keep_empty = options.keep_empty;
     let result = render_frame_palettes(grid, &kind, &tables, &dirs, &HRRR_ZOOMS, &options)?;
-    let rendered = if keep_empty {
-        result.outcomes.len() == tables.len()
-            && result
-                .outcomes
-                .iter()
-                .all(|(_, o)| o.status != radar_tiler::PublishStatus::Empty)
-    } else {
-        result.rendered_palettes().len() == tables.len()
-    };
+    // A bundle already in S3 counts: the resumed hour stays in the publishable prefix.
+    let rendered = result.outcomes.len() == tables.len() && result.all_published();
     let typed = super::packed::is_typed(layer, cfg.precip_type);
     if rendered
         && cfg.packed_tiles
@@ -249,6 +242,10 @@ pub fn existing_rendered_layers(
         let source_id = format!("hrrr:{layer}:{rel}");
         let all_ok = tables.iter().all(|(name, _)| {
             let path = cfg.paths.tile_layer_dir(layer).join(name).join(&rel);
+            // With S3 as the tile store there is no local pyramid: the bundle is the frame.
+            if let Some(published) = s3_bundle_published(&path) {
+                return published;
+            }
             match complete_pyramid_identity(&path) {
                 Some(stored) => identity_ok(&stored, &source_id, &tables, name, &kind),
                 None => false,
