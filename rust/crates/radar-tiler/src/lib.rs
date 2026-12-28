@@ -29,7 +29,9 @@ pub use marker::{PyramidInspection, complete_pyramid_identity, is_complete_pyram
 pub use packed::{PackFrame, PackOutcome, Quantizer, ValueSampler, pack_frames, sample_tiles};
 pub use palettes::{ColorTable, load_palette, palette_names};
 pub use png::{DecodedIndexed, decode_indexed, encode_indexed, replace_palette};
-pub use publish::{MultiPaletteRenderResult, PalettePublishOutcome, PublishStatus};
+pub use publish::{
+    MultiPaletteRenderResult, PalettePublishOutcome, PublishStatus, s3_bundle_published,
+};
 pub use radar_geo::{Crs, Grid, GridGeo};
 pub use render::{FrameOptions, Overview, render_frame_palettes};
 pub use typed::TypePlane;
