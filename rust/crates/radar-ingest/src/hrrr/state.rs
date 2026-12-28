@@ -1,9 +1,9 @@
-//! Pure HRRR rules: resume of an incomplete run, the publishable prefix, the extended tail, and the
+//! Pure HRRR rules: resume of an incomplete run, the publishable prefix, the older-run tail, and the
 //! variables and palette keys each layer needs.
 
 use std::collections::BTreeSet;
 
-use chrono::{DateTime, Duration as ChronoDuration, Timelike, Utc};
+use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use radar_core::manifest::FrameSpec;
 use radar_core::manifest::{Layer, Manifest};
 use radar_core::pycompat::is_falsy;
@@ -49,10 +49,16 @@ pub fn publishable_prefix(results: &[ForecastHourResult]) -> Vec<&ForecastHourRe
         .collect()
 }
 
-/// Frames of an older extended run that stay valid after this run's last valid time (spec §11.3 R5).
-/// Keeps frames whose run is an earlier extended (00/06/12/18z) run no more than 12 h
-/// before this run, and whose valid time is strictly after `last_valid`.
-pub fn extended_tail(layer: Option<&Layer>, run_id: &str, last_valid: &str) -> Vec<FrameSpec> {
+/// Frames of older runs that stay valid after this run's last valid time (spec §11.3 R5, widened).
+/// Keeps frames whose run started before this run, at most `max_age` earlier, and whose valid time
+/// is strictly after `last_valid`. This holds the previous run's later hours while this run is still
+/// partial, and an extended (00/06/12/18z) run's hours past a complete hourly run. Sorted by time.
+pub fn older_run_tail(
+    layer: Option<&Layer>,
+    run_id: &str,
+    last_valid: &str,
+    max_age: ChronoDuration,
+) -> Vec<FrameSpec> {
     let Some(layer) = layer else {
         return Vec::new();
     };
@@ -73,10 +79,7 @@ pub fn extended_tail(layer: Option<&Layer>, run_id: &str, last_valid: &str) -> V
         let Some(frame_init) = parse_run_id(frame_run) else {
             continue;
         };
-        if ![0, 6, 12, 18].contains(&frame_init.hour()) {
-            continue;
-        }
-        if frame_init >= run_init || run_init - frame_init > ChronoDuration::hours(12) {
+        if frame_init >= run_init || run_init - frame_init > max_age {
             continue;
         }
         let Some(valid) = radar_core::time::parse_iso_as_utc(&frame.timestamp) else {
@@ -85,15 +88,22 @@ pub fn extended_tail(layer: Option<&Layer>, run_id: &str, last_valid: &str) -> V
         if valid <= last {
             continue;
         }
-        out.push(FrameSpec {
-            timestamp: frame.timestamp.clone(),
-            path: Some(frame.path.clone()),
-            palettes: frame.palettes.clone(),
-            extra: frame.extra.clone(),
-        });
+        out.push((
+            valid,
+            FrameSpec {
+                timestamp: frame.timestamp.clone(),
+                path: Some(frame.path.clone()),
+                palettes: frame.palettes.clone(),
+                extra: frame.extra.clone(),
+            },
+        ));
     }
-    out
+    out.sort_by_key(|(valid, _)| *valid);
+    out.into_iter().map(|(_, frame)| frame).collect()
 }
+
+/// Oldest run, relative to the publishing run, whose frames [`older_run_tail`] keeps for HRRR.
+pub const TAIL_MAX_AGE_HOURS: i64 = 12;
 
 /// Runs referenced by a layer: its own `run_id` plus each frame's `run_id` (spec §12.2).
 pub fn referenced_runs(layer: Option<&Layer>) -> BTreeSet<String> {

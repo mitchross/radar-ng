@@ -12,7 +12,7 @@ Design history: `docs/archive/rust-migration/specs/spec-ingest-mrms-hrrr.md`. De
 |---|---|---|
 | MRMS end to end (fixture GRIB, fake S3, render, manifest, ProcessedSet, cleanup) | `tests/mrms_end_to_end.rs` (11) | 11 pass |
 | MRMS 24-hour QPE layer (toggle, render, grid unit, manifest, cleanup) | `tests/mrms_qpe.rs` (2) | 2 pass |
-| HRRR pure logic (run selection, publishable prefix, extended tail, resampling, wind rotation H24) | `tests/hrrr_pure.rs` (10) | 10 pass |
+| HRRR pure logic (run selection, publishable prefix, older-run tail, resampling, wind rotation H24) | `tests/hrrr_pure.rs` (10) | 10 pass |
 | HRRR publication coherence (H5, H6, H7, H21) | `tests/hrrr_publish.rs` (4) | 4 pass |
 | HRRR activities against fake S3 and the Lambert fixture (H1, H2, H10, H11, H12, H13, H15 to H19, D3, D5) | `tests/hrrr_activities.rs` (12) | 12 pass |
 
@@ -83,7 +83,7 @@ precipitation type (`precip_type.rs`). A missing, late or bad PrecipFlag file is
 With `PACKED_TILES` on, each rendered layer of an hour (not `precip-type`) is also packed into its run
 bucket (`hrrr/packed.rs`): hours 1 to 24 in `<run>`, 25 to 48 in `<run>.p1`. An hour whose PNG tiles
 exist but whose slot is missing is rendered again. `publish_run` lists the buckets of every run the
-layer's frames come from (the extended tail included) in the same manifest write as the frames.
+layer's frames come from (the older-run tail included) in the same manifest write as the frames.
 `cleanup` deletes buckets of unreferenced runs past the retention, as it does run directories.
 
 `global_model` activities (`IngestGlobalModelWorkflow`; `Product` is `radar-gfs` or `uv`):
