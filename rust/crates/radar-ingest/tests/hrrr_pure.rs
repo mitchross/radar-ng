@@ -176,13 +176,13 @@ fn h23_needed_vars_and_required_layers() {
     let keys: Vec<&str> = both.iter().map(|v| v.key()).collect();
     assert_eq!(
         keys,
-        vec!["cfrzr", "cicep", "crain", "csnow", "refc", "u10", "v10"]
+        vec!["cfrzr", "cicep", "crain", "csnow", "refd1km", "u10", "v10"]
     );
     // radar-hrrr always reads the four type flags: they feed the `precip-type` grid (MRMS ice).
     let only_radar = state::needed_vars(&["radar-hrrr".into()]);
     assert_eq!(
         only_radar.iter().map(|v| v.key()).collect::<Vec<_>>(),
-        vec!["cfrzr", "cicep", "crain", "csnow", "refc"]
+        vec!["cfrzr", "cicep", "crain", "csnow", "refd1km"]
     );
 
     let classic = load_palette("classic").unwrap();

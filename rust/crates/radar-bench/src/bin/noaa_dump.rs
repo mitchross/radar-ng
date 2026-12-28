@@ -4,14 +4,14 @@
 //!
 //! - `fetch`: downloads the inputs with the production `radar-grib` network code: the newest MRMS
 //!   `.grib2.gz` (`mrms::list_recent_keys`), the latest HRRR `wrfsfcf01.grib2` and its `.idx`
-//!   (`hrrr::find_latest_run`, whole-object GET), the 13-variable subset through `hrrr::fetch_hour`
+//!   (`hrrr::find_latest_run`, whole-object GET), the 14-variable subset through `hrrr::fetch_hour`
 //!   (the `.idx` plus ranged GETs that must answer 206), and optionally the newest NAQFC
 //!   `ave_1hr_pm25_bc` file (`naqfc::find_latest_run`, `download_product`). It also HEADs a key that
 //!   does not exist in the HRRR, NAQFC and MRMS buckets and records the status (403 or 404), and HEADs
 //!   both NAQFC sources for the latest run. Files go to a cache directory and are reused.
 //! - `dump`: decodes those files with `radar-grib` and writes what the removed
 //!   `verify_noaa.py` compared against pygrib: values (f32 LE), axes and meshes (f64 LE),
-//!   per-message metadata and value hashes, `.idx` record picks and selector picks for the 13
+//!   per-message metadata and value hashes, `.idx` record picks and selector picks for the 14
 //!   HRRR variables.
 //!
 //! Hashes are SHA-256 of the little-endian f32 values with every NaN written as `0x7fc00000`,
@@ -33,8 +33,9 @@ use radar_grib::s3::S3Client;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-/// The 13 HRRR variables, in the `IDX_MATCHERS` order of the removed Python code.
-const ALL_VARS: [HrrrVar; 13] = [
+/// The 14 HRRR variables: REFD at 1 km, then the `IDX_MATCHERS` order of the removed Python code.
+const ALL_VARS: [HrrrVar; 14] = [
+    HrrrVar::Refd1km,
     HrrrVar::Refc,
     HrrrVar::T2m,
     HrrrVar::Dpt2m,
@@ -504,7 +505,7 @@ fn dump_hrrr(path: &Path, idx: Option<&Path>, subset: Option<&Path>, out: &Path)
     let infos = list_messages(&bytes)?;
     let chunks = split_messages(&bytes)?;
 
-    // README item 7: decode every message of the file, not only the 13 the pipeline reads.
+    // README item 7: decode every message of the file, not only the 14 the pipeline reads.
     let mut per_message = Vec::with_capacity(chunks.len());
     for (i, chunk) in chunks.iter().enumerate() {
         let entry = match decode_first_message(chunk) {

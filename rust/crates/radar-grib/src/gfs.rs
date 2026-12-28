@@ -1,19 +1,21 @@
 //! GFS 0.25 degree access for the long-range simulated radar (`radar-gfs`).
 //!
 //! `pgrb2.0p25` files are hourly to f120 on the NOAA open-data bucket. Each has a `.idx`, so only the
-//! composite reflectivity message (about 0.9 MB of a 500 MB file) is fetched by byte range. There is no
+//! 1 km reflectivity message (about 0.8 MB of a 500 MB file) is fetched by byte range. There is no
 //! whole-file fallback: a missing index means the hour is not published yet.
 
 use chrono::{DateTime, Duration as ChronoDuration, Timelike, Utc};
 
 use crate::decode::{MessageSelector, SURFACE_ENTIRE_ATMOSPHERE, SURFACE_HEIGHT_ABOVE_GROUND};
 use crate::error::Result;
-use crate::hrrr::{Fetched, fetch_subset, run_id};
+use crate::hrrr::{Fetched, fetch_subset, fetch_subset_preferring, run_id};
 use crate::http::HEAD_TIMEOUT;
 use crate::s3::S3Client;
 
 /// NOAA GFS bucket (anonymous).
 pub const BASE_URL: &str = "https://noaa-gfs-bdp-pds.s3.amazonaws.com";
+/// `.idx` terms of the 1 km reflectivity record (`REFD:1000 m above ground`).
+pub const REFD1KM_IDX: &[&str] = &["REFD", "1000 m above ground"];
 /// `.idx` terms of the composite reflectivity record (`REFC:entire atmosphere`).
 pub const REFC_IDX: &[&str] = &["REFC", "entire atmosphere"];
 /// `.idx` terms of the 2-meter air temperature record (`TMP:2 m above ground`).
@@ -26,6 +28,12 @@ pub const VGRD10_IDX: &[&str] = &["VGRD", "10 m above ground"];
 pub const TCDC_IDX: &[&str] = &["TCDC", "entire atmosphere"];
 /// Cycles searched by [`find_latest_run`]: the last five 6-hourly runs, so a late run never leaves a gap.
 pub const RUN_CANDIDATES: usize = 5;
+
+/// GRIB2 selector of reflectivity at 1 km above ground (NCEP local 0.16.195), as in HRRR. It is the
+/// model field closest to MRMS base reflectivity.
+pub fn refd1km_selector() -> MessageSelector {
+    MessageSelector::parameter(0, 16, 195).at_level(SURFACE_HEIGHT_ABOVE_GROUND, 1000.0)
+}
 
 /// GRIB2 selector of composite reflectivity (NCEP local 0.16.196, entire atmosphere), as in HRRR.
 pub fn refc_selector() -> MessageSelector {
@@ -93,11 +101,15 @@ pub async fn find_latest_run(
     Ok(None)
 }
 
-/// The REFC message of one forecast hour, by `.idx` byte range. A missing index is `Pending`.
-pub async fn fetch_refc(s3: &S3Client, init: DateTime<Utc>, fhr: u32) -> Result<Fetched> {
-    Ok(fetch_subset(s3, &file_key(init, fhr), &[REFC_IDX])
-        .await?
-        .unwrap_or(Fetched::Pending))
+/// The reflectivity message of one forecast hour, by `.idx` byte range: REFD at 1 km, or REFC when
+/// the index has no REFD at 1 km. A missing index is `Pending`.
+pub async fn fetch_radar(s3: &S3Client, init: DateTime<Utc>, fhr: u32) -> Result<Fetched> {
+    let preferred = [(REFD1KM_IDX, REFC_IDX)];
+    Ok(
+        fetch_subset_preferring(s3, &file_key(init, fhr), &[], &preferred)
+            .await?
+            .unwrap_or(Fetched::Pending),
+    )
 }
 
 /// The 2-meter temperature message (`TMP:2 m above ground`) of one forecast hour, by `.idx` byte range.
@@ -137,18 +149,20 @@ pub fn type_flag_terms(fhr: u32) -> [[String; 2]; 4] {
     TYPE_FLAG_IDX.map(|name| [name.to_string(), format!(":{fhr} hour fcst:")])
 }
 
-/// [`fetch_refc`] plus the instantaneous CRAIN, CSNOW, CFRZR and CICEP records (about 150 KB more).
-pub async fn fetch_refc_typed(s3: &S3Client, init: DateTime<Utc>, fhr: u32) -> Result<Fetched> {
+/// [`fetch_radar`] plus the instantaneous CRAIN, CSNOW, CFRZR and CICEP records (about 150 KB more).
+pub async fn fetch_radar_typed(s3: &S3Client, init: DateTime<Utc>, fhr: u32) -> Result<Fetched> {
     let flags = type_flag_terms(fhr);
     let flag_terms: Vec<[&str; 2]> = flags
         .iter()
         .map(|[a, b]| [a.as_str(), b.as_str()])
         .collect();
-    let mut matchers: Vec<&[&str]> = vec![REFC_IDX];
-    matchers.extend(flag_terms.iter().map(|t| t.as_slice()));
-    Ok(fetch_subset(s3, &file_key(init, fhr), &matchers)
-        .await?
-        .unwrap_or(Fetched::Pending))
+    let matchers: Vec<&[&str]> = flag_terms.iter().map(|t| t.as_slice()).collect();
+    let preferred = [(REFD1KM_IDX, REFC_IDX)];
+    Ok(
+        fetch_subset_preferring(s3, &file_key(init, fhr), &matchers, &preferred)
+            .await?
+            .unwrap_or(Fetched::Pending),
+    )
 }
 
 #[cfg(test)]
@@ -193,6 +207,11 @@ mod tests {
         let s = refc_selector();
         assert_eq!((s.category, s.number), (Some(16), Some(196)));
         assert_eq!(s.surface_type, Some(SURFACE_ENTIRE_ATMOSPHERE));
+        // Codes of the REFD record in gfs.t12z.pgrb2.0p25.f024 of 2026-12-28.
+        let s = refd1km_selector();
+        assert_eq!((s.category, s.number), (Some(16), Some(195)));
+        assert_eq!(s.surface_type, Some(SURFACE_HEIGHT_ABOVE_GROUND));
+        assert_eq!(s.level_value, Some(1000.0));
     }
 
     #[test]

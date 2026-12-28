@@ -4,7 +4,7 @@
 #   rust/scripts/live-noaa-check.sh [WORK_DIR]      (default: rust/target/live-noaa)
 #
 # Downloads the newest MRMS MergedBaseReflectivityQC frame and the latest HRRR wrfsfcf01 (+ .idx and
-# the ranged 13-variable subset) with the production radar-grib code, then checks:
+# the ranged 14-variable subset) with the production radar-grib code, then checks:
 #   - MRMS decodes to a CONUS lat/lon grid, south-up, with real echoes;
 #   - every HRRR variable radar-ng reads has an .idx record and a matching message that decodes;
 #   - `radar render-once` renders the MRMS frame into tiles for every palette.

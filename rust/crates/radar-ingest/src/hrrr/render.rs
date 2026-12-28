@@ -324,16 +324,19 @@ pub fn process_hour_sync(
     valid: &str,
     palettes: &[Palette],
 ) -> anyhow::Result<Vec<String>> {
-    let refc = extract(bytes, HrrrVar::Refc).ok_or_else(|| {
-        anyhow::anyhow!("required HRRR variable refc is missing from downloaded GRIB")
-    })?;
-    let GridGeo::Projected { crs, x, y, .. } = &refc.grid.geo else {
+    // REFD at 1 km is the field closest to MRMS base reflectivity; REFC covers a file without it.
+    let refl = extract(bytes, HrrrVar::Refd1km)
+        .or_else(|| extract(bytes, HrrrVar::Refc))
+        .ok_or_else(|| {
+            anyhow::anyhow!("required HRRR variable refc is missing from downloaded GRIB")
+        })?;
+    let GridGeo::Projected { crs, x, y, .. } = &refl.grid.geo else {
         anyhow::bail!("HRRR message has no projected geometry");
     };
     let crs: Crs = crs.clone();
-    let (src_h, src_w) = (refc.grid.height, refc.grid.width);
+    let (src_h, src_w) = (refl.grid.height, refl.grid.width);
     let (x, y) = (x.clone(), y.clone());
-    let (lats_t, lons_t) = target_axes(&refc.grid, cfg.hrrr_grid_dump_step_deg)?;
+    let (lats_t, lons_t) = target_axes(&refl.grid, cfg.hrrr_grid_dump_step_deg)?;
     let resampler = Resampler::cached(&crs, &x, &y, src_h, src_w, &lats_t, &lons_t)?;
     let enabled = |name: &str| cfg.hrrr_enabled_layers.iter().any(|l| l == name);
     let dump = |layer: &str, data: &[f32], unit: &str| {
@@ -343,7 +346,7 @@ pub fn process_hour_sync(
 
     // Fields used by more than one layer are decoded once, and only when a layer needs them.
     // Keep only cell values (dropping each message's duplicate ~30 MiB lat/lon mesh) and reuse a
-    // single `work_grid` carrying `refc`'s geometry for every layer render.
+    // single `work_grid` carrying the reflectivity geometry for every layer render.
     let t2m_vals = (enabled("temperature") || enabled("feels-like") || enabled("nice-day"))
         .then(|| extract_values(bytes, HrrrVar::T2m, src_h, src_w))
         .flatten();
@@ -401,7 +404,7 @@ pub fn process_hour_sync(
         .flatten();
 
     // Single reusable grid holding the shared HRRR geometry; each layer swaps its values in.
-    let mut work_grid = refc.grid;
+    let mut work_grid = refl.grid;
     // radar-hrrr (always on).
     if render_layer_typed(
         cfg,

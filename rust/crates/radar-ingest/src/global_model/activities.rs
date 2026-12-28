@@ -164,7 +164,7 @@ pub fn cropped_types(bytes: &[u8], grid: &Grid) -> anyhow::Result<Option<TypePla
                 let cut = state::crop(&msg.grid, NORTH_AMERICA_BBOX)?;
                 anyhow::ensure!(
                     (cut.height, cut.width) == (grid.height, grid.width),
-                    "{} grid {}x{} does not match REFC {}x{}",
+                    "{} grid {}x{} does not match reflectivity {}x{}",
                     var.key(),
                     cut.height,
                     cut.width,
@@ -220,7 +220,16 @@ pub fn process_bytes_sync(
         }
         u_grid
     } else {
-        let mut msg = find_message(bytes, &product.selector())?
+        // The radar uses REFD at 1 km when the file has it, composite reflectivity otherwise.
+        let preferred = match product {
+            Product::GfsRadar => find_message(bytes, &radar_grib::gfs::refd1km_selector())?,
+            _ => None,
+        };
+        let found = match preferred {
+            Some(msg) => Some(msg),
+            None => find_message(bytes, &product.selector())?,
+        };
+        let mut msg = found
             .ok_or_else(|| anyhow::anyhow!("{} message missing from GRIB", product.layer()))?;
         ensure_south_up(&mut msg.grid);
         for v in &mut msg.grid.values {
@@ -284,9 +293,9 @@ pub async fn process_hour(
     let fetch = async {
         match product {
             Product::GfsRadar if ctx.cfg.precip_type => {
-                radar_grib::gfs::fetch_refc_typed(&ctx.gfs_s3, init, fhr_u32).await
+                radar_grib::gfs::fetch_radar_typed(&ctx.gfs_s3, init, fhr_u32).await
             }
-            Product::GfsRadar => radar_grib::gfs::fetch_refc(&ctx.gfs_s3, init, fhr_u32).await,
+            Product::GfsRadar => radar_grib::gfs::fetch_radar(&ctx.gfs_s3, init, fhr_u32).await,
             Product::GfsTemp => radar_grib::gfs::fetch_t2m(&ctx.gfs_s3, init, fhr_u32).await,
             Product::GfsWind => radar_grib::gfs::fetch_wind10(&ctx.gfs_s3, init, fhr_u32).await,
             Product::GfsCloud => radar_grib::gfs::fetch_tcdc(&ctx.gfs_s3, init, fhr_u32).await,
