@@ -143,6 +143,48 @@ fn h21_extended_tail_carry_and_drop() {
     );
 }
 
+/// A partial 14z run keeps the 13z run's later hours, so the timeline has no hole while the new run
+/// fills in. The complete 14z run then replaces every 13z frame.
+#[test]
+fn partial_run_keeps_the_previous_runs_later_hours() {
+    let dir = tempfile::tempdir().unwrap();
+    let pals = load_hrrr_palettes(&["classic".into()]);
+    let full: Vec<ForecastHourResult> = (1..=18).map(|f| hour(f, &["radar-hrrr"])).collect();
+    publish_run(dir.path(), None, "20260716_13", &full, &pals, 18).unwrap();
+
+    publish_run(dir.path(), None, "20260716_14", &full[..3], &pals, 18).unwrap();
+    let m = read_manifest(dir.path()).unwrap();
+    let layer = &m.layers["radar-hrrr"];
+    // 14z hours 1-3 (15:00-17:00), then 13z hours 5-18 (18:00 to 07:00 the next day).
+    assert_eq!(layer.frames.len(), 3 + 14);
+    assert!(
+        layer.frames[..3]
+            .iter()
+            .all(|f| f.extra["run_id"] == "20260716_14")
+    );
+    assert!(
+        layer.frames[3..]
+            .iter()
+            .all(|f| f.extra["run_id"] == "20260716_13")
+    );
+    assert_eq!(layer.timestamps[3], "2026-07-16T18:00:00+00:00");
+    assert!(layer.timestamps.is_sorted());
+    assert_eq!(layer.extra["run_id"], "20260716_14");
+    assert_eq!(layer.extra["complete"], false);
+
+    publish_run(dir.path(), None, "20260716_14", &full, &pals, 18).unwrap();
+    let m = read_manifest(dir.path()).unwrap();
+    let layer = &m.layers["radar-hrrr"];
+    assert_eq!(layer.frames.len(), 18);
+    assert!(
+        layer
+            .frames
+            .iter()
+            .all(|f| f.extra["run_id"] == "20260716_14")
+    );
+    assert_eq!(layer.extra["complete"], true);
+}
+
 /// Packed buckets follow the frames: the 13z run lists its own bucket plus the slots of the 12z
 /// extended tail; slots the 13z run replaced are blank. Publishing without packing drops them.
 #[test]

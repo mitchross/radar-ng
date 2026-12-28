@@ -118,7 +118,8 @@ minute, so a fresh frame often takes the previous file. Flags (NSSL `UserTable_M
 | 0, -1, -3, other | none, missing, no coverage | rain (reflectivity decides what draws) |
 
 PrecipFlag has no freezing-rain or sleet code, so mix is the rain-snow transition zone, not observed
-ice. The rasters sample the class with the nearest cell at native zooms and the largest class of the
+ice. The rasters sample the class with the nearest cell at native zooms (a smooth vote of the
+surrounding cells where one cell spans over two pixels, as on the 25 km GFS grid) and the largest class of the
 pixel's footprint at overview zooms (ice > mix > snow > rain), the same as the packed slots.
 
 ### Ice from HRRR

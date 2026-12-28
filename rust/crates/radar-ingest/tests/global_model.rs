@@ -10,6 +10,7 @@ use radar_core::manifest::read_manifest;
 use radar_ingest::global_model::{Product, activities as act};
 use radar_ingest::{IngestConfig, IngestCtx, heartbeat};
 use radar_tiler::marker::{PYRAMID_COMPLETE_FILE, list_tile_paths};
+use radar_types::payloads::hrrr::ForecastHourResult;
 use tempfile::TempDir;
 
 const RUN: &str = "20261015_12";
@@ -241,6 +242,51 @@ async fn gfs_run_renders_publishes_and_resumes() {
         .await
         .unwrap();
     assert!(find.already_processed);
+}
+
+/// A partial run keeps the older run's later hours; the complete run replaces them all.
+#[tokio::test]
+async fn partial_gfs_run_keeps_the_older_runs_later_hours() {
+    let h = harness(|c| {
+        c.gfs_radar_first_hour = 24;
+        c.gfs_radar_last_hour = 40;
+    })
+    .await;
+    let hours = |range: std::ops::RangeInclusive<i64>| -> Vec<ForecastHourResult> {
+        range
+            .map(|fhr| ForecastHourResult {
+                fhr,
+                rendered_layers: vec!["radar-gfs".into()],
+                duration_s: 0.0,
+                valid_timestamp: String::new(),
+            })
+            .collect()
+    };
+    let older = "20261015_06";
+    act::publish_run(&h.ctx, Product::GfsRadar, older, &hours(24..=40))
+        .await
+        .unwrap();
+
+    act::publish_run(&h.ctx, Product::GfsRadar, RUN, &hours(24..=25))
+        .await
+        .unwrap();
+    let manifest = read_manifest(&h.paths.state_dir).unwrap();
+    let layer = &manifest.layers["radar-gfs"];
+    // 12z hours 24-25 (12:00-13:00 the next day), then 06z hours 32-40 (14:00-22:00).
+    assert_eq!(layer.frames.len(), 2 + 9);
+    assert!(layer.frames[..2].iter().all(|f| f.extra["run_id"] == RUN));
+    assert!(layer.frames[2..].iter().all(|f| f.extra["run_id"] == older));
+    assert_eq!(layer.timestamps[2], "2026-10-16T14:00:00+00:00");
+    assert_eq!(layer.extra["complete"], false);
+
+    act::publish_run(&h.ctx, Product::GfsRadar, RUN, &hours(24..=40))
+        .await
+        .unwrap();
+    let manifest = read_manifest(&h.paths.state_dir).unwrap();
+    let layer = &manifest.layers["radar-gfs"];
+    assert_eq!(layer.frames.len(), 17);
+    assert!(layer.frames.iter().all(|f| f.extra["run_id"] == RUN));
+    assert_eq!(layer.extra["complete"], true);
 }
 
 #[tokio::test]

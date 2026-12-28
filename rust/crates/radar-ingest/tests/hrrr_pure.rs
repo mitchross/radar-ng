@@ -140,21 +140,33 @@ fn h20_resume_rule() {
     assert_eq!(state::resume_incomplete_run(&empty, young), None);
 }
 
-/// H22: the extended tail keeps only older extended runs that are valid after the last valid time.
+/// H22: the tail keeps older-run frames valid after the last valid time, oldest first, and drops
+/// runs older than the limit.
 #[test]
-fn h22_extended_tail_ignores_non_extended_runs() {
+fn h22_older_run_tail_keeps_later_frames_of_recent_runs() {
     let manifest = parse_manifest(
         r#"{"schema_version": 2, "layers": {"radar-hrrr": {"complete": true, "frames": [
             {"timestamp": "2026-07-15T23:00:00+00:00", "path": "runs/20260715_12/2026-07-15T23:00:00+00:00", "run_id": "20260715_12", "palettes": ["classic"]},
-            {"timestamp": "2026-07-15T20:00:00+00:00", "path": "runs/20260715_13/2026-07-15T20:00:00+00:00", "run_id": "20260715_13", "palettes": ["classic"]}
+            {"timestamp": "2026-07-15T20:00:00+00:00", "path": "runs/20260715_13/2026-07-15T20:00:00+00:00", "run_id": "20260715_13", "palettes": ["classic"]},
+            {"timestamp": "2026-07-15T15:00:00+00:00", "path": "runs/20260715_13/2026-07-15T15:00:00+00:00", "run_id": "20260715_13", "palettes": ["classic"]},
+            {"timestamp": "2026-07-15T22:00:00+00:00", "path": "runs/20260715_01/2026-07-15T22:00:00+00:00", "run_id": "20260715_01", "palettes": ["classic"]}
         ], "timestamps": []}}}"#,
     )
     .unwrap();
     let layer = manifest.layers.get("radar-hrrr");
-    // Current run 14z (init 14:00): the 12z frame after 13:00 stays; the 13z frame is not extended.
-    let tail = state::extended_tail(layer, "20260715_14", "2026-07-15T14:00:00+00:00");
+    // Current run 14z, published up to 16:00: the 13z and 12z frames after 16:00 stay; the 13z
+    // frame at 15:00 is covered, and the 01z run started more than 12 h before.
+    let tail = state::older_run_tail(
+        layer,
+        "20260715_14",
+        "2026-07-15T16:00:00+00:00",
+        chrono::Duration::hours(state::TAIL_MAX_AGE_HOURS),
+    );
     let stamps: Vec<&str> = tail.iter().map(|f| f.timestamp.as_str()).collect();
-    assert_eq!(stamps, vec!["2026-07-15T23:00:00+00:00"]);
+    assert_eq!(
+        stamps,
+        vec!["2026-07-15T20:00:00+00:00", "2026-07-15T23:00:00+00:00"]
+    );
 }
 
 /// H23: needed variables and the palette color keys a layer needs.

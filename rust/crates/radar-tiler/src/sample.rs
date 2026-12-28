@@ -1,6 +1,7 @@
 //! Sampling kernels (spec-tiler section 4).
 //!
 //! * [`sample_nearest_into`] gathers class indices (never interpolated).
+//! * [`sample_class_vote_into`] picks the precipitation-type class of a pixel by bilinear vote.
 //! * [`sample_bilinear_into`] samples physical values with the exact arithmetic of spec 4.2:
 //!   f32 storage, f64 weights, and f32 accumulator stores in the stated order.
 //! * [`max_block_factors`], [`footprint_edges`] and the reducers implement the max-pooled
@@ -70,6 +71,130 @@ fn tap(coord: f32, size: usize) -> Tap {
         frac,
         in_range,
     }
+}
+
+/// Four cells around a coordinate on one axis, with Catmull-Rom weights, for the class vote.
+#[derive(Clone, Copy)]
+struct VoteTap {
+    idx: [usize; 4],
+    weight: [f32; 4],
+    in_range: bool,
+}
+
+#[inline]
+fn vote_tap(coord: f32, size: usize) -> VoteTap {
+    let last = size as i32 - 1;
+    let in_range = coord >= 0.0 && coord <= last as f32;
+    let floor = coord.floor();
+    let t = coord - floor;
+    let (t2, t3) = (t * t, t * t * t);
+    VoteTap {
+        idx: [-1, 0, 1, 2].map(|d| (floor as i32 + d).clamp(0, last) as usize),
+        weight: [
+            (-t3 + 2.0 * t2 - t) / 2.0,
+            (3.0 * t3 - 5.0 * t2 + 2.0) / 2.0,
+            (-3.0 * t3 + 4.0 * t2 + t) / 2.0,
+            (t3 - t2) / 2.0,
+        ],
+        in_range,
+    }
+}
+
+/// One output pixel of the class vote: the class whose cells hold the most Catmull-Rom weight
+/// around the pixel. A tie goes to the higher class, the same order as overview pooling.
+#[inline]
+fn vote_pixel(classes: &[u8], w: usize, r: VoteTap, c: VoteTap) -> u8 {
+    if !(r.in_range && c.in_range) {
+        return 0;
+    }
+    let first = classes[r.idx[1] * w + c.idx[1]];
+    let mut uniform = true;
+    let mut votes = [0.0f32; VOTE_CLASSES];
+    for (&row, &rw) in r.idx.iter().zip(&r.weight) {
+        for (&col, &cw) in c.idx.iter().zip(&c.weight) {
+            let class = classes[row * w + col];
+            uniform &= class == first;
+            if let Some(vote) = votes.get_mut(usize::from(class)) {
+                *vote += rw * cw;
+            }
+        }
+    }
+    if uniform {
+        return first;
+    }
+    let mut best = 0;
+    for class in 1..VOTE_CLASSES {
+        if votes[class] + 1e-6 >= votes[best] {
+            best = class;
+        }
+    }
+    best as u8
+}
+
+/// Classes the vote counts (rain, snow, mix, ice). A higher index never wins.
+const VOTE_CLASSES: usize = 4;
+
+/// Class of each output pixel of a `h x w` class index by vote ([`vote_pixel`]).
+///
+/// The kernel interpolates, so a single cell keeps its class at its centre, and class edges follow
+/// smooth curves instead of cell squares. Use it when one cell spans several pixels (a 25 km model
+/// grid). Pixels outside the grid get class 0.
+pub fn sample_class_vote_into(
+    geom: &TileGeometry,
+    classes: &[u8],
+    h: usize,
+    w: usize,
+    tile: usize,
+    out: &mut [u8],
+) -> Result<()> {
+    debug_assert_eq!(classes.len(), h * w);
+    debug_assert_eq!(out.len(), tile * tile);
+    match &geom.body {
+        GeometryBody::RegularBilinear { rows, cols } => {
+            let col_taps: Vec<VoteTap> = cols.iter().map(|&c| vote_tap(c, w)).collect();
+            for (i, &r) in rows.iter().enumerate() {
+                let rt = vote_tap(r, h);
+                for (dst, &ct) in out[i * tile..(i + 1) * tile].iter_mut().zip(&col_taps) {
+                    *dst = vote_pixel(classes, w, rt, ct);
+                }
+            }
+            Ok(())
+        }
+        GeometryBody::ProjectedBilinear { rows, cols } => {
+            for ((dst, &r), &c) in out.iter_mut().zip(rows).zip(cols) {
+                *dst = vote_pixel(classes, w, vote_tap(r, h), vote_tap(c, w));
+            }
+            Ok(())
+        }
+        _ => Err(TilerError::Invalid(
+            "class vote sampling requires bilinear tile geometry".into(),
+        )),
+    }
+}
+
+/// Source cells per output pixel of a bilinear tile geometry, along the axis where cells are
+/// smallest. `None` when the tile has under two pixels or its coordinates are not finite.
+pub fn cells_per_pixel(geom: &TileGeometry, tile: usize) -> Option<f32> {
+    if tile < 2 {
+        return None;
+    }
+    let span = (tile - 1) as f32;
+    let step = match &geom.body {
+        GeometryBody::RegularBilinear { rows, cols } => {
+            let per = |axis: &[f32]| Some((axis.last()? - axis.first()?).abs() / span);
+            per(rows)?.max(per(cols)?)
+        }
+        GeometryBody::ProjectedBilinear { rows, cols } => {
+            // Along the middle pixel row, then down the middle pixel column.
+            let at =
+                |i: usize, j: usize| Some((*rows.get(i * tile + j)?, *cols.get(i * tile + j)?));
+            let dist = |a: (f32, f32), b: (f32, f32)| (a.0 - b.0).hypot(a.1 - b.1) / span;
+            let mid = tile / 2;
+            dist(at(mid, 0)?, at(mid, tile - 1)?).max(dist(at(0, mid)?, at(tile - 1, mid)?))
+        }
+        _ => return None,
+    };
+    step.is_finite().then_some(step)
 }
 
 /// One output pixel of the bilinear kernel (spec 4.2, steps 5-9).
@@ -449,6 +574,57 @@ mod tests {
         let mut out = [0.0f32; 1];
         sample_bilinear_into(&geom, &data, 2, 2, 1, None, 1.0, &mut out).unwrap();
         assert_eq!(out[0], 6.0);
+    }
+
+    #[test]
+    fn class_vote_smooths_edges_and_keeps_a_single_cell() {
+        // A 5 x 5 grid of rain with one snow cell (class 1) at the centre.
+        let mut classes = [0u8; 25];
+        classes[12] = 1;
+        let geom = TileGeometry {
+            body: GeometryBody::RegularBilinear {
+                rows: vec![2.0, 2.5, -0.2],
+                cols: vec![2.0, 2.4, 2.5],
+            },
+            row_bounds: (0, 4),
+            col_bounds: (0, 4),
+        };
+        let mut out = [9u8; 9];
+        sample_class_vote_into(&geom, &classes, 5, 5, 3, &mut out).unwrap();
+        // The cell keeps its class at its centre and a little past its edge along an axis.
+        assert_eq!(&out[..3], [1, 1, 1]);
+        // Nearest would paint (2.5, 2.4) snow: the corner is cut, so the cell is not a square.
+        assert_eq!(&out[3..6], [1, 0, 0]);
+        assert_eq!(&out[6..], [0, 0, 0], "outside the grid");
+
+        // A straight edge between two columns stays at the cell boundary; a tie takes the higher class.
+        let halves = [1u8, 1, 0, 0, 1, 1, 0, 0];
+        let geom = TileGeometry {
+            body: GeometryBody::RegularBilinear {
+                rows: vec![0.5; 3],
+                cols: vec![1.2, 1.5, 1.8],
+            },
+            row_bounds: (0, 1),
+            col_bounds: (0, 3),
+        };
+        let mut out = [9u8; 9];
+        sample_class_vote_into(&geom, &halves, 2, 4, 3, &mut out).unwrap();
+        assert_eq!(&out[..3], [1, 1, 0]);
+    }
+
+    #[test]
+    fn cells_per_pixel_measures_the_finer_axis() {
+        let geom = TileGeometry {
+            body: GeometryBody::RegularBilinear {
+                rows: vec![0.0, 0.1, 0.2],
+                cols: vec![4.0, 4.3, 4.6],
+            },
+            row_bounds: (0, 1),
+            col_bounds: (4, 5),
+        };
+        let step = cells_per_pixel(&geom, 3).unwrap();
+        assert!((step - 0.3).abs() < 1e-6, "{step}");
+        assert!(cells_per_pixel(&geom, 1).is_none());
     }
 
     #[test]

@@ -332,7 +332,17 @@ pub fn publish_run_sync(
     if prefix.is_empty() || palette_names.is_empty() {
         return Ok(0);
     }
-    let frames = state::frames(product, run_id, run_init(run_id)?, &prefix);
+    let mut frames = state::frames(product, run_id, run_init(run_id)?, &prefix);
+    // The older run's later hours stay until this run covers them, so a partial run leaves no hole.
+    if let Some(last_valid) = frames.last().map(|f| f.timestamp.clone()) {
+        let manifest = read_manifest(&cfg.paths.state_dir)?;
+        frames.extend(crate::hrrr::state::older_run_tail(
+            manifest.layers.get(product.layer()),
+            run_id,
+            &last_valid,
+            ChronoDuration::hours(product.retention_hours()),
+        ));
+    }
     let timestamps: Vec<String> = frames.iter().map(|f| f.timestamp.clone()).collect();
     let mut metadata = serde_json::json!({
         "title": product.title(),

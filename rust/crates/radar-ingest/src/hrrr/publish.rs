@@ -77,7 +77,12 @@ pub fn publish_run(
                 extra,
             });
         }
-        let tail = state::extended_tail(manifest.layers.get(&layer), run_id, &last_valid);
+        let tail = state::older_run_tail(
+            manifest.layers.get(&layer),
+            run_id,
+            &last_valid,
+            chrono::Duration::hours(state::TAIL_MAX_AGE_HOURS),
+        );
         frames.extend(tail);
         let timestamps: Vec<String> = frames.iter().map(|f| f.timestamp.clone()).collect();
         let title = if layer == RADAR_HRRR {

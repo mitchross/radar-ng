@@ -29,11 +29,15 @@ use crate::publish::{
     publish_palette_set_with, upload_s3_palette_bundles,
 };
 use crate::sample::{
-    footprint_edges, max_block_factors, reduce_column_ranges_into, reduce_column_ranges_u8_into,
-    reduce_row_ranges_into, reduce_row_ranges_u8_into, region_transparent, sample_bilinear_into,
-    sample_nearest_into,
+    cells_per_pixel, footprint_edges, max_block_factors, reduce_column_ranges_into,
+    reduce_column_ranges_u8_into, reduce_row_ranges_into, reduce_row_ranges_u8_into,
+    region_transparent, sample_bilinear_into, sample_class_vote_into, sample_nearest_into,
 };
 use crate::typed::{TypePlane, apply_types, typed_color_table};
+
+/// Type classes take the smooth vote when a tile has fewer source cells per pixel than this (a
+/// cell spans over two pixels). Finer grids keep the nearest cell, which looks the same there.
+const SMOOTH_TYPES_BELOW: f32 = 0.5;
 
 /// Overview modes (spec 4.4).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -602,9 +606,9 @@ impl<'a> Sampler<'a> {
         }
     }
 
-    /// Class of each pixel of `job` from the per-cell `classes` into `out` (`tile * tile`): the
-    /// nearest cell where values are bilinear, the largest class of the footprint where they are
-    /// max-pooled. Pixels without coverage get 0.
+    /// Class of each pixel of `job` from the per-cell `classes` into `out` (`tile * tile`). Where
+    /// values are bilinear: a smooth vote when a cell spans several pixels, else the nearest cell.
+    /// Where values are max-pooled: the largest class of the footprint. Pixels without coverage get 0.
     fn types_into(
         &self,
         job: TileJob,
@@ -620,8 +624,14 @@ impl<'a> Sampler<'a> {
                 "categorical tiles have no type plane".into(),
             )),
             Route::Bilinear => {
-                if let Some(geom) = self.geometry(Sampling::Nearest, job)? {
-                    sample_nearest_into(&geom, classes, self.grid.width, t, out)?;
+                let (h, w) = (self.grid.height, self.grid.width);
+                let smooth = self.geometry(Sampling::Bilinear, job)?.filter(|geom| {
+                    cells_per_pixel(geom, t).is_some_and(|step| step < SMOOTH_TYPES_BELOW)
+                });
+                if let Some(geom) = smooth {
+                    sample_class_vote_into(&geom, classes, h, w, t, out)?;
+                } else if let Some(geom) = self.geometry(Sampling::Nearest, job)? {
+                    sample_nearest_into(&geom, classes, w, t, out)?;
                 }
                 Ok(())
             }
