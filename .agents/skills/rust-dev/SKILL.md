@@ -1,6 +1,6 @@
 ---
 name: rust-dev
-description: Rules for any change under rust/, the Dockerfile or backend CI: toolchain, the push gate, Temporal replay compatibility, concurrency traps, the image contract and GRIB quirks. Use before editing Rust in radar-ng.
+description: "Rules for any change under rust/, the Dockerfile or backend CI: toolchain, the push gate, Temporal replay compatibility, concurrency traps, the image contract and GRIB quirks. Use before editing Rust in radar-ng."
 ---
 
 # rust-dev

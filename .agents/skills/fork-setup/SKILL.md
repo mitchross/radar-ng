@@ -1,6 +1,6 @@
 ---
 name: fork-setup
-description: Walk a fork of radar-ng through FORKING.md: app identity (bundle IDs, team, package), default server URL, native sync, NWS contact and GHCR images. Use when someone forks radar-ng to ship their own app.
+description: "Walk a fork of radar-ng through FORKING.md: app identity (bundle IDs, team, package), default server URL, native sync, NWS contact and GHCR images. Use when someone forks radar-ng to ship their own app."
 ---
 
 # fork-setup
