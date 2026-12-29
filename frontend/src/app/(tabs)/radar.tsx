@@ -37,9 +37,11 @@ import { OutlookOverlay } from "../../components/map/OutlookOverlay";
 import { IsobarsOverlay } from "../../components/map/IsobarsOverlay";
 import { ArchiveOverlay } from "../../components/map/ArchiveOverlay";
 import { WhiteChristmasOverlay } from "../../components/map/WhiteChristmasOverlay";
+import { TornadoHistoryOverlay, type TornadoTrackDetails } from "../../components/map/TornadoHistoryOverlay";
+import { TORNADO_EF_STOPS } from "../../../../web/src/shared/tornadoHistory";
 import { SpcOverlay, type SpcSelection } from "../../components/map/SpcOverlay";
 import { SpcSheet } from "../../components/map/SpcSheet";
-import { StormCellSheet, WarningSheet } from "../../components/map/FeatureSheets";
+import { StormCellSheet, TornadoTrackSheet, WarningSheet } from "../../components/map/FeatureSheets";
 import type { StormCellInfo } from "../../lib/stormTracks";
 import { WindParticlesOverlay, useSharedCamera } from "../../components/map/WindParticlesOverlay";
 import { WeatherAnchor } from "../../components/map/RasterFrameCarousel";
@@ -134,6 +136,14 @@ export default function RadarScreen() {
   const [selectedTropical, setSelectedTropical] = useState<TropicalStormDetails | null>(null);
   const [selectedCell, setSelectedCell] = useState<StormCellInfo | null>(null);
   const [selectedWarning, setSelectedWarning] = useState<WarningDetails | null>(null);
+  const [selectedTornado, setSelectedTornado] = useState<TornadoTrackDetails | null>(null);
+  const tornadoHistoryVisible = useWeatherStore((s) => s.tornadoHistoryVisible);
+  const setTornadoHistoryVisible = useWeatherStore((s) => s.setTornadoHistoryVisible);
+  const [mapBounds, setMapBounds] = useState<[number, number, number, number] | null>(() => {
+    const lat = useWeatherStore.getState().latitude ?? DEFAULTS.LATITUDE;
+    const lon = useWeatherStore.getState().longitude ?? DEFAULTS.LONGITUDE;
+    return [lon - 5, lat - 4, lon + 5, lat + 4];
+  });
   const [mapOptionsOpen, setMapOptionsOpen] = useState(false);
   const [stormsOpen, setStormsOpen] = useState(false);
 
@@ -147,6 +157,7 @@ export default function RadarScreen() {
     setSelectedTropical(null);
     setSelectedCell(null);
     setSelectedWarning(null);
+    setSelectedTornado(null);
   }
 
   // Same start as WeatherMap's initial view, so overlays line up before the first region event.
@@ -192,6 +203,7 @@ export default function RadarScreen() {
           camera.lat.set(c.lat);
           camera.zoom.set(c.zoom);
           camera.bearing.set(c.bearing);
+          setMapBounds(c.bounds);
           onLevel2Camera(c);
         }}
       >
@@ -215,6 +227,7 @@ export default function RadarScreen() {
         <ArchiveOverlay />
         <SpcOverlay kind="watches" onSelect={setSelectedSpc} />
         <SpcOverlay kind="discussions" onSelect={setSelectedSpc} />
+        <TornadoHistoryOverlay bounds={mapBounds} onSelect={setSelectedTornado} />
         <WarningsOverlay onSelect={(value, point) => {
           setSelectedPoint(point);
           setSelectedWarning(value);
@@ -268,6 +281,28 @@ export default function RadarScreen() {
               </Text>
             </Pressable>
           ) : null}
+          {tornadoHistoryVisible ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Historical tornado tracks legend. Hide"
+              onPress={() => setTornadoHistoryVisible(false)}
+              style={[styles.wxmasChip, { bottom: chrome.aboveTimeline + (wxmasOn ? 58 : 8), left: chrome.left }]}
+            >
+              <Text maxFontSizeMultiplier={MAP_CHROME_MAX_FONT_SCALE} style={styles.wxmasChipText}>
+                Tornado tracks 1950–2025 · SPC · Hide
+              </Text>
+              <View style={styles.tornadoLegendRow}>
+                {TORNADO_EF_STOPS.map((stop) => (
+                  <View key={stop.ef} style={styles.tornadoLegendItem}>
+                    <View style={[styles.tornadoDot, { backgroundColor: stop.color }]} />
+                    <Text maxFontSizeMultiplier={MAP_CHROME_MAX_FONT_SCALE} style={styles.tornadoLegendLabel}>
+                      {stop.label.replace("F/EF-", "")}
+                    </Text>
+                  </View>
+                ))}
+              </View>
+            </Pressable>
+          ) : null}
           <RadarStatusChip status={radar.status} style={[styles.statusChip, { top: chrome.top + 14, left: chrome.left + 58 }]} />
           <Level2Note top={chrome.belowClose + 40} />
           <RadarStatusNotice status={radar.status} hasFrames={hasFrames} onRetry={radar.refetch} top={chrome.belowClose} />
@@ -311,6 +346,7 @@ export default function RadarScreen() {
       <SpcSheet selection={selectedSpc} onClose={() => setSelectedSpc(null)} />
       <StormCellSheet cell={selectedCell} point={selectedPoint} onClose={() => setSelectedCell(null)} />
       <WarningSheet warning={selectedWarning} point={selectedPoint} onClose={() => setSelectedWarning(null)} />
+      <TornadoTrackSheet track={selectedTornado} onClose={() => setSelectedTornado(null)} />
     </View>
   );
 }
@@ -330,8 +366,12 @@ const styles = StyleSheet.create({
   },
   closeButton: { width: 48, height: 48, alignItems: "center", justifyContent: "center" },
   statusChip: { position: "absolute", zIndex: 15 },
-  wxmasChip: { position: "absolute", zIndex: 15, minHeight: 44, justifyContent: "center", paddingHorizontal: 12, borderRadius: 22, backgroundColor: "rgba(0,0,0,0.82)" },
+  wxmasChip: { position: "absolute", zIndex: 15, minHeight: 44, justifyContent: "center", paddingHorizontal: 12, paddingVertical: 8, borderRadius: 18, backgroundColor: "rgba(0,0,0,0.82)" },
   wxmasChipText: { color: "#fff", fontSize: 12, fontWeight: "600" },
+  tornadoLegendRow: { flexDirection: "row", flexWrap: "wrap", gap: 8, marginTop: 4 },
+  tornadoLegendItem: { flexDirection: "row", alignItems: "center", gap: 3 },
+  tornadoDot: { width: 8, height: 8, borderRadius: 4 },
+  tornadoLegendLabel: { color: "#e5e7eb", fontSize: 10, fontWeight: "700" },
   alertStatus: {
     position: "absolute",
     zIndex: 15,

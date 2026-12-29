@@ -10,6 +10,13 @@ import { activeSpc, SPC_OVERLAYS, spcColorExpression, spcTagExpression, spcProdu
 import { showMapWarning, isLiveWarning, warningTagExpression } from "./shared/warningTags";
 import { stationLabel, whiteChristmasColorExpression } from "./shared/whiteChristmas";
 import {
+  formatTornadoDetail,
+  tornadoCircleRadiusExpression,
+  tornadoEfColorExpression,
+  tornadoLineWidthExpression,
+  type TornadoTrackProps,
+} from "./shared/tornadoHistory";
+import {
   advance,
   distanceKm,
   incomingStorm,
@@ -166,6 +173,8 @@ export class Overlays {
   private replay = false;
   /** White Christmas station dots, shown from the forecast card's link (not a sheet overlay). */
   private wxmas: FC | null = null;
+  /** Historical NOAA SPC tornado tracks (1950–2025). */
+  private tornadoHistory: FC | null = null;
 
   constructor(private map: MLMap, public enabled: Set<OverlayId>) {}
 
@@ -176,6 +185,7 @@ export class Overlays {
     const vis = (id: OverlayId) => ((this.replay ? id === "warnings" : this.enabled.has(id)) ? "visible" : "none") as "visible" | "none";
 
     // SPC ships its own category colors; under the warnings, which are more urgent.
+    this.installTornadoHistory();
     m.addLayer({ id: "ov-outlook-fill", type: "fill", source: "ov-outlook", layout: { visibility: vis("outlook") }, paint: { "fill-color": ["coalesce", ["get", "fill"], "#c1e9c1"] as never, "fill-opacity": 0.28 } });
     m.addLayer({ id: "ov-outlook-line", type: "line", source: "ov-outlook", layout: { visibility: vis("outlook") }, paint: { "line-color": ["coalesce", ["get", "stroke"], "#55bb55"] as never, "line-width": 1.5 } });
     for (const { id } of SPC_OVERLAYS) {
@@ -217,6 +227,52 @@ export class Overlays {
     this.syncPulse();
   }
 
+  private installTornadoHistory() {
+    const m = this.map;
+    const visibility = this.tornadoHistory && !this.replay ? "visible" : "none";
+    m.addSource("tornado-history", { type: "geojson", data: this.tornadoHistory ?? EMPTY });
+    m.addLayer({
+      id: "tornado-history-lines",
+      type: "line",
+      source: "tornado-history",
+      filter: ["==", ["geometry-type"], "LineString"],
+      layout: { visibility, "line-cap": "round" },
+      paint: {
+        "line-color": tornadoEfColorExpression() as never,
+        "line-width": tornadoLineWidthExpression() as never,
+        "line-opacity": 0.85,
+      },
+    });
+    m.addLayer({
+      id: "tornado-history-points",
+      type: "circle",
+      source: "tornado-history",
+      filter: ["==", ["geometry-type"], "Point"],
+      layout: { visibility },
+      paint: {
+        "circle-color": tornadoEfColorExpression() as never,
+        "circle-radius": tornadoCircleRadiusExpression() as never,
+        "circle-stroke-color": "#111827",
+        "circle-stroke-width": 0.75,
+        "circle-opacity": 0.85,
+      },
+    });
+  }
+
+  /** Show historical NOAA SPC tornado tracks, or hide them with null. */
+  setTornadoHistory(fc: FC | null) {
+    this.tornadoHistory = fc;
+    (this.map.getSource("tornado-history") as GeoJSONSource | undefined)?.setData(fc && !this.replay ? fc : EMPTY);
+    const show = fc && !this.replay ? "visible" : "none";
+    for (const id of ["tornado-history-lines", "tornado-history-points"]) {
+      if (this.map.getLayer(id)) this.map.setLayoutProperty(id, "visibility", show);
+    }
+  }
+
+  get tornadoHistoryOn(): boolean {
+    return this.tornadoHistory != null;
+  }
+
   private installWhiteChristmas() {
     const m = this.map;
     const visibility = this.wxmas && !this.replay ? "visible" : "none";
@@ -246,6 +302,7 @@ export class Overlays {
     if (this.enabled.has("warnings")) ids.push("ov-warnings-fill");
     for (const { id } of SPC_OVERLAYS) if (this.enabled.has(id)) ids.push(`ov-${id}-hit`);
     if (this.wxmas) ids.push("wxmas-dots");
+    if (this.tornadoHistory) ids.push("tornado-history-lines", "tornado-history-points");
     return ids.filter((id) => this.map.getLayer(id));
   }
 
@@ -259,6 +316,9 @@ export class Overlays {
     this.trackSec = null;
     for (const o of OVERLAYS) this.applyVisibility(o.id);
     this.setWhiteChristmas(on ? null : this.wxmas);
+    const savedTornado = this.tornadoHistory;
+    this.setTornadoHistory(on ? null : savedTornado);
+    if (on) this.tornadoHistory = savedTornado;
     this.onStorms();
     this.syncPulse();
     if (!on) this.start(false);
@@ -487,6 +547,10 @@ export function describeFeature(f: MapGeoJSONFeature, cells: StormCell[]): strin
   }
   if (f.layer.id === "wxmas-dots") {
     return `<div class="readout"><b>WHITE CHRISTMAS</b><div class="v">${Math.round(Number(p.pct))}% of years</div><small>${esc(stationLabel(String(p.name ?? "")))} · 1 inch or more on the ground on Dec 25 · NOAA NCEI 1991–2020</small></div>`;
+  }
+  if (f.layer.id === "tornado-history-lines" || f.layer.id === "tornado-history-points") {
+    const d = formatTornadoDetail(p as TornadoTrackProps);
+    return `<div class="readout"><b style="color:${esc(d.color)}">${esc(d.title).toUpperCase()}</b><div class="v">${esc(d.dateLabel)}</div><small>${esc(d.stats.join(" · "))}</small></div>`;
   }
   if (f.layer.id === "ov-tropical-points") {
     return `<div class="readout"><b>${esc(p.name).toUpperCase()} · +${Math.round(Number(p.tau_h ?? 0))}h</b><div class="v">${esc(p.wind_mph ?? "—")} mph</div><small>${esc(p.label)}</small></div>`;

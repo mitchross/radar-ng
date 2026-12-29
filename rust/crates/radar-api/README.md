@@ -59,6 +59,7 @@ Every `/api` route is a GET (`/api/livez` included), except the POST-only teleme
 | GET | `/api/briefing` | `briefing::get_briefing` | LLM narrative, single-flight, breaker |
 | GET | `/api/alerts/explain` | `briefing::explain_alert` | LLM explainer for one NWS alert |
 | GET | `/api/climate/white-christmas` | `climate::get_white_christmas` | Embedded NCEI station odds; `?lat=&lon=` gives the nearest |
+| GET | `/api/climate/tornado-tracks` | `tornado_history::get_tornado_tracks` | Embedded NOAA/NWS SPC 1950–2025 tornado tracks; `?bbox=&min_ef=&year_from=&year_to=&limit=` |
 | GET | `/api/sky/tonight/{lat}/{lon}` | `sky::get_sky_tonight` | Visible ISS passes for the next three nights from `STATE_DIR/iss.json` (SGP4) |
 | GET | `/api/snow/{lat}/{lon}` | `snow::get_snow` | Snow at one spot: Open-Meteo hourly snowfall plus winter layer samples; byte-capped 0.1° cell cache |
 | GET | `/api/normals/{lat}/{lon}` | `normals::get_normals` | 1991-2020 normal high and low for `?date=`; 404 off the lower 48, 503 until the store is built |

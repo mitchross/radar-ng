@@ -219,6 +219,15 @@ was also checked; its empty state uses a `NoArea` placeholder. Clients contact o
 Both retain last-good data on failure and remove expired products on every response. `stale` marks fallback data.
 Responses use `no-store` so downstream caches cannot serve expired polygons.
 
+## NOAA/NWS SPC historical tornado database (1950–2025)
+
+`GET /api/climate/tornado-tracks` serves the official NOAA/NWS Storm Prediction Center WCM tornado
+database ([`1950-2025_actual_tornadoes.csv`](https://www.spc.noaa.gov/wcm/data/1950-2025_actual_tornadoes.csv)),
+a public-domain US government dataset, free and keyless. The CSV is packed once at build time by
+`rust/scripts/build-tornado-history.py` into `rust/crates/radar-api/assets/tornado-tracks.bin.gz`
+and embedded inside `radar-api`; clients contact only our server and no third-party request happens
+at runtime. Credit NOAA/NWS Storm Prediction Center and do not imply endorsement.
+
 ## astronomy-engine (sun, moon and planet times)
 
 Both clients bundle [`astronomy-engine`](https://github.com/cosinekitty/astronomy) 2.1.19 by Donald

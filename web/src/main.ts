@@ -94,6 +94,7 @@ import { ByteCappedCache, parseSnowSpot, snowCardShows, snowLikely, snowSpotPath
 import { whiteChristmasCardHtml } from "./whiteChristmasCard";
 import type { FeatureCollection } from "geojson";
 import { inWhiteChristmasSeason, parseNearestStation, WHITE_CHRISTMAS_STATIONS_PATH, whiteChristmasPath, type WhiteChristmasStation } from "./shared/whiteChristmas";
+import { TORNADO_EF_STOPS, TORNADO_FILTER_OPTIONS, tornadoHistoryPath, type TornadoHistoryResponse } from "./shared/tornadoHistory";
 import { ARCHIVE_HINT, SATELLITE_HINT, satelliteFrames } from "./shared/satellite";
 import { PackedRadarLayer, type PackedFrameRef } from "./packed/layer";
 import { interpolateNowcast, nextHourHeadline, nowcastVerdict } from "./nowcast";
@@ -249,6 +250,11 @@ const state = {
   forecastComparison: null as ForecastComparison | null,
   globe3d: stored<boolean>("rng.globe3d", false),
   isobars: stored<boolean>("rng.isobars", false),
+  tornadoHistory: stored<boolean>("rng.tornadoHistory", false),
+  tornadoMinEf: (() => {
+    const v = Number(stored<number>("rng.tornadoMinEf", -1));
+    return Number.isInteger(v) && v >= -1 && v <= 5 ? v : -1;
+  })(),
   altitudeIndex: 0,
   altitudeData: null as AltitudeResponse | null,
   archiveKind: "radar" as ArchiveKind,
@@ -852,9 +858,77 @@ function smoothLegend(): boolean {
   return Boolean(parsePackedMeta(activeManifest()?.layers[layer]?.packed));
 }
 
+let tornadoAbort: AbortController | null = null;
+let tornadoLastUrl = "";
+let tornadoMeta: { totalMatched: number; shown: number; truncated: boolean } | null = null;
+
+function tornadoLegendHtml(): string {
+  if (!state.tornadoHistory || replaying()) return "";
+  return (
+    `<div class="tornado-legend" aria-label="Historical tornado rating scale">` +
+    `<div class="legend-title">Tornado tracks (1950–2025)</div>` +
+    `<div class="tornado-legend-grid">${TORNADO_EF_STOPS.map(
+      (s) => `<span class="tornado-legend-item"><i style="background:${s.color}"></i>${s.label}</span>`,
+    ).join("")}</div>` +
+    `<div class="legend-note">NOAA/NWS SPC${tornadoMeta ? ` · ${tornadoMeta.shown.toLocaleString()}${tornadoMeta.truncated ? ` of ${tornadoMeta.totalMatched.toLocaleString()} (strongest shown)` : ""} in view` : ""}</div>` +
+    `</div>`
+  );
+}
+
+async function syncTornadoHistory(force = false) {
+  if (!map || !overlays || !state.tornadoHistory || replaying()) {
+    tornadoAbort?.abort();
+    tornadoAbort = null;
+    tornadoLastUrl = "";
+    tornadoMeta = null;
+    overlays?.setTornadoHistory(null);
+    renderLegend();
+    return;
+  }
+  const b = map.getBounds();
+  const url = tornadoHistoryPath([b.getWest(), b.getSouth(), b.getEast(), b.getNorth()], state.tornadoMinEf);
+  if (!force && url === tornadoLastUrl && overlays.tornadoHistoryOn) return;
+  tornadoAbort?.abort();
+  tornadoAbort = new AbortController();
+  const signal = tornadoAbort.signal;
+  tornadoLastUrl = url;
+  try {
+    const res = await fetch(url, { signal });
+    if (!res.ok || signal.aborted) return;
+    const fc = (await res.json()) as TornadoHistoryResponse;
+    if (signal.aborted || !state.tornadoHistory || replaying()) return;
+    tornadoMeta = {
+      totalMatched: Number(fc.total_matched ?? fc.features.length),
+      shown: fc.features.length,
+      truncated: Boolean(fc.truncated),
+    };
+    overlays.setTornadoHistory(fc as unknown as FeatureCollection);
+    renderLegend();
+    if (!$("sheet").hidden) renderSheet();
+  } catch (err) {
+    if ((err as Error).name !== "AbortError") {
+      tornadoLastUrl = "";
+      toast("Couldn't load historical tornado tracks");
+    }
+  }
+}
+
 function renderLegend() {
   const el = $("legend");
   const smooth = smoothLegend();
+  renderBaseLegend(el, smooth);
+  const extra = tornadoLegendHtml();
+  if (extra) {
+    if (el.hidden) {
+      el.hidden = false;
+      el.innerHTML = extra;
+    } else {
+      el.innerHTML += extra;
+    }
+  }
+}
+
+function renderBaseLegend(el: HTMLElement, smooth: boolean) {
   if (state.layer === "radar") {
     const bands = PALETTES[replaying() ? REPLAY_PALETTE : state.palette].bands;
     const pos = (dbz: number) => `${((dbz - bands[0].min) / (RADAR_LEGEND_TOP - bands[0].min)) * 100}%`;
@@ -1016,6 +1090,11 @@ function renderSheet() {
     </div>
     <div class="sheet-section"><div class="section-label">OVERLAYS</div>
       ${toggles.map((t) => `<label class="toggle"><span><b>${t.name}</b><small>${t.hint}</small></span><input type="checkbox" data-overlay="${t.id}" ${t.on ? "checked" : ""} /><i></i></label>`).join("")}
+    </div>
+    <div class="sheet-section"><div class="section-label">HISTORICAL TORNADOES</div>
+      <label class="toggle"><span><b>Historical tornado tracks</b><small>1950–2025 NOAA SPC paths by F/EF rating</small></span><input id="tornado-history-toggle" type="checkbox" ${state.tornadoHistory ? "checked" : ""} /><i></i></label>
+      ${state.tornadoHistory ? `${seg("tornado-ef", TORNADO_FILTER_OPTIONS.map((o) => [String(o.value), o.label]), String(state.tornadoMinEf))}
+      <p class="hint">${tornadoMeta ? `${tornadoMeta.shown.toLocaleString()}${tornadoMeta.truncated ? ` of ${tornadoMeta.totalMatched.toLocaleString()} (strongest/newest shown — zoom in for all)` : ""} tracks in view · ` : ""}Click any track for date, path length and rating.</p>` : ""}
     </div>
     <div class="sheet-section"><div class="section-label">FORECAST</div>
       <label class="toggle"><span><b>Weather extras</b><small>Nice Day &amp; Bonfire, holiday countdown, White Christmas, and Sky Tonight cards</small></span><input id="show-weather-extras" type="checkbox" ${state.showWeatherExtras ? "checked" : ""} /><i></i></label>
@@ -2422,6 +2501,16 @@ $("sheet-body").addEventListener("click", (e) => {
     renderSheet();
     return;
   }
+  if (group === "tornado-ef") {
+    const nextEf = Math.max(-1, Math.min(5, Math.round(Number(value))));
+    if (nextEf !== state.tornadoMinEf) {
+      state.tornadoMinEf = nextEf;
+      store("rng.tornadoMinEf", nextEf);
+      void syncTornadoHistory(true);
+    }
+    renderSheet();
+    return;
+  }
   if (group === "product" && value !== state.product) {
     state.product = value as ProductId;
     if (!replaying()) store("rng.product", value);
@@ -2523,6 +2612,11 @@ $("sheet-body").addEventListener("change", (e) => {
     void renderNextHour();
   } else if (el.id === "analytics") {
     void setAnalyticsEnabled(el.checked);
+  } else if (el.id === "tornado-history-toggle") {
+    state.tornadoHistory = el.checked;
+    store("rng.tornadoHistory", el.checked);
+    void syncTornadoHistory(true);
+    renderSheet();
   } else if (el.id === "opacity") {
     // "input" fires on every drag tick; persist once on release.
     store("rng.opacity", state.opacity);
@@ -2712,7 +2806,7 @@ async function fillExplanation(alertId: string, click: number) {
 }
 
 if (map) {
-  for (const id of ["ov-storm-cells", "ov-warnings-fill", "ov-tropical-position", "ov-tropical-points", "ov-watches-hit", "ov-discussions-hit"]) {
+  for (const id of ["ov-storm-cells", "ov-warnings-fill", "ov-tropical-position", "ov-tropical-points", "ov-watches-hit", "ov-discussions-hit", "tornado-history-lines", "tornado-history-points"]) {
     map.on("mouseenter", id, () => (map.getCanvas().style.cursor = "pointer"));
     map.on("mouseleave", id, () => (map.getCanvas().style.cursor = ""));
   }
@@ -2757,6 +2851,7 @@ if (map && level2) {
   map.on("moveend", () => {
     level2.sync();
     renderLevel2();
+    if (state.tornadoHistory) void syncTornadoHistory();
   });
 }
 
@@ -2993,6 +3088,7 @@ if (map) {
     applyGlobeProjection();
     void syncIsobarsLayer();
     syncArchiveOverlay();
+    if (state.tornadoHistory) void syncTornadoHistory(true);
   });
 }
 

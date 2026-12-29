@@ -2901,6 +2901,35 @@ async fn white_christmas_lists_stations_and_answers_the_nearest() {
 }
 
 #[tokio::test]
+async fn tornado_tracks_filters_by_bbox_and_ef_and_validates_query() {
+    let env = Env::new();
+    let app = env.app(|_| {});
+    let (status, headers, fc) = get_json(
+        &app,
+        "/api/climate/tornado-tracks?bbox=-86.5,42.5,-85.0,43.5&min_ef=2",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        header_str(&headers, "cache-control"),
+        "public, max-age=86400"
+    );
+    assert_eq!(fc["type"], "FeatureCollection");
+    let features = fc["features"].as_array().unwrap();
+    assert!(!features.is_empty());
+    assert!(
+        features
+            .iter()
+            .all(|f| f["properties"]["ef"].as_i64().unwrap() >= 2)
+    );
+
+    let (status, _, _) = get_json(&app, "/api/climate/tornado-tracks?bbox=bad").await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    let (status, _, _) = get_json(&app, "/api/climate/tornado-tracks?min_ef=9").await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+}
+
+#[tokio::test]
 async fn sky_tonight_without_elements_says_why_and_validates_the_path() {
     let env = Env::new();
     let app = env.app(|_| {});

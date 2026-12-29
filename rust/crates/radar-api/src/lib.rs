@@ -45,6 +45,7 @@ mod spc;
 mod state;
 mod telemetry;
 mod tides;
+mod tornado_history;
 mod upstream;
 mod web;
 mod wind;

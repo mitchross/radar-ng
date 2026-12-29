@@ -21,6 +21,7 @@ import { useManifestQuery } from "../../hooks/useManifest";
 import { useSnowCardVisible } from "../../hooks/useSnowSpot";
 import { SEVERE_CREDIT } from "../../../../web/src/shared/severe";
 import { WINTER_EMPTY_HINT, winterPickerRows, winterRowChips, winterSheetHint } from "../../../../web/src/shared/winterLayers";
+import { TORNADO_EF_STOPS, TORNADO_FILTER_OPTIONS } from "../../../../web/src/shared/tornadoHistory";
 
 const MAP_STYLES: { id: MapStyle; label: string; color: string }[] = [
   { id: "light", label: "Light", color: "#e8ece5" },
@@ -45,6 +46,10 @@ export function MapOptionsSheet({ visible, onClose }: { visible: boolean; onClos
   const setSpcVisible = useWeatherStore((s) => s.setSpcVisible);
   const canada = useWeatherStore((s) => s.canadianWarnings);
   const setCanada = useWeatherStore((s) => s.setCanadianWarnings);
+  const tornadoHistoryVisible = useWeatherStore((s) => s.tornadoHistoryVisible);
+  const setTornadoHistoryVisible = useWeatherStore((s) => s.setTornadoHistoryVisible);
+  const tornadoHistoryMinEf = useWeatherStore((s) => s.tornadoHistoryMinEf);
+  const setTornadoHistoryMinEf = useWeatherStore((s) => s.setTornadoHistoryMinEf);
   const extrasVisible = useWeatherStore((s) => s.extrasVisible);
   const toggleExtras = useWeatherStore((s) => s.toggleExtras);
   const satelliteVisible = useWeatherStore((s) => s.satelliteVisible);
@@ -387,6 +392,52 @@ export function MapOptionsSheet({ visible, onClose }: { visible: boolean; onClos
                 accessibilityLabel={`Toggle ${overlay.name}`} />
             </View>
           ))}
+
+          {replaying ? null : (
+            <>
+              <View style={styles.switchRow}>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.switchTitle}>Historical tornado tracks</Text>
+                  <Text style={styles.switchDetail}>1950–2025 NOAA SPC paths by F/EF rating</Text>
+                </View>
+                <Switch
+                  value={tornadoHistoryVisible}
+                  onValueChange={(on) => { selectionHaptic(); setTornadoHistoryVisible(on); }}
+                  trackColor={{ true: theme.colors.accent }}
+                  style={styles.switch}
+                  accessibilityLabel="Toggle historical tornado tracks"
+                />
+              </View>
+              {tornadoHistoryVisible ? (
+                <View style={{ marginTop: 8 }}>
+                  <View style={styles.chipRow}>
+                    {TORNADO_FILTER_OPTIONS.map((opt) => {
+                      const active = tornadoHistoryMinEf === opt.value;
+                      return (
+                        <Pressable
+                          key={opt.value}
+                          accessibilityRole="radio"
+                          accessibilityState={{ checked: active }}
+                          onPress={() => { selectionHaptic(); setTornadoHistoryMinEf(opt.value); }}
+                          style={[styles.chip, active ? styles.chipActive : null]}
+                        >
+                          <Text style={[styles.layerName, active ? { color: theme.colors.accent } : null]}>{opt.label}</Text>
+                        </Pressable>
+                      );
+                    })}
+                  </View>
+                  <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 10, marginTop: 8, paddingHorizontal: 4 }}>
+                    {TORNADO_EF_STOPS.map((stop) => (
+                      <View key={stop.ef} style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
+                        <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: stop.color }} />
+                        <Text style={{ color: theme.colors.textSecondary, fontSize: 11 }}>{stop.label}</Text>
+                      </View>
+                    ))}
+                  </View>
+                </View>
+              ) : null}
+            </>
+          )}
 
           {replaying ? null : <Text style={styles.tip}>Tip: tap the map to read its value and Day 1-3 outlook.</Text>}
         </ScrollView>
