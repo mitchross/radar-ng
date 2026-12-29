@@ -1,6 +1,6 @@
 ---
 name: add-layer
-description: Add a new map layer to radar-ng end to end: Rust ingest/render and manifest, then both the web radar and the app (parity rule). Use when asked for a new weather layer or data overlay.
+description: "Add a new map layer to radar-ng end to end: Rust ingest/render and manifest, then both the web radar and the app (parity rule). Use when asked for a new weather layer or data overlay."
 ---
 
 # add-layer
