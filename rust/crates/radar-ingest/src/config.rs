@@ -72,7 +72,7 @@ pub struct IngestConfig {
     pub storms: StormConfig,
     /// `PACKED_TILES` (default on): write packed data tile buckets for the MRMS and HRRR layers.
     pub packed_tiles: bool,
-    /// `GFS_RADAR_ENABLED` (default on): render GFS composite reflectivity as `radar-gfs`.
+    /// `GFS_RADAR_ENABLED` (default on): render GFS reflectivity at 1 km above ground as `radar-gfs`.
     pub gfs_radar_enabled: bool,
     /// `GFS_WIND_ENABLED` (default on): render GFS 10 m wind speed across North America as `wind-gfs`.
     pub gfs_wind_enabled: bool,

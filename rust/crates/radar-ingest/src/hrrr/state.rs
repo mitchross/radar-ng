@@ -135,8 +135,9 @@ pub fn needed_vars(enabled: &[String]) -> Vec<HrrrVar> {
 pub fn layer_vars(layer: &str) -> Vec<HrrrVar> {
     match layer {
         // The type flags feed the `precip-type` grid (MRMS ice), whatever layers are enabled.
+        // REFD at 1 km; the fetch and the render use REFC for a file without it.
         "radar-hrrr" => vec![
-            HrrrVar::Refc,
+            HrrrVar::Refd1km,
             HrrrVar::Crain,
             HrrrVar::Csnow,
             HrrrVar::Cfrzr,

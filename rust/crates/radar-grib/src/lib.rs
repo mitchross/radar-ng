@@ -7,7 +7,7 @@
 //! - [`idx`]: HRRR/NAQFC `.idx` parsing and byte-range planning.
 //! - [`s3`]: anonymous S3 ListObjectsV2 and ranged GET.
 //! - [`hrrr`]: HRRR file keys, latest-run finder and subset fetch.
-//! - [`gfs`]: GFS 0.25 degree keys, latest-run finder and REFC fetch (long-range radar).
+//! - [`gfs`]: GFS 0.25 degree keys, latest-run finder and reflectivity fetch (long-range radar).
 //! - [`uvi`]: NOAA/CPC UV Index forecast keys, latest-run finder and fetch.
 //! - [`nbm`]: National Blend of Models keys, latest-run finder and 6 hour snow/ice record fetch.
 //! - [`nice_day`]: the Nice Day and Bonfire score, shared with the web card through test vectors.

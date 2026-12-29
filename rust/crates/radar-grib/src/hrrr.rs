@@ -21,6 +21,8 @@ pub const BASE_URL: &str = "https://noaa-hrrr-bdp-pds.s3.amazonaws.com";
 /// The HRRR fields the pipeline reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum HrrrVar {
+    /// Reflectivity at 1 km above ground (REFD): the model field closest to MRMS base reflectivity.
+    Refd1km,
     /// Composite reflectivity (REFC).
     Refc,
     /// 2 m temperature (TMP).
@@ -53,6 +55,7 @@ impl HrrrVar {
     /// The short key name (`refc`, `t2m`, ...), used in logs and fixtures.
     pub fn key(self) -> &'static str {
         match self {
+            HrrrVar::Refd1km => "refd1km",
             HrrrVar::Refc => "refc",
             HrrrVar::T2m => "t2m",
             HrrrVar::Dpt2m => "dpt2m",
@@ -72,6 +75,7 @@ impl HrrrVar {
     /// The `.idx` matcher terms; every term must appear in the line.
     pub fn idx_matcher(self) -> &'static [&'static str] {
         match self {
+            HrrrVar::Refd1km => &["REFD", "1000 m above ground"],
             HrrrVar::Refc => &["REFC", "entire atmosphere"],
             HrrrVar::T2m => &["TMP", "2 m above ground"],
             HrrrVar::Dpt2m => &["DPT", "2 m above ground"],
@@ -90,12 +94,16 @@ impl HrrrVar {
 
     /// The GRIB2 selector, expressed as discipline/category/number/level.
     ///
-    /// Codes are from WMO Tables 4.1, 4.2 and 4.5, with NCEP local parameters for REFC (0.16.196)
-    /// and the categorical precipitation fields (0.1.192..195).
+    /// Codes are from WMO Tables 4.1, 4.2 and 4.5, with NCEP local parameters for REFD (0.16.195),
+    /// REFC (0.16.196) and the categorical precipitation fields (0.1.192..195).
     pub fn selector(self) -> MessageSelector {
         let h2 = (SURFACE_HEIGHT_ABOVE_GROUND, 2.0);
         let h10 = (SURFACE_HEIGHT_ABOVE_GROUND, 10.0);
         let (sel, (surface, level)) = match self {
+            HrrrVar::Refd1km => (
+                MessageSelector::parameter(0, 16, 195),
+                (SURFACE_HEIGHT_ABOVE_GROUND, 1000.0),
+            ),
             HrrrVar::Refc => (
                 MessageSelector::parameter(0, 16, 196),
                 (SURFACE_ENTIRE_ATMOSPHERE, 0.0),
@@ -130,6 +138,14 @@ impl HrrrVar {
             ),
         };
         sel.at_level(surface, level)
+    }
+
+    /// The field to fetch and decode when a file has no record of this one.
+    pub fn fallback(self) -> Option<HrrrVar> {
+        match self {
+            HrrrVar::Refd1km => Some(HrrrVar::Refc),
+            _ => None,
+        }
     }
 }
 
@@ -215,7 +231,8 @@ pub enum Fetched {
 /// 1. GET the `.idx` (15 s). A 404 falls back to the whole object (300 s); a 404 there means pending.
 ///    Any other index failure is an error. Falling back on every HTTP error would fetch about
 ///    130 MB for a 5xx or a timeout (PLAN D4).
-/// 2. Plan byte ranges for `needed` (no merging). None matched gives `NoMatchingFields`.
+/// 2. Plan byte ranges for `needed` (no merging). A field the index lacks is replaced by its
+///    [`HrrrVar::fallback`]. None matched gives `NoMatchingFields`.
 /// 3. GET each range (120 s) and require 206 (D5). The ranges are concatenated in index order.
 pub async fn fetch_hour(
     s3: &S3Client,
@@ -224,8 +241,15 @@ pub async fn fetch_hour(
     needed: &[HrrrVar],
 ) -> Result<Fetched> {
     let key = file_key(init, fhr);
-    let matchers: Vec<&[&str]> = needed.iter().map(|v| v.idx_matcher()).collect();
-    match fetch_subset(s3, &key, &matchers).await? {
+    let mut matchers: Vec<&[&str]> = Vec::new();
+    let mut preferred: Vec<Preferred> = Vec::new();
+    for var in needed {
+        match var.fallback() {
+            Some(other) => preferred.push((var.idx_matcher(), other.idx_matcher())),
+            None => matchers.push(var.idx_matcher()),
+        }
+    }
+    match fetch_subset_preferring(s3, &key, &matchers, &preferred).await? {
         Some(fetched) => Ok(fetched),
         None => fetch_full_file(s3, &key).await,
     }
@@ -238,6 +262,20 @@ pub async fn fetch_subset(
     key: &str,
     matchers: &[&[&str]],
 ) -> Result<Option<Fetched>> {
+    fetch_subset_preferring(s3, key, matchers, &[]).await
+}
+
+/// `.idx` terms of a wanted record, then the terms to use when the index has no such record.
+pub type Preferred<'a> = (&'a [&'a str], &'a [&'a str]);
+
+/// [`fetch_subset`] plus one record for each of `preferred`: the first terms when the index has a
+/// match, the second terms otherwise.
+pub async fn fetch_subset_preferring(
+    s3: &S3Client,
+    key: &str,
+    matchers: &[&[&str]],
+    preferred: &[Preferred<'_>],
+) -> Result<Option<Fetched>> {
     let idx_key = format!("{key}.idx");
     let idx_text = match get_text(s3, &idx_key).await {
         Ok(text) => text,
@@ -245,7 +283,12 @@ pub async fn fetch_subset(
         Err(e) => return Err(e),
     };
     let records = parse_idx(&idx_text)?;
-    let ranges: Vec<ByteRange> = pick_ranges(&records, matchers);
+    let mut matchers = matchers.to_vec();
+    for (first, second) in preferred {
+        let found = !pick_ranges(&records, &[first]).is_empty();
+        matchers.push(if found { first } else { second });
+    }
+    let ranges: Vec<ByteRange> = pick_ranges(&records, &matchers);
     if ranges.is_empty() {
         return Ok(Some(Fetched::NoMatchingFields));
     }
@@ -335,6 +378,13 @@ mod tests {
     #[test]
     fn idx_matchers_are_the_python_terms() {
         assert_eq!(HrrrVar::Refc.idx_matcher(), &["REFC", "entire atmosphere"]);
+        // Codes of the REFD record in hrrr.t18z.wrfsfcf01.grib2 of 2026-12-28.
+        let refd = HrrrVar::Refd1km.selector();
+        assert_eq!((refd.category, refd.number), (Some(16), Some(195)));
+        assert_eq!(refd.surface_type, Some(SURFACE_HEIGHT_ABOVE_GROUND));
+        assert_eq!(refd.level_value, Some(1000.0));
+        assert_eq!(HrrrVar::Refd1km.fallback(), Some(HrrrVar::Refc));
+        assert_eq!(HrrrVar::Refc.fallback(), None);
         assert_eq!(HrrrVar::Apcp.idx_matcher(), &["APCP", "surface"]);
         assert_eq!(HrrrVar::Rh2m.idx_matcher(), &["RH", "2 m above ground"]);
     }

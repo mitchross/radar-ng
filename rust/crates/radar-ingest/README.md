@@ -94,7 +94,7 @@ layer's frames come from (the older-run tail included) in the same manifest writ
 - `mark_processed(ctx, product, run_id)`
 - `cleanup(ctx, product) -> HrrrCleanupResult`
 
-Both products are global 0.25 degree regular grids (GFS `REFC` by `.idx` range, CPC UV Index whole files from
+Both products are global 0.25 degree regular grids (GFS `REFD` at 1 km by `.idx` range, `REFC` when a file has none; CPC UV Index whole files from
 NOMADS), cropped to `CONUS_BBOX` before rendering. A frame with no tiles (UV at night) is published as a
 complete empty pyramid. Tests: `src/global_model/state.rs` and `tests/global_model.rs` (synthetic GRIB2).
 

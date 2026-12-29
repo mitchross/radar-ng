@@ -272,6 +272,38 @@ async fn d5_range_not_honoured_fails() {
     assert!(is_empty_or_missing(&work_root(&h)));
 }
 
+/// The radar fetch takes REFD at 1 km when the index lists it, and REFC when it does not.
+#[tokio::test]
+async fn radar_fetch_prefers_refd_1km_and_falls_back_to_refc() {
+    use radar_grib::hrrr::{Fetched, fetch_hour};
+    let h = harness(&["classic"], &["radar-hrrr"]).await;
+    let key = key_for(RUN, 1);
+    let init = radar_ingest::hrrr::run_init(RUN).unwrap();
+    h.s3.put(
+        &key,
+        [vec![b'C'; 10], vec![b'D'; 6], vec![b'T'; 4]].concat(),
+    );
+    let fetch = || async {
+        match fetch_hour(&h.ctx.hrrr_s3, init, 1, &[HrrrVar::Refd1km]).await {
+            Ok(Fetched::Data { bytes, .. }) => bytes.to_vec(),
+            other => panic!("no data: {other:?}"),
+        }
+    };
+
+    let refc = "1:0:d=2026071512:REFC:entire atmosphere:1 hour fcst:\n";
+    let refd = "2:10:d=2026071512:REFD:1000 m above ground:1 hour fcst:\n";
+    let tmp = "3:16:d=2026071512:TMP:2 m above ground:1 hour fcst:\n";
+    h.s3.put(
+        &format!("{key}.idx"),
+        format!("{refc}{refd}{tmp}").into_bytes(),
+    );
+    assert_eq!(fetch().await, vec![b'D'; 6]);
+
+    let tmp = "2:10:d=2026071512:TMP:2 m above ground:1 hour fcst:\n";
+    h.s3.put(&format!("{key}.idx"), format!("{refc}{tmp}").into_bytes());
+    assert_eq!(fetch().await, vec![b'C'; 10]);
+}
+
 /// With an index present, the hour reads the index, fetches the needed records, renders the
 /// temperature layer, and leaves no scratch behind.
 #[tokio::test]
