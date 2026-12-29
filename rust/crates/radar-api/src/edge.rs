@@ -48,6 +48,7 @@ use crate::sky;
 use crate::snow;
 use crate::state::AppState;
 use crate::tides;
+use crate::tornado_history;
 use crate::wind;
 
 /// Route templates, used for the redirect check and to recognize API paths.
@@ -92,6 +93,7 @@ pub const ROUTE_TEMPLATES: &[&str] = &[
     "/api/briefing",
     "/api/alerts/explain",
     "/api/climate/white-christmas",
+    "/api/climate/tornado-tracks",
     "/api/sky/tonight/{lat}/{lon}",
     "/api/snow/{lat}/{lon}",
     "/api/normals/{lat}/{lon}",
@@ -165,6 +167,10 @@ pub fn api_router() -> Router<AppState> {
         .route(
             "/api/climate/white-christmas",
             get(climate::get_white_christmas),
+        )
+        .route(
+            "/api/climate/tornado-tracks",
+            get(tornado_history::get_tornado_tracks),
         )
         .route("/api/sky/tonight/{lat}/{lon}", get(sky::get_sky_tonight))
         .route("/api/snow/{lat}/{lon}", get(snow::get_snow))

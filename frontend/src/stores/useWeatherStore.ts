@@ -86,6 +86,10 @@ interface WeatherState {
   extrasVisible: boolean;
   canadianWarnings: boolean;
   setCanadianWarnings: (on: boolean) => void;
+  tornadoHistoryVisible: boolean;
+  setTornadoHistoryVisible: (on: boolean) => void;
+  tornadoHistoryMinEf: number;
+  setTornadoHistoryMinEf: (ef: number) => void;
   spcWatchesVisible: boolean;
   spcDiscussionsVisible: boolean;
   /** GOES satellite imagery under the radar (manifest `satellite` layer). */
@@ -242,6 +246,20 @@ export const useWeatherStore = create<WeatherState>()((set, get) => ({
   setCanadianWarnings: (on) => {
     setString("canadianWarnings", on ? "1" : "0");
     set({ canadianWarnings: on });
+  },
+  tornadoHistoryVisible: getString("tornadoHistoryVisible", "0") === "1",
+  setTornadoHistoryVisible: (on) => {
+    setString("tornadoHistoryVisible", on ? "1" : "0");
+    set({ tornadoHistoryVisible: on });
+  },
+  tornadoHistoryMinEf: (() => {
+    const parsed = Number(getString("tornadoHistoryMinEf", "-1"));
+    return Number.isInteger(parsed) && parsed >= -1 && parsed <= 5 ? parsed : -1;
+  })(),
+  setTornadoHistoryMinEf: (ef) => {
+    const clamped = Math.max(-1, Math.min(5, Math.round(ef)));
+    setString("tornadoHistoryMinEf", String(clamped));
+    set({ tornadoHistoryMinEf: clamped });
   },
   extrasVisible: getString("extrasVisible", "0") === "1",
   satelliteVisible: getString("satelliteVisible", "0") === "1",
