@@ -13,6 +13,7 @@ import {
   type SkImage,
   type SkShader,
 } from "@shopify/react-native-skia";
+import { timings } from "../../lib/timings";
 import { fetchWithTimeout } from "../../lib/api";
 import { PACKED_TILE_SIZE } from "../../lib/packed";
 import { createTileCache, type LoadResult } from "./packedTileCache";
@@ -57,14 +58,16 @@ function decode(buf: ArrayBuffer): Decoded | null {
 }
 
 async function loadTile(url: string, signal?: AbortSignal): Promise<LoadResult<Decoded>> {
-  const res = await fetchWithTimeout(url, {}, signal);
-  if (signal?.aborted) return { kind: "error" };
-  if (res.status === 204) return { kind: "empty" };
-  if (!res.ok) return { kind: "error" };
-  const decoded = decode(await res.arrayBuffer());
-  if (!decoded) return { kind: "error" };
-  const { image } = decoded;
-  return { kind: "ready", handle: decoded, height: image.height(), bytes: image.width() * image.height() * 4 };
+  return timings.measure<LoadResult<Decoded>>("tile", async request => {
+    const res = await fetchWithTimeout(url, request, signal);
+    if (signal?.aborted) return { kind: "error" };
+    if (res.status === 204) return { kind: "empty" };
+    if (!res.ok) return { kind: "error" };
+    const decoded = decode(await res.arrayBuffer());
+    if (!decoded) return { kind: "error" };
+    const { image } = decoded;
+    return { kind: "ready", handle: decoded, height: image.height(), bytes: image.width() * image.height() * 4 };
+  });
 }
 
 /** One LUT image per (color key, quantization); the bytes are unpremultiplied RGBA. */

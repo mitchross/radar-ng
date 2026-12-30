@@ -31,8 +31,8 @@ export function useStormCells(enabled = true) {
     queryKey: ["storms", serverUrl],
     enabled,
     queryFn: ({ signal }): Promise<StormCellCollection> =>
-      trace("api.fetchStormCells", async (span) => {
-        const r = await fetchWithTimeout(`${serverUrl}/api/storms`, {}, signal);
+      trace("api.fetchStormCells", async (span, request) => {
+        const r = await fetchWithTimeout(`${serverUrl}/api/storms`, request, signal);
         span.setAttribute("http.status_code", r.status);
         if (!r.ok) throw new Error(`storms fetch ${r.status}`);
         const json = (await r.json()) as StormCellCollection;

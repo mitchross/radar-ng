@@ -40,9 +40,9 @@ All four are read by [`frontend/identity.js`](frontend/identity.js), the one pla
 | `EXPO_PUBLIC_RADAR_DEFAULT_URL` | The stack a fresh install talks to. Users can still change it in **Settings → Advanced Mode → Stack URL** | `https://radar-ng-api.vanillax.me` |
 | `RADAR_BASEMAP_RASTER_URL` | tileserver-gl raster endpoint for the Watch and widget map images | `https://maps.vanillax.me/raster` |
 
-Production mobile builds send timings only while using the default server.
+Production mobile builds send timings and request trace context only while using the default server.
 Set `EXPO_PUBLIC_PERFORMANCE_ENABLED=0` to disable them.
-Full app tracing is off unless you build with `EXPO_PUBLIC_TELEMETRY_ENABLED=1`. It goes to your stack's
+Additional SDK diagnostics stay off unless you build with `EXPO_PUBLIC_TELEMETRY_ENABLED=1`. They go to your stack's
 `/api/telemetry/v1/*` relay (server `OTLP_UPSTREAM`, see
 [docs/self-host/configuration.md](docs/self-host/configuration.md)). If the server sets
 `TELEMETRY_TOKEN`, put the same value in `EXPO_PUBLIC_TELEMETRY_TOKEN` in git-ignored

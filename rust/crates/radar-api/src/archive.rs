@@ -197,9 +197,16 @@ pub async fn get_radar_archive_tile(
         .try_get_with(key, async move {
             let url = format!("{base}/ridge::USCOMP-N0Q-{stamp}/{z}/{x}/{y}.png");
             let headers = [("User-Agent", state_bg.config.nws_user_agent.as_str())];
-            let fetched = upstream::get(&state_bg.http, &url, &[], &headers, TILE_TIMEOUT)
-                .await
-                .map_err(|_| StatusCode::BAD_GATEWAY)?;
+            let fetched = upstream::get(
+                "Radar archive",
+                &state_bg.http,
+                &url,
+                &[],
+                &headers,
+                TILE_TIMEOUT,
+            )
+            .await
+            .map_err(|_| StatusCode::BAD_GATEWAY)?;
             if !fetched.is_success() {
                 return Err(fetched.status);
             }

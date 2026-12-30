@@ -38,8 +38,8 @@ export function useLightning(enabled = true) {
     queryKey: ["lightning", serverUrl],
     enabled,
     queryFn: ({ signal }): Promise<LightningCollection> =>
-      trace("api.fetchLightning", async (span) => {
-        const r = await fetchWithTimeout(`${serverUrl}/api/lightning`, {}, signal);
+      trace("api.fetchLightning", async (span, request) => {
+        const r = await fetchWithTimeout(`${serverUrl}/api/lightning`, request, signal);
         span.setAttribute("http.status_code", r.status);
         if (!r.ok) throw new Error(`lightning fetch ${r.status}`);
         const json = (await r.json()) as LightningCollection;

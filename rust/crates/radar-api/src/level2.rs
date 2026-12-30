@@ -77,7 +77,7 @@ async fn sites(State(state): State<AppState>, headers: HeaderMap) -> Response {
     let Some(svc) = service(&state) else {
         return not_found();
     };
-    match svc.sites().await {
+    match crate::traces::dependency("Level II sites", svc.sites(), Result::is_err).await {
         Ok(body) => conditional(&headers, &body, "public, max-age=15"),
         Err(_) => error(StatusCode::SERVICE_UNAVAILABLE, "level2_unavailable"),
     }
@@ -114,7 +114,7 @@ async fn submit(State(state): State<AppState>, req: Request) -> Response {
     let Ok(raw) = serde_json::from_slice::<RawView>(&bytes) else {
         return error(StatusCode::UNPROCESSABLE_ENTITY, "invalid_view");
     };
-    match svc.submit(raw).await {
+    match crate::traces::dependency("Level II submit", svc.submit(raw), Result::is_err).await {
         Ok(Submit::Invalid(reason)) => respond::json(
             StatusCode::UNPROCESSABLE_ENTITY,
             &json!({ "error": "invalid_view", "reason": reason }),
@@ -147,7 +147,7 @@ async fn status(
     let Some(svc) = service(&state) else {
         return not_found();
     };
-    match svc.status(&id).await {
+    match crate::traces::dependency("Level II status", svc.status(&id), Result::is_err).await {
         Ok(Some(body)) => conditional(&headers, &body, "no-store"),
         Ok(None) => not_found(),
         Err(_) => error(StatusCode::SERVICE_UNAVAILABLE, "level2_unavailable"),
@@ -162,7 +162,11 @@ async fn manifest(
     let Some(svc) = service(&state) else {
         return not_found();
     };
-    match svc.manifest(&id, &revision).await {
+    match crate::traces::dependency("Level II manifest", svc.manifest(&id, &revision), |r| {
+        matches!(r, ManifestReply::Unavailable)
+    })
+    .await
+    {
         ManifestReply::Ok(rev) => {
             let remaining = (rev.expires_at - svc.now()).num_seconds().clamp(0, 15);
             let body = Body {
@@ -197,9 +201,12 @@ async fn tile(
     else {
         return not_found();
     };
-    match svc
-        .tile(&station, &sweep, &version, &palette, z, x, y)
-        .await
+    match crate::traces::dependency(
+        "Level II tile",
+        svc.tile(&station, &sweep, &version, &palette, z, x, y),
+        |r| matches!(r, TileReply::Unavailable(_)),
+    )
+    .await
     {
         TileReply::Ok { bytes, sha256 } => {
             let etag = format!("\"{sha256}\"");

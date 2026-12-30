@@ -1,3 +1,4 @@
+import { timedFetch } from "./timings";
 /** Replay data fetches and the picker/banner markup; every call goes to our own server. */
 import { escapeHtml } from "./html";
 import { parseReplayCatalogue, replayTileTemplate, type ReplayCase, type ReplayCatalogue } from "./shared/replayApi";
@@ -5,7 +6,7 @@ import { replayTimeLabel, replayClockLabel, type ReplayManifest } from "./shared
 import type { ReplayWarningHistory } from "./shared/replayWarnings";
 
 async function getJson(url: string, signal?: AbortSignal): Promise<unknown> {
-  const res = await fetch(url, { signal });
+  const res = await timedFetch(url, { signal });
   if (!res.ok) throw new Error(`${url}: ${res.status}`);
   return res.json();
 }

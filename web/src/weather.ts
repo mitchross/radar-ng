@@ -83,8 +83,8 @@ export interface Alert {
 }
 
 export async function json<T>(url: string, signal?: AbortSignal): Promise<T> {
-  return timings.measure(operationFor(url), async () => {
-    const res = await fetch(url, { signal });
+  return timings.measure(operationFor(url), async request => {
+    const res = await request(url, { signal });
     if (!res.ok) throw new Error(`${url}: ${res.status}`);
     return (await res.json()) as T;
   });

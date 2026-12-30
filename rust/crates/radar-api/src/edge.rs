@@ -255,25 +255,51 @@ pub async fn edge(State(state): State<AppState>, req: Request, next: Next) -> Re
         let client = client_key(&state, &req);
         lock(&state.limiter).admit(&client, Instant::now(), false)
     };
-    let resp = if !admitted {
-        state
-            .metrics
-            .counters
-            .rate_limited_requests_total
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let mut resp = respond::json(
-            StatusCode::TOO_MANY_REQUESTS,
-            &serde_json::json!({ "error": "rate_limited" }),
-            None,
-        );
-        resp.headers_mut()
-            .insert(header::RETRY_AFTER, HeaderValue::from_static("1"));
-        resp
-    } else if method == Method::HEAD && path.starts_with("/api/") {
-        respond::detail(StatusCode::METHOD_NOT_ALLOWED, "Method Not Allowed")
-    } else {
-        let resp = next.run(req).await;
-        rewrite_405(resp, &path)
+    // Axum does not supply MatchedPath for nest_service. Keep static span names bounded.
+    let trace_route = match route.as_str() {
+        "unmatched" if path.starts_with("/tiles/") => "/tiles/{*path}",
+        "unmatched" if path.starts_with("/basemap/styles/") => "/basemap/styles/{*path}",
+        "unmatched" if path.starts_with("/basemap/fonts/") => "/basemap/fonts/{*path}",
+        template => template,
+    };
+    let trace = req
+        .headers()
+        .get("traceparent")
+        .filter(|_| {
+            admitted
+                && !matches!(
+                    trace_route,
+                    "unmatched" | "/api/performance" | "/api/metrics" | "/api/livez"
+                )
+                && !route.starts_with("/api/telemetry/")
+        })
+        .and_then(|v| crate::traces::Context::parse(state.traces.as_ref(), v.to_str().ok()?))
+        .filter(|_| lock(&state.trace_limiter).admit("server", Instant::now(), false));
+    let handle = async {
+        if !admitted {
+            state
+                .metrics
+                .counters
+                .rate_limited_requests_total
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let mut resp = respond::json(
+                StatusCode::TOO_MANY_REQUESTS,
+                &serde_json::json!({ "error": "rate_limited" }),
+                None,
+            );
+            resp.headers_mut()
+                .insert(header::RETRY_AFTER, HeaderValue::from_static("1"));
+            resp
+        } else if method == Method::HEAD && path.starts_with("/api/") {
+            respond::detail(StatusCode::METHOD_NOT_ALLOWED, "Method Not Allowed")
+        } else {
+            let resp = next.run(req).await;
+            rewrite_405(resp, &path)
+        }
+    };
+    let resp = match &trace {
+        Some(ctx) => ctx.server(trace_route, handle).await,
+        None => handle.await,
     };
 
     let elapsed = started.elapsed().as_secs_f64();
@@ -288,6 +314,7 @@ pub async fn edge(State(state): State<AppState>, req: Request, next: Next) -> Re
             None => path.clone(),
         };
         tracing::info!(
+            trace_id = trace.as_ref().map(|ctx| ctx.trace_id.as_str()),
             method = %method,
             uri = %uri,
             status = status,

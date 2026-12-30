@@ -422,7 +422,7 @@ type WorkerOptionsBuilder = temporalio_sdk::WorkerOptionsBuilder;
 
 /// Assemble the worker options for a role.
 fn worker_options(cfg: &WorkerConfig, deps: Deps) -> anyhow::Result<WorkerOptions> {
-    let builder = WorkerOptions::new(cfg.task_queue.clone());
+    let builder = crate::traces::options(cfg.task_queue.clone());
     let builder = add_activities(builder, cfg.role, deps)?;
     let mut options = builder
         .deployment_options(deployment_options(cfg))
@@ -574,7 +574,7 @@ async fn run_open_meteo_pool(cfg: WorkerConfig, runtime: &Runtime) -> anyhow::Re
         cfg.health_file.clone(),
         cfg.alive_file.clone(),
     ));
-    let options = WorkerOptions::new(cfg.task_queue.clone())
+    let options = crate::traces::options(cfg.task_queue.clone())
         .register_activities(OpenMeteoActivities::new(OpenMeteoConfig::from_env()))
         .deployment_options(deployment_options(&cfg))
         .tuner(tuner(&cfg))

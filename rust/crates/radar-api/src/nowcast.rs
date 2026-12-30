@@ -154,14 +154,18 @@ pub fn skill_summary_blocking(state: &AppState) -> Arc<Skill> {
 /// The skill summary without blocking the runtime.
 pub async fn skill_summary(state: &AppState) -> Arc<Skill> {
     let st = state.clone();
-    tokio::task::spawn_blocking(move || skill_summary_blocking(&st))
-        .await
-        .unwrap_or_else(|_| {
-            let log = nowcast_skill::SkillLog::empty(&state.skill_cfg);
-            let summary = nowcast_skill::summarize(&log, Utc::now(), None, &state.skill_cfg);
-            let value = serde_json::to_value(&summary).unwrap_or(Value::Null);
-            Arc::new(Skill { summary, value })
-        })
+    crate::traces::dependency(
+        "Read nowcast skill",
+        tokio::task::spawn_blocking(move || skill_summary_blocking(&st)),
+        Result::is_err,
+    )
+    .await
+    .unwrap_or_else(|_| {
+        let log = nowcast_skill::SkillLog::empty(&state.skill_cfg);
+        let summary = nowcast_skill::summarize(&log, Utc::now(), None, &state.skill_cfg);
+        let value = serde_json::to_value(&summary).unwrap_or(Value::Null);
+        Arc::new(Skill { summary, value })
+    })
 }
 
 /// The headline (`summary.headline`, or `null`).
@@ -216,7 +220,8 @@ async fn compute_nowcast_point(
         .counters
         .nowcast_point_requests_total
         .fetch_add(1, Ordering::Relaxed);
-    let snap = cached_manifest(state).await?;
+    let snap =
+        crate::traces::dependency("Manifest cache", cached_manifest(state), Result::is_err).await?;
     let layer = snap
         .value
         .get("layers")
@@ -497,7 +502,13 @@ fn assemble_points(
     reason = "the Err is the ready-made HTTP response; boxing it would add a deref at about 50 call sites for no gain on this cold path"
 )]
 pub async fn nowcast_point(state: &AppState, lat: f64, lon: f64) -> Result<PointResult, Response> {
-    match compute_nowcast_point(state, lat, lon).await? {
+    match crate::traces::dependency(
+        "Nowcast point",
+        compute_nowcast_point(state, lat, lon),
+        Result::is_err,
+    )
+    .await?
+    {
         PointOutcome::Static(res) => Ok(res),
         PointOutcome::Ready { encoded, max_age } | PointOutcome::Cached { encoded, max_age } => {
             let body = serde_json::from_slice::<Value>(&encoded).unwrap_or(Value::Null);
@@ -757,7 +768,13 @@ pub async fn get_nowcast_point(
     if !(-90.0..=90.0).contains(&lat) || !(-180.0..=180.0).contains(&lon) {
         return respond::detail(StatusCode::UNPROCESSABLE_ENTITY, "lat/lon out of range");
     }
-    match compute_nowcast_point(&state, lat, lon).await {
+    match crate::traces::dependency(
+        "Nowcast point",
+        compute_nowcast_point(&state, lat, lon),
+        Result::is_err,
+    )
+    .await
+    {
         Ok(PointOutcome::Static(result)) => respond::json(
             StatusCode::OK,
             &result.body,

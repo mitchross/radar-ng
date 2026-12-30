@@ -23,8 +23,8 @@ export function useBasemapStyle(serverUrl: string, mapStyle: MapStyleId) {
     queryFn: ({ signal }) =>
       trace(
         "map.fetchStyle",
-        async () => {
-          const res = await fetchWithTimeout(styleUrl, {}, signal);
+        async (_span, request) => {
+          const res = await fetchWithTimeout(styleUrl, request, signal);
           if (!res.ok) throw new Error(`Style error: ${res.status}`);
           const style = (await res.json()) as StyleDocument;
           return external ? style : absolutizeStyle(style, serverUrl);

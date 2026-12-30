@@ -2,12 +2,23 @@ export type Operation = "manifest" | "forecast" | "compare" | "alerts" | "nowcas
   | "style" | "map" | "frame" | "tile" | "paint" | "wind" | "storms" | "lightning" | "inspect" | "tropical"
   | "marine" | "tides" | "altitude" | "isobars" | "archive" | "briefing" | "explain" | "snow" | "prefetch" | "status" | "other";
 type Outcome = "ok" | "error" | "cancelled";
-type Sample = { operation: Operation; ms: number; outcome: Outcome };
+type Trace = { traceparent: string; started_ms: number };
+type Sample = { operation: Operation; ms: number; outcome: Outcome } & Partial<Trace>;
+export type TimedFetch = (url: string, init?: RequestInit) => Promise<Response>;
+type Tracing = { uuid: () => string; accepts: (url: string) => boolean };
 
-export function timingReporter(platform: "web" | "ios" | "android", enabled: () => boolean, send: (body: string) => Promise<{ status: number } | void>) {
+export function timingReporter(
+  platform: "web" | "ios" | "android",
+  enabled: () => boolean,
+  send: (body: string) => Promise<{ status: number } | void>,
+  tracing?: Tracing,
+) {
   const samples: Sample[] = [];
   let timer: ReturnType<typeof setTimeout> | undefined;
 
+  // Reserve slots before the network call. Tile bursts leave eight slots for other work.
+  let pending = 0;
+  const hasSpace = (op: Operation) => samples.length + pending < (op === "tile" || op === "frame" ? 16 : 24);
   let retryAt = 0;
   const active = () => Date.now() >= retryAt && enabled();
 
@@ -25,23 +36,45 @@ export function timingReporter(platform: "web" | "ios" | "android", enabled: () 
     }
   }
 
-  function record(operation: Operation, elapsed: number, outcome: Outcome = "ok") {
+  function record(operation: Operation, elapsed: number, outcome: Outcome = "ok", trace?: Trace) {
     if (!active() || !Number.isFinite(elapsed) || elapsed < 0 || elapsed > 300_000) return;
-    // Reserve space for non-tile operations and errors during map pans.
-    if (samples.length >= 24 || (samples.length >= 16 && outcome === "ok" && (operation === "tile" || operation === "frame"))) return;
-    samples.push({ operation, ms: Math.round(elapsed), outcome });
+    if (!trace && !hasSpace(operation)) return;
+    samples.push({ operation, ms: Math.round(elapsed), outcome, ...trace });
     timer ??= setTimeout(flush, 3000);
   }
 
-  async function measure<T>(operation: Operation, work: () => Promise<T>): Promise<T> {
+  async function measure<T>(operation: Operation, work: (request: TimedFetch) => Promise<T>): Promise<T> {
     const start = performance.now();
+    const started_ms = Date.now();
+    let trace: Trace | undefined;
+    let failed = false;
+    const request: TimedFetch = async (url, init) => {
+      if (tracing && !trace && active() && hasSpace(operation)) {
+        try {
+          if (tracing.accepts(url)) {
+            const id = () => tracing.uuid().replaceAll("-", "").toLowerCase();
+            const traceparent = `00-${id()}-${id().slice(-16)}-01`;
+            const headers = new Headers(init?.headers);
+            headers.set("traceparent", traceparent);
+            init = { ...init, headers };
+            trace = { traceparent, started_ms };
+            pending++;
+          }
+        } catch { /* Missing platform UUID support must never block a request. */ }
+      }
+      const response = init ? await fetch(url, init) : await fetch(url);
+      failed = response.status >= 400;
+      return response;
+    };
     try {
-      const result = await work();
-      record(operation, performance.now() - start);
+      const result = await work(request);
+      record(operation, performance.now() - start, failed ? "error" : "ok", trace);
       return result;
     } catch (err) {
-      record(operation, performance.now() - start, err instanceof Error && err.name === "AbortError" ? "cancelled" : "error");
+      record(operation, performance.now() - start, err instanceof Error && err.name === "AbortError" ? "cancelled" : "error", trace);
       throw err;
+    } finally {
+      if (trace) pending--;
     }
   }
 

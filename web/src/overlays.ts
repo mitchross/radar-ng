@@ -1,3 +1,4 @@
+import { timedFetch } from "./timings";
 /**
  * Vector overlays drawn above the radar: SPC severe outlook areas, NWS warning
  * polygons, tracked storm cells, lightning and tropical cyclones. Each keeps its last payload so a map
@@ -444,7 +445,7 @@ export class Overlays {
     const url = { watches: "/api/spc/watches", discussions: "/api/spc/discussions", outlook: "/api/outlooks?day=1", warnings: "/api/alerts/map", storms: "/api/storms", lightning: "/api/lightning", tropical: "/api/tropical" }[id];
     let fc: FC;
     try {
-      const res = await fetch(url);
+      const res = await timedFetch(url);
       if (this.replay) return;
       if (!res.ok) return;
       fc = (await res.json()) as FC;

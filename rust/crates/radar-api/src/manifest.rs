@@ -101,7 +101,10 @@ pub async fn cached_manifest(state: &AppState) -> Result<Arc<ManifestSnapshot>, 
     state
         .manifest
         .try_get_with((), async {
-            let value = build_manifest(state).await.map_err(|_| ())?;
+            let value =
+                crate::traces::dependency("Read manifest", build_manifest(state), Result::is_err)
+                    .await
+                    .map_err(|_| ())?;
             let value = crate::satellite::with_layer(state, value).await;
             let value = crate::north_america_radar::with_layers(state, value).await;
             let encoded = respond::encode(&value);
@@ -123,10 +126,13 @@ pub async fn get_manifest(State(state): State<AppState>, headers: HeaderMap) -> 
         .counters
         .manifest_requests_total
         .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let snap = match cached_manifest(&state).await {
-        Ok(s) => s,
-        Err(resp) => return resp,
-    };
+    let snap =
+        match crate::traces::dependency("Manifest cache", cached_manifest(&state), Result::is_err)
+            .await
+        {
+            Ok(s) => s,
+            Err(resp) => return resp,
+        };
     let inm = headers
         .get(header::IF_NONE_MATCH)
         .and_then(|v| v.to_str().ok());

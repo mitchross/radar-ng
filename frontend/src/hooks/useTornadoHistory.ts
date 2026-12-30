@@ -1,3 +1,4 @@
+import { timings } from "../lib/timings";
 import { useQuery } from "@tanstack/react-query";
 import {
   tornadoHistoryPath,
@@ -11,7 +12,7 @@ async function fetchTornadoHistory(
   minEf: number,
   signal?: AbortSignal,
 ): Promise<TornadoHistoryResponse> {
-  const res = await fetch(`${serverUrl}${tornadoHistoryPath(bounds, minEf)}`, { signal });
+  const res = await timings.measure("other", request => request(`${serverUrl}${tornadoHistoryPath(bounds, minEf)}`, { signal }));
   if (!res.ok) throw new Error(`tornado-tracks: ${res.status}`);
   return (await res.json()) as TornadoHistoryResponse;
 }

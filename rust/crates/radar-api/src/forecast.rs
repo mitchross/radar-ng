@@ -227,15 +227,19 @@ pub async fn forecast_lookup_model(
         return Err(ForecastError::OutOfRange);
     }
     let (glat, glon, key) = model_cache_key(lat, lon, model);
-    let entry = state
-        .forecast_cache
-        .entry(key)
-        .or_try_insert_with(fetch(state, glat, glon, model))
-        .await
-        .map_err(|e| match &*e {
-            ForecastError::NoData(body) => ForecastError::NoData(body.clone()),
-            _ => ForecastError::Upstream,
-        })?;
+    let entry = crate::traces::dependency(
+        "Forecast cache",
+        state
+            .forecast_cache
+            .entry(key)
+            .or_try_insert_with(fetch(state, glat, glon, model)),
+        Result::is_err,
+    )
+    .await
+    .map_err(|e| match &*e {
+        ForecastError::NoData(body) => ForecastError::NoData(body.clone()),
+        _ => ForecastError::Upstream,
+    })?;
     if !entry.is_fresh() {
         state
             .metrics
@@ -270,6 +274,7 @@ async fn fetch(
         query.push(("models", m.into()));
     }
     let fetched = upstream::get(
+        "Open-Meteo forecast",
         &state.http,
         &state.config.open_meteo_base,
         &query,

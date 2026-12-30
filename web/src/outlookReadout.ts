@@ -1,3 +1,4 @@
+import { timedFetch } from "./timings";
 import type { FeatureCollection } from "geojson";
 import { outlookDays } from "./shared/spc";
 import { escapeHtml } from "./html";
@@ -9,7 +10,7 @@ export async function loadOutlooks() {
     const hit = cache.get(day);
     if (hit && Date.now() - hit.at < 600_000) return hit.data;
     try {
-      const res = await fetch(`/api/outlooks?day=${day}`, { signal: AbortSignal.timeout(10_000) });
+      const res = await timedFetch(`/api/outlooks?day=${day}`, { signal: AbortSignal.timeout(10_000) });
       if (!res.ok) return null;
       const data = await res.json() as FeatureCollection;
       if (!Array.isArray(data.features)) return null;

@@ -9,7 +9,7 @@ import type { Map as MLMap, StyleSpecification } from "maplibre-gl";
 import workerUrl from "maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url";
 import "maplibre-gl/dist/maplibre-gl.css";
 import "./style.css";
-import { timings } from "./timings";
+import { timedFetch, timings } from "./timings";
 import { ANALYTICS_AVAILABLE, analyticsEnabled, initAnalytics, setAnalyticsEnabled, startReplay, track } from "./analytics";
 import { buildFrames, forecastJumps, lessCertain, modelDetail, forecastLine, forecastTitle, hourFrames, isForecastSource, longZoomLabel, nowIndex, offsetLabel, playbackSequence, refreshKeepTime, sameFrames, type Frame, type Manifest, type Zoom } from "./frames";
 import { escapeHtml } from "./html";
@@ -303,7 +303,11 @@ const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as 
 // ---------- map ----------
 
 async function loadStyle(id: MapStyleId): Promise<StyleSpecification> {
-  const res = await fetch(MAP_STYLES[id].url);
+  return timings.measure("style", request => readStyle(id, request));
+}
+
+async function readStyle(id: MapStyleId, request: import("./shared/timings").TimedFetch): Promise<StyleSpecification> {
+  const res = await request(MAP_STYLES[id].url);
   if (!res.ok) throw new Error(`${MAP_STYLES[id].url}: ${res.status}`);
   const style = (await res.json()) as StyleSpecification & { glyphs?: string; sprite?: string };
   // The bundled styles use server-relative paths; MapLibre needs absolute URLs.
@@ -906,7 +910,7 @@ async function syncTornadoHistory(force = false) {
   const signal = tornadoAbort.signal;
   tornadoLastUrl = url;
   try {
-    const res = await fetch(url, { signal });
+    const res = await timedFetch(url, { signal });
     if (!res.ok || signal.aborted) return;
     const fc = (await res.json()) as TornadoHistoryResponse;
     if (signal.aborted || !state.tornadoHistory || replaying()) return;
@@ -1649,7 +1653,7 @@ async function renderNormals(fc: Forecast, lat: number, lon: number) {
   if (!key || normalsCache.has(key)) return;
   // 503 (not built yet) and errors are not cached; 404 (no normal here) is.
   try {
-    const res = await fetch(key);
+    const res = await timedFetch(key);
     if (res.ok) setBounded(normalsCache, key, parseNormals(await res.json()));
     else if (res.status === 404) setBounded(normalsCache, key, null);
   } catch {
@@ -1691,8 +1695,8 @@ async function renderSnowSpot(fc: Forecast, lat: number, lon: number) {
   if (spot === undefined) {
     // A failed call is not cached: the next forecast refresh tries again.
     try {
-      const { value, size } = await timings.measure("snow", async () => {
-        const res = await fetch(path);
+      const { value, size } = await timings.measure("snow", async request => {
+        const res = await request(path);
         if (!res.ok) throw new Error(`snow spot ${res.status}`);
         const text = await res.text();
         return { value: text ? parseSnowSpot(JSON.parse(text)) : null, size: text.length };
@@ -1724,7 +1728,7 @@ async function renderWhiteChristmas(fc: Forecast, lat: number, lon: number) {
   const path = whiteChristmasPath(lat, lon);
   if (!inWhiteChristmasSeason(wallClock(Date.now(), fc.utc_offset_seconds).dateKey) || wxmasNearest.has(path)) return;
   try {
-    const res = await fetch(path);
+    const res = await timedFetch(path);
     if (!res.ok) return;
     setBounded(wxmasNearest, path, parseNearestStation(await res.json()));
   } catch {
@@ -1744,7 +1748,7 @@ async function toggleWhiteChristmasDots() {
   else {
     try {
       if (!wxmasStations) {
-        const res = await fetch(WHITE_CHRISTMAS_STATIONS_PATH);
+        const res = await timedFetch(WHITE_CHRISTMAS_STATIONS_PATH);
         if (!res.ok) throw new Error(String(res.status));
         wxmasStations = (await res.json()) as FeatureCollection;
       }
@@ -1800,7 +1804,7 @@ async function renderSkyTonight(fc: Forecast, lat: number, lon: number) {
   const key = skyKey(lat, lon);
   if (!skyReports.has(key)) {
     try {
-      const res = await fetch(skyShared.skyTonightPath(lat, lon));
+      const res = await timedFetch(skyShared.skyTonightPath(lat, lon));
       setBounded(skyReports, key, res.ok ? skyShared.parseSkyTonight(await res.json()) : null);
     } catch {
       setBounded(skyReports, key, null);
@@ -3119,7 +3123,7 @@ async function boot() {
   if (map) {
     try {
       const start = performance.now();
-      const style = await timings.measure("style", () => loadStyle(state.mapStyle));
+      const style = await loadStyle(state.mapStyle);
       map.once("load", () => timings.record("map", performance.now() - start));
       map.setStyle(style);
     } catch (err) {

@@ -282,3 +282,139 @@ async fn performance_accepts_only_bounded_timings_and_never_relays_them() {
     }
     assert!(seen.lock().unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn traced_request_links_client_route_cache_and_dependency_without_raw_inputs() {
+    let dir = tempfile::tempdir().unwrap();
+    let (base, seen) = collector(StatusCode::OK).await;
+    let server = app(&dir, |c| {
+        c.open_meteo_base = format!("{base}/private-weather-url");
+        c.otlp_upstream = base;
+        c.telemetry_token = "required".into();
+    });
+    let id = "00112233445566778899aabbccddeeff";
+    let parent = "0123456789abcdef";
+    let header = format!("00-{id}-{parent}-01");
+    let req = Request::builder()
+        .uri("/api/forecast/42.1234/17.4567?source=private")
+        .header("traceparent", &header)
+        .body(Body::empty())
+        .unwrap();
+    // The mock has no forecast route. Its 404 makes the API return 502.
+    assert_eq!(status(&server, req).await.0, StatusCode::BAD_GATEWAY);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis();
+    let timing = serde_json::json!({"platform":"android","samples":[{"operation":"forecast","ms":250,
+        "outcome":"error","started_ms":now-250,"traceparent":header}]});
+    let report = Request::builder()
+        .method("POST")
+        .uri("/api/performance")
+        .header(header::CONTENT_TYPE, "application/json")
+        .header("traceparent", &header)
+        .body(Body::from(timing.to_string()))
+        .unwrap();
+    assert_eq!(status(&server, report).await.0, StatusCode::NO_CONTENT);
+
+    let spans = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let mut spans = std::collections::HashMap::new();
+            for (path, _, bytes) in seen.lock().unwrap().iter() {
+                assert_eq!(path, "/v1/traces");
+                let payload = std::str::from_utf8(bytes).unwrap();
+                for field in [
+                    "private",
+                    "42.1234",
+                    "17.4567",
+                    "required",
+                    "/api/performance",
+                ] {
+                    assert!(!payload.contains(field));
+                }
+                let data: serde_json::Value = serde_json::from_slice(bytes).unwrap();
+                for resource in data["resourceSpans"].as_array().unwrap() {
+                    let service = &resource["resource"]["attributes"][0]["value"]["stringValue"];
+                    for span in resource["scopeSpans"][0]["spans"].as_array().unwrap() {
+                        let name = span["name"].as_str().unwrap();
+                        assert_eq!(
+                            service,
+                            if name == "forecast" {
+                                "radar-ng-mobile"
+                            } else {
+                                "radar-ng-api"
+                            }
+                        );
+                        assert_eq!(span["traceId"], id);
+                        assert_eq!(span["status"]["code"], 2);
+                        spans.insert(name.to_string(), span.clone());
+                    }
+                }
+            }
+            if spans.len() >= 4 {
+                break spans;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(spans.len(), 4);
+    assert_eq!(spans["forecast"]["spanId"], parent);
+    assert!(spans["forecast"].get("parentSpanId").is_none());
+    for pair in [
+        "forecast",
+        "/api/forecast/{lat}/{lon}",
+        "Forecast cache",
+        "Open-Meteo forecast",
+    ]
+    .windows(2)
+    {
+        assert_eq!(spans[pair[1]]["parentSpanId"], spans[pair[0]]["spanId"]);
+    }
+}
+
+#[tokio::test]
+async fn trace_budget_limits_static_requests_and_skips_rate_limited_api_calls() {
+    let dir = tempfile::tempdir().unwrap();
+    let (base, seen) = collector(StatusCode::OK).await;
+    let server = app(&dir, |c| {
+        c.otlp_upstream = base;
+        c.rate_limit_rps = 0.0;
+        c.rate_limit_burst = 1.0;
+    });
+    let request = |uri: &str, trace: bool| {
+        let mut request = Request::builder().uri(uri);
+        if trace {
+            request = request.header(
+                "traceparent",
+                "00-00112233445566778899aabbccddeeff-0123456789abcdef-01",
+            );
+        }
+        request.body(Body::empty()).unwrap()
+    };
+    assert_eq!(
+        status(&server, request("/api/palettes", false)).await.0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        status(&server, request("/api/palettes", true)).await.0,
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    for _ in 0..2 {
+        assert_eq!(
+            status(&server, request("/tiles/missing.png", true)).await.0,
+            StatusCode::NOT_FOUND
+        );
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(350)).await;
+    let calls = seen.lock().unwrap();
+    let body = calls
+        .iter()
+        .map(|(_, _, b)| std::str::from_utf8(b).unwrap())
+        .collect::<String>();
+    assert!(!body.contains("palettes"));
+    assert!(!body.contains("missing.png"));
+    assert!(body.contains("/tiles/{*path}"), "{body}");
+    assert_eq!(body.matches("\"kind\":2").count(), 1, "{body}");
+}

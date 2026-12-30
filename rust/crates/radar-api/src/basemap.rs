@@ -605,7 +605,11 @@ impl S3TileCache {
         rel: &str,
         query: Option<&str>,
     ) -> Response {
-        match self.lookup(s3, rel, query).await {
+        match crate::traces::dependency("Tile lookup", self.lookup(s3, rel, query), |v| {
+            matches!(v, TileLookup::BadGateway)
+        })
+        .await
+        {
             TileLookup::Png { bytes, cc } => png_tile(bytes, cc),
             TileLookup::EmptyInCompletePyramid { cc } => empty_tile_with(cc),
             TileLookup::NotFound => StatusCode::NOT_FOUND.into_response(),
@@ -714,7 +718,10 @@ pub(crate) fn static_router(
                 && !query
                     .as_deref()
                     .is_some_and(|q| q.split('&').any(|p| p.starts_with("v=")));
-            let mut resp = serve.oneshot(req).await?.into_response();
+            let mut resp =
+                crate::traces::dependency("Static file", serve.oneshot(req), Result::is_err)
+                    .await?
+                    .into_response();
             if resp.status() == StatusCode::NOT_FOUND
                 && in_complete_pyramid(&complete_cache, &root, &rel).await
             {
@@ -863,7 +870,15 @@ pub async fn get_imagery(
         "{}{}/{zoom}/{y}/{x}",
         state.config.usgs_imagery_base, USGS_TILE_PATH
     );
-    let fetched = upstream::get(&state.http, &url, &[], &[], Duration::from_secs(30)).await;
+    let fetched = upstream::get(
+        "Basemap imagery",
+        &state.http,
+        &url,
+        &[],
+        &[],
+        Duration::from_secs(30),
+    )
+    .await;
     match fetched {
         Ok(f) if f.is_success() => {
             let forwarded = forwarded_headers(&f.headers);
@@ -1169,7 +1184,7 @@ pub async fn get_vector_tile(
         return respond::caddy_error(StatusCode::SERVICE_UNAVAILABLE);
     };
     let encoding = reader.get_header().tile_compression.content_encoding();
-    match reader.get_tile(coord).await {
+    match crate::traces::dependency("PMTiles read", reader.get_tile(coord), Result::is_err).await {
         Ok(Some(data)) => {
             let mut headers = HeaderMap::new();
             headers.insert(
@@ -1225,7 +1240,16 @@ async fn proxy_vector_tile(state: &AppState, z: u8, x: u32, y: u32) -> Response 
             .build()
             .unwrap_or_else(|_| state.http.clone())
     });
-    let fetched = match upstream::get(client, &url, &[], &[], Duration::from_secs(15)).await {
+    let fetched = match upstream::get(
+        "Basemap vector tile",
+        client,
+        &url,
+        &[],
+        &[],
+        Duration::from_secs(15),
+    )
+    .await
+    {
         Ok(f) => f,
         Err(err) => {
             tracing::warn!("basemap tile proxy to {url} failed: {err}");

@@ -47,6 +47,7 @@ mod state;
 mod telemetry;
 mod tides;
 mod tornado_history;
+mod traces;
 mod upstream;
 mod web;
 mod wind;

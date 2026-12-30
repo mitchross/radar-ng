@@ -313,6 +313,7 @@ async fn refresh_domain(state: AppState, src: Source) {
                 ("layer", ECCC_LAYER.into()),
             ];
             let Ok(fetched) = upstream::get(
+                "Radar mosaic",
                 &state.http,
                 &state.config.eccc_geomet_url,
                 &query,
@@ -347,7 +348,8 @@ async fn refresh_domain(state: AppState, src: Source) {
                 format_time(start),
                 format_time(end),
             );
-            let Ok(fetched) = upstream::get(&state.http, &url, &[], &[], DOMAIN_TIMEOUT).await
+            let Ok(fetched) =
+                upstream::get("Radar mosaic", &state.http, &url, &[], &[], DOMAIN_TIMEOUT).await
             else {
                 return;
             };
@@ -453,7 +455,7 @@ pub async fn get_radar_na_tile(
             ("transparent", "true".into()),
             ("time", time),
         ];
-        let fetched = upstream::get(&http, &url, &query, &[], TILE_TIMEOUT)
+        let fetched = upstream::get("Radar mosaic", &http, &url, &query, &[], TILE_TIMEOUT)
             .await
             .map_err(|_| TileError::BadGateway)?;
         if !fetched.is_success() {
@@ -491,7 +493,7 @@ pub async fn get_precip_sat_tile(
     );
     let http = state.http.clone();
     fetch_cached_tile(&state, key, async move {
-        let fetched = upstream::get(&http, &url, &[], &[], TILE_TIMEOUT)
+        let fetched = upstream::get("Radar mosaic", &http, &url, &[], &[], TILE_TIMEOUT)
             .await
             .map_err(|_| TileError::BadGateway)?;
         if !fetched.is_success() {

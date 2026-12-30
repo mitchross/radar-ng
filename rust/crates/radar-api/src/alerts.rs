@@ -215,7 +215,7 @@ async fn fetch_nws(
         ("User-Agent", state.config.nws_user_agent.as_str()),
         ("Accept", "application/geo+json"),
     ];
-    let fetched = upstream::get(&state.http, url, query, &headers, timeout)
+    let fetched = upstream::get("NWS alerts", &state.http, url, query, &headers, timeout)
         .await
         .map_err(|_| ())?;
     if fetched.status == StatusCode::NOT_FOUND {
@@ -348,6 +348,7 @@ async fn fetch_eccc(state: &AppState) -> Option<Value> {
         ("Accept", "application/geo+json, application/json"),
     ];
     let fetched = upstream::get(
+        "ECCC alerts",
         &state.http,
         &state.config.eccc_alerts_url,
         &[],

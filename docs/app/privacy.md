@@ -54,7 +54,7 @@ device, where it never leaves the app except through the two paths above.
 | " | `GET /api/reverse-geocode?lat&lon` | 3 dp | place label for the device position; the server asks the self-hosted Photon |
 | " | `GET /basemap/imagery/{z}/{x}/{y}.jpg`, or the self-hosted VersaTiles host's `/imagery/...` in release builds | none, z/x/y reveals the viewed area | satellite imagery; the server fetches public-domain USGS tiles |
 | Apple, via `MKDirections` (**CarPlay build only**) | route request with `MKMapItem(location:)` | **full precision** | turn-by-turn routing |
-| Build default stack | `POST /api/performance` | none | platform, operation group, elapsed milliseconds and outcome |
+| Build default stack | `POST /api/performance` | none | platform, operation group, elapsed milliseconds, outcome and optional request trace context with start time |
 | Your stack, `POST /api/telemetry/v1/{traces,logs}` (opt-in, off by default; the server forwards to its own collector) | traces and logs | none, location-shaped attributes are stripped by `src/lib/telemetryPrivacy.ts` | diagnostics |
 
 Notably **not** sent anywhere: the device's position is never included in telemetry, never written
@@ -128,10 +128,13 @@ or ZFS snapshots that retain deleted chunks past Loki's 24 h.
 The app has no analytics SDK, no crash reporter and no advertising SDK.
 Production mobile builds send timing samples by default while using the build's default stack.
 Disable them with `EXPO_PUBLIC_PERFORMANCE_ENABLED=0`.
-The reports exclude coordinates, URLs, identifiers and exception text. The stack logs accepted samples under the same retention policy as API logs.
+The reports exclude coordinates, URLs, device and session identifiers, and exception text.
+For traced requests, a random per-request ID links the start time and duration to the API route and dependency timings.
+The server exports these spans to the configured collector. The stack logs accepted samples under the same retention policy as API logs.
+The trace ID can link a timing to the corresponding access log, which can include the rounded position described above.
 The web build reports timings to the same origin and respects Do Not Track and the analytics preference.
 
-Full OpenTelemetry export is opt-in and
+Additional SDK diagnostics are opt-in and
 inert unless `EXPO_PUBLIC_TELEMETRY_ENABLED=1` is set at build time, and then goes only to the
 app's own stack, which relays it to its collector when `OTLP_UPSTREAM` is set.
 
@@ -148,7 +151,7 @@ Privacy labels for the submitted build (default server = first-party):
   linkage. *If the executor round alerts to 2 decimals, drop this row.*
 - **Identifiers.** None collected by the app. The server sees source IPs in access logs (§4.1); do
   not declare an identifier unless the logs begin feeding an account or an ad system.
-- **Diagnostics.** Performance data by default. Detailed traces and logs require `EXPO_PUBLIC_TELEMETRY_ENABLED=1`.
+- **Diagnostics.** Performance data by default. Additional SDK spans and logs require `EXPO_PUBLIC_TELEMETRY_ENABLED=1`.
 - **Tracking.** No. Nothing is used to track across apps or websites, and the app contacts no third
   party at runtime.
 - **Privacy policy URL.** Required for the location rows and **not yet present** in `app.json`.

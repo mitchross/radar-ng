@@ -61,6 +61,7 @@ async fn text(state: &AppState, path: &str) -> anyhow::Result<Option<String>> {
         path
     );
     let fetched = upstream::get(
+        "SPC products",
         &state.http,
         &url,
         &[],

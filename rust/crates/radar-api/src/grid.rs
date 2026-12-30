@@ -279,14 +279,15 @@ pub async fn inspect_point(
     };
     let dir = state.config.grid_dir.clone();
     let state_dir = state.config.state_dir.clone();
-    let body = tokio::task::spawn_blocking(move || {
+    let read = tokio::task::spawn_blocking(move || {
         let mut body = sample_point(&dir, &layer, &timestamp, lat, lon, None);
         add_ice_class(&mut body, &dir, &layer, &timestamp, lat, lon);
         add_star_seeing(&mut body, &state_dir, &layer, &timestamp, lat, lon);
         body
-    })
-    .await
-    .unwrap_or_else(|_| json!({ "ok": false, "reason": "read_error" }));
+    });
+    let body = crate::traces::dependency("Sample grid", read, Result::is_err)
+        .await
+        .unwrap_or_else(|_| json!({ "ok": false, "reason": "read_error" }));
     respond::json(StatusCode::OK, &body, None).into_response()
 }
 

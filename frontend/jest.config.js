@@ -11,6 +11,7 @@ const unit = {
   modulePaths: ["<rootDir>/node_modules"],
   moduleNameMapper: {
     "^@/(.*)$": "<rootDir>/src/$1",
+    "^expo$": "<rootDir>/test-mocks/expo.ts",
     "^expo-constants$": "<rootDir>/test-mocks/expo-constants.ts",
     "^react-native$": "<rootDir>/test-mocks/react-native.ts",
   },
