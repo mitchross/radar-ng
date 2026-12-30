@@ -38,6 +38,7 @@ links to the guide for it.
 | See how the pieces fit together | [reference/architecture.md](reference/architecture.md) |
 | Debug a running stack | [reference/debug-harness.md](reference/debug-harness.md) |
 | Understand packed data tiles | [reference/packed-tiles.md](reference/packed-tiles.md) |
+| Serve RainViewer-compatible radar tiles | [reference/rainviewer-compat.md](reference/rainviewer-compat.md) |
 | Load-test it | [reference/capacity-acceptance.md](reference/capacity-acceptance.md) · [../load/README.md](../load/README.md) |
 | Check data-source licenses and terms | [reference/third-party-terms.md](reference/third-party-terms.md) |
 | Read the product principles | [reference/north-star.md](reference/north-star.md) |

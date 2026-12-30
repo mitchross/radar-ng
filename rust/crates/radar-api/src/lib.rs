@@ -35,6 +35,7 @@ mod palettes;
 mod params;
 mod places;
 mod prefetch;
+mod rainviewer;
 mod ratelimit;
 mod replays;
 mod respond;
@@ -98,12 +99,14 @@ pub fn router(state: AppState) -> Router {
     let statics = basemap::static_router(
         state.config.tile_dir.clone(),
         state.config.basemap_root.clone(),
+        state.tiles.clone(),
     )
     .layer(from_fn(basemap::static_error_override));
     Router::new()
         .merge(api)
         .merge(level2)
         .merge(telemetry)
+        .merge(rainviewer::tile_router())
         .merge(statics)
         .fallback(edge::unmatched)
         .layer(from_fn_with_state(state.clone(), edge::edge))

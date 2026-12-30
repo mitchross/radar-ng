@@ -112,6 +112,8 @@ pub struct Inner {
     pub storm_cfg: StormConfig,
     /// Nowcast skill-log settings.
     pub skill_cfg: SkillConfig,
+    /// Shared tile reader/cache used by `/tiles/*` and RainViewer compatibility routes.
+    pub(crate) tiles: crate::basemap::TileFetcher,
     /// Single-entry manifest snapshot (TTL `MANIFEST_TTL`). Concurrent misses share one read.
     pub manifest: AsyncCache<(), Arc<ManifestSnapshot>>,
     /// Last successfully read manifest, served when a read fails.
@@ -276,8 +278,10 @@ impl AppState {
             .time_to_live(Duration::from_secs(6 * 3600))
             .build();
         let web = crate::web::WebLane::from_config(&config)?;
+        let tiles = crate::basemap::TileFetcher::new(config.tile_dir.clone());
         let inner = Inner {
             web,
+            tiles,
             limiter: Mutex::new(RateLimiter::new(
                 config.rate_limit_rps,
                 config.rate_limit_burst,

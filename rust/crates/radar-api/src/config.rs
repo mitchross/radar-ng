@@ -161,6 +161,9 @@ pub struct Config {
     /// `TRUSTED_PROXIES` (new): extra comma-separated IPs or CIDRs trusted for `X-Forwarded-For`,
     /// in addition to the private ranges and loopback.
     pub trusted_proxies_extra: String,
+    /// `RAINVIEWER_PUBLIC_HOST`: optional absolute origin (e.g. `https://radar.example.com`) returned
+    /// in `/public/weather-maps.json`. When unset, derived from forwarded/host headers.
+    pub rainviewer_public_host: Option<String>,
     /// `OTLP_UPSTREAM`: OTLP/HTTP collector base for `/api/telemetry/v1/*`. Empty turns the relay off.
     pub otlp_upstream: String,
     /// `TELEMETRY_TOKEN`: bearer token the relay requires when set. Default empty (no token).
@@ -310,6 +313,13 @@ impl Config {
                 "https://api.weather.gc.ca/collections/weather-alerts/items?f=json&limit=2000",
             ),
             trusted_proxies_extra: str_var("TRUSTED_PROXIES", ""),
+            rainviewer_public_host: Some(
+                str_var("RAINVIEWER_PUBLIC_HOST", "")
+                    .trim()
+                    .trim_end_matches('/')
+                    .to_string(),
+            )
+            .filter(|v| !v.is_empty()),
             otlp_upstream: str_var("OTLP_UPSTREAM", "")
                 .trim()
                 .trim_end_matches('/')
@@ -391,6 +401,7 @@ impl Config {
             eccc_alerts_enabled: false,
             eccc_alerts_url: String::new(),
             trusted_proxies_extra: String::new(),
+            rainviewer_public_host: None,
             otlp_upstream: String::new(),
             telemetry_token: String::new(),
             telemetry_rate_per_min: 60.0,
