@@ -24,8 +24,12 @@ ok() { printf 'PASS  %s\n' "$*"; }
 bad() { printf 'FAIL  %s\n' "$*"; [ -z "${GITHUB_ACTIONS:-}" ] || echo "::error title=live-noaa::$*"; fail=1; }
 trap '[ -z "${GITHUB_ACTIONS:-}" ] || echo "::error title=live-noaa::line $LINENO: $BASH_COMMAND exited $?"' ERR
 
-(cd "$ROOT" && cargo build --release --locked -p radar --bin radar -p radar-bench --bin noaa_dump)
-BIN="$ROOT/target/release"
+if [[ -n "${RADAR_CHECK_BIN:-}" ]]; then
+  BIN=$RADAR_CHECK_BIN
+else
+  (cd "$ROOT" && cargo build --release --locked -p radar --bin radar -p radar-bench --bin noaa_dump)
+  BIN="$ROOT/target/release"
+fi
 
 "$BIN/noaa_dump" fetch --cache "$CACHE" --json "$WORK/fetch.json"
 mrms=$(jq -r '.mrms.file // empty' "$WORK/fetch.json")
