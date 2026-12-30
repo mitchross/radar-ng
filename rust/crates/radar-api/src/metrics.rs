@@ -48,10 +48,14 @@ pub struct Counters {
     pub nowcast_point_cache_hits_total: AtomicU64,
     /// `rate_limited_requests_total`.
     pub rate_limited_requests_total: AtomicU64,
+    /// `rainviewer_requests_total`.
+    pub rainviewer_requests_total: AtomicU64,
+    /// `rainviewer_tile_bytes_total`.
+    pub rainviewer_tile_bytes_total: AtomicU64,
 }
 
 impl Counters {
-    fn named(&self) -> [(&'static str, u64); 7] {
+    fn named(&self) -> [(&'static str, u64); 9] {
         [
             (
                 "forecast_requests_total",
@@ -80,6 +84,14 @@ impl Counters {
             (
                 "rate_limited_requests_total",
                 self.rate_limited_requests_total.load(Ordering::Relaxed),
+            ),
+            (
+                "rainviewer_requests_total",
+                self.rainviewer_requests_total.load(Ordering::Relaxed),
+            ),
+            (
+                "rainviewer_tile_bytes_total",
+                self.rainviewer_tile_bytes_total.load(Ordering::Relaxed),
             ),
         ]
     }
