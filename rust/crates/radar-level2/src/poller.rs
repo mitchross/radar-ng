@@ -21,6 +21,11 @@ use std::{
 pub const BACKOFF_MAX_S: u64 = 120;
 /// Seconds between pool passes.
 pub const POLL_INTERVAL_S: u64 = 10;
+/// Env var controlling how long `Poller::from_env` waits for a decode slot before skipping.
+pub const DECODE_WAIT_MS_ENV: &str = "LEVEL2_DECODE_WAIT_MS";
+const DEFAULT_DECODE_WAIT_MS: i64 = 15_000;
+const MAX_DECODE_WAIT_MS: i64 = 60_000;
+const DECODE_POLL_STEP: Duration = Duration::from_millis(250);
 /// Objects deleted per eviction call, so a huge station cannot hold the tick open.
 const DELETE_BATCH: usize = 500;
 
@@ -67,6 +72,7 @@ pub struct Poller {
     instance: String,
     ready: tokio::sync::OnceCell<()>,
     tick_seq: AtomicUsize,
+    decode_wait: Duration,
 }
 
 fn required(name: &str) -> Result<String> {
@@ -89,7 +95,25 @@ impl Poller {
             instance: uuid::Uuid::new_v4().simple().to_string(),
             ready: tokio::sync::OnceCell::new(),
             tick_seq: AtomicUsize::new(0),
+            decode_wait: Duration::ZERO,
         })
+    }
+
+    /// Sets how long `poll` waits for a decode slot before returning `decode_saturated`.
+    pub fn with_decode_wait(mut self, wait: Duration) -> Self {
+        self.decode_wait = wait;
+        self
+    }
+
+    /// Parses `LEVEL2_DECODE_WAIT_MS` (default 15 s, max 60 s).
+    pub fn decode_wait_from_env() -> Result<Duration> {
+        let ms = radar_core::env::int_var(
+            DECODE_WAIT_MS_ENV,
+            DEFAULT_DECODE_WAIT_MS,
+            0,
+            MAX_DECODE_WAIT_MS,
+        )?;
+        Ok(Duration::from_millis(ms as u64))
     }
 
     /// Swaps the NOAA client, for failure fixtures.
@@ -112,12 +136,13 @@ impl Poller {
                 .with_secret_access_key(required("LEVEL2_S3_SECRET_KEY")?)
                 .build()?,
         );
-        Self::new(
+        Ok(Self::new(
             required("LEVEL2_PG_URL")?,
             std::env::var("LEVEL2_PG_SCHEMA").unwrap_or_else(|_| "level2_numeric".into()),
             store,
             required("LEVEL2_OBJECT_PREFIX")?,
-        )
+        )?
+        .with_decode_wait(Self::decode_wait_from_env()?))
     }
 
     async fn pool(&self) -> Result<Pool> {
@@ -177,16 +202,23 @@ impl Poller {
             return Ok(PollOutcome::skipped("not_claimable"));
         }
         let mut leases = LeaseGuard::new(&self.url, &self.schema, station);
-        let permit = match pool.decode().await? {
-            Some(p) => p,
-            None => {
-                leases.release(&pool).await?;
-                metrics::incr(
-                    "radar_level2_poll_skipped_total",
-                    &[("reason", "decode_saturated")],
-                );
-                return Ok(PollOutcome::skipped("decode_saturated"));
+        let permit = loop {
+            if let Some(p) = pool.decode().await? {
+                break Some(p);
             }
+            if asked.elapsed() >= self.decode_wait {
+                break None;
+            }
+            let remaining = self.decode_wait.saturating_sub(asked.elapsed());
+            tokio::time::sleep(DECODE_POLL_STEP.min(remaining)).await;
+        };
+        let Some(permit) = permit else {
+            leases.release(&pool).await?;
+            metrics::incr(
+                "radar_level2_poll_skipped_total",
+                &[("reason", "decode_saturated")],
+            );
+            return Ok(PollOutcome::skipped("decode_saturated"));
         };
         leases.set_permit(permit);
         metrics::observe("radar_level2_permit_wait_seconds", asked.elapsed());

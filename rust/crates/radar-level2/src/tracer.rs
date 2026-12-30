@@ -226,8 +226,9 @@ pub(crate) async fn trace(
     };
     let now = Utc::now();
     if let Some(a) = &mut acquired {
+        a.sweeps.sort_by_key(|s| s.sweep.scan_end);
         a.sweeps.retain(|s| {
-            if health.complete_low_sweep(s.scan_end, now).is_err() {
+            if health.complete_low_sweep(s.sweep.scan_end, now).is_err() {
                 health.processing_failure = Some("future_low_sweep".into());
                 false
             } else {
@@ -259,8 +260,9 @@ pub(crate) async fn trace(
             json!({"status":"fallback","reason":"no_verified_artifact","health":report,"clocks":health}),
         );
     };
-    acquired.sweeps.sort_by_key(|s| s.scan_end);
-    let sweep = acquired.sweeps.pop().context("no complete low sweep")?;
+    acquired.sweeps.sort_by_key(|s| s.sweep.scan_end);
+    let acquired_sweep = acquired.sweeps.pop().context("no complete low sweep")?;
+    let sweep = acquired_sweep.sweep;
     ensure_fresh(sweep.scan_end, Utc::now())?;
     let decoded_site = sweep.site.context("missing station geometry")?;
     let catalogue = pool.catalogue().await?.unwrap_or(Catalogue::snapshot()?);
@@ -277,12 +279,12 @@ pub(crate) async fn trace(
         ) <= 1500.0,
         "decoded station geometry disagrees with catalogue"
     );
-    let arrived = acquired.arrived;
-    let archive = acquired
+    let arrived = acquired_sweep.arrived;
+    let archive = acquired_sweep
         .sources
         .iter()
         .any(|s| s.bucket == "unidata-nexrad-level2");
-    let artifact = Artifact::build(&sweep, acquired.sources, namespace)?;
+    let artifact = Artifact::build(&sweep, acquired_sweep.sources, namespace)?;
     if let Some((end, identity, key)) = latest
         && sweep.scan_end == end
     {
@@ -443,9 +445,12 @@ async fn acquire(
         if report.eligible && after.is_some() {
             return Ok(None);
         }
-        // An already-stale station with a fresh archive seed and a clean live listing is offline
-        // upstream (e.g., NOAA radar maintenance); do not sleep 20 s holding a decode permit.
+        // Avoid sleeping while holding a decode permit on clean live listings; the workflow polls
+        // every 10 s and other stations can use the permit immediately.
         if !report.eligible && health.access_failure.is_none() && archives.is_some() {
+            break;
+        }
+        if after.is_some() || (live_had_groups && health.access_failure.is_none()) {
             break;
         }
         if attempt < 2 {
@@ -843,7 +848,10 @@ mod tests {
             .await?
             .context("fresh live cut")?;
         assert_eq!(acquired.sweeps.len(), 1);
-        assert_eq!(acquired.sources[0].bucket, "unidata-nexrad-level2-chunks");
+        assert_eq!(
+            acquired.sweeps[0].sources[0].bucket,
+            "unidata-nexrad-level2-chunks"
+        );
         assert_eq!(health.volume_hint, Some(500));
         {
             let requests = requests.lock().unwrap();
@@ -870,7 +878,10 @@ mod tests {
             let acquired = acquire(&feed, "KGRR", &mut stale, None)
                 .await?
                 .context("stale hint recovers")?;
-            assert_eq!(acquired.sources[0].bucket, "unidata-nexrad-level2-chunks");
+            assert_eq!(
+                acquired.sweeps[0].sources[0].bucket,
+                "unidata-nexrad-level2-chunks"
+            );
             assert_eq!(stale.volume_hint, Some(500));
             let requests = requests.lock().unwrap();
             let seed = requests

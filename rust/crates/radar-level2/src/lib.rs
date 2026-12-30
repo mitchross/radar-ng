@@ -8,6 +8,7 @@ pub mod health;
 pub mod leases;
 pub mod memstore;
 pub mod metrics;
+pub mod mosaic;
 pub mod pgstore;
 pub mod polar;
 pub mod poller;
