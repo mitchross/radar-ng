@@ -21,6 +21,9 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all -- --check
 ```
 
+Run `rust/scripts/check.sh` from the repo root for the same locked format, lint and test checks as CI.
+Keep Cargo's default target directory per worktree. Sharing it can reuse tests with paths to a removed checkout.
+
 Workflow integration tests need a Temporal server, for example the throwaway one in `deploy/`:
 
 ```sh
@@ -76,7 +79,8 @@ covers the ones operators usually set.
 |---|---|
 | `lint-test` | `cargo fmt --check`, clippy with `-D warnings`, `cargo test --workspace` (includes the replay gate) |
 | `temporal` | `radar-worker` integration tests against `deploy/temporal-dev.yml` |
-| `live-noaa` | `rust/scripts/live-noaa-check.sh` |
+| `binary` | Builds the Bookworm `radar` and `noaa_dump` executables once for both downstream checks |
+| `live-noaa` | Uses those executables via `RADAR_CHECK_BIN` in `rust/scripts/live-noaa-check.sh` |
 | `images` | all three Dockerfile targets build; image users, replay-gate label, glibc floor, probe helpers, api smoke run, Open-Meteo image contract |
 
 `rust/scripts/live-noaa-check.sh [WORK_DIR]` (default `rust/target/live-noaa`) downloads the newest

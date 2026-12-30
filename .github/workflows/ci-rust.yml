@@ -5,7 +5,7 @@ name: ci · rust
 #   lint-test   fmt, clippy -D warnings, cargo test --workspace (includes the offline Temporal replay gate)
 #   temporal    radar-worker integration tests against a throwaway Temporal server
 #   live-noaa   the newest real MRMS and HRRR files decoded and rendered (rust/scripts/live-noaa-check.sh)
-#   binary      release `radar` built once on Bookworm with a cargo cache (shared with ghcr-backend)
+#   binary      Bookworm release build of `radar` and `noaa_dump` (Cargo cache shared with ghcr-backend)
 #   images      every image target builds from that binary; glibc floor, image users, api smoke run,
 #               open-meteo contract. The api smoke run also checks the web radar it serves. The
 #               in-Docker source build runs only when the Dockerfile or toolchain changed (or on
@@ -19,6 +19,7 @@ on:
       - 'deploy/Dockerfile.dockerignore'
       - 'deploy/temporal-dev.yml'
       - '.github/workflows/ci-rust.yml'
+      - '.github/scripts/setup-protoc.sh'
   push:
     branches: [master]
     paths:
@@ -27,6 +28,7 @@ on:
       - 'deploy/Dockerfile.dockerignore'
       - 'deploy/temporal-dev.yml'
       - '.github/workflows/ci-rust.yml'
+      - '.github/scripts/setup-protoc.sh'
   workflow_dispatch: {}
 
 permissions:
@@ -39,7 +41,6 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: '0'
-  PROTOC: /usr/bin/protoc
 
 jobs:
   lint-test:
@@ -51,16 +52,15 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Install protoc
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends protobuf-compiler libprotobuf-dev
+        run: bash "$GITHUB_WORKSPACE/.github/scripts/setup-protoc.sh"
       - name: Rust toolchain (rust/rust-toolchain.toml)
         run: rustup show active-toolchain || rustup toolchain install
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: rust
           cache-workspace-crates: true
-      - run: cargo fmt --all -- --check
-      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      - run: cargo test --workspace --locked --no-fail-fast
+      - name: Format, lint and test the locked workspace
+        run: scripts/check.sh
 
   temporal:
     runs-on: ubuntu-latest
@@ -68,7 +68,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Install protoc
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends protobuf-compiler libprotobuf-dev
+        run: bash "$GITHUB_WORKSPACE/.github/scripts/setup-protoc.sh"
       - name: Rust toolchain (rust/rust-toolchain.toml)
         working-directory: rust
         run: rustup show active-toolchain || rustup toolchain install
@@ -96,21 +96,19 @@ jobs:
           ! grep -q 'skipped: TEMPORAL_TEST_ADDRESS' ../integration.log
 
   live-noaa:
+    needs: binary
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
-      - name: Install protoc
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends protobuf-compiler libprotobuf-dev
-      - name: Rust toolchain (rust/rust-toolchain.toml)
-        working-directory: rust
-        run: rustup show active-toolchain || rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/download-artifact@v8
         with:
-          workspaces: rust
-          key: live-noaa
-          cache-workspace-crates: true
-      - run: rust/scripts/live-noaa-check.sh
+          name: radar
+          path: dist
+      - name: Check live NOAA data with the image build's binaries
+        run: |
+          chmod +x dist/radar dist/noaa_dump
+          RADAR_CHECK_BIN="$GITHUB_WORKSPACE/dist" rust/scripts/live-noaa-check.sh
 
   # Same build as ghcr-backend's `binary` job, sharing its cargo cache, so PRs and master reuse
   # compiled dependencies instead of rebuilding all of them inside Docker.
@@ -120,6 +118,7 @@ jobs:
     # Bookworm glibc (2.36) matches the distroless runtime; the Ubuntu runner's glibc is newer.
     container: debian:bookworm-slim
     env:
+      PROTOC: /usr/bin/protoc
       CARGO_TERM_COLOR: never
       RUSTFLAGS: -C link-arg=-fuse-ld=lld
     defaults:
@@ -132,49 +131,43 @@ jobs:
           apt-get update
           apt-get install -y --no-install-recommends ca-certificates git zstd
       - uses: actions/checkout@v7
-      # Reuse an exact rust/** Bookworm binary from CI or a prior replay-gated release.
-      - name: Cached radar binary
+      - name: Cached NOAA and image binaries
+        id: bin
         uses: actions/cache@v6
         with:
-          path: dist/radar
-          key: radar-bin-bookworm-ci-${{ hashFiles('rust/**') }}
-          restore-keys: radar-bin-bookworm-gated-${{ hashFiles('rust/**') }}
-      - name: Check cached binary
-        id: bin
-        working-directory: /
-        run: |
-          if [ -x "$GITHUB_WORKSPACE/dist/radar" ]; then
-            echo "hit=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "hit=false" >> "$GITHUB_OUTPUT"
-          fi
+          path: |
+            dist/radar
+            dist/noaa_dump
+          key: radar-pair-bookworm-ci-${{ hashFiles('rust/**') }}
       - name: Build tools
-        if: steps.bin.outputs.hit != 'true'
+        if: steps.bin.outputs.cache-hit != 'true'
         working-directory: /
         run: |
           apt-get install -y --no-install-recommends curl gcc libc6-dev lld make pkg-config protobuf-compiler libprotobuf-dev
       # Default toolchain, not just the rust/ override: rust-cache runs `rustc -vV` from the repo root.
       - name: Rust toolchain (rust/rust-toolchain.toml)
-        if: steps.bin.outputs.hit != 'true'
+        if: steps.bin.outputs.cache-hit != 'true'
         run: |
           curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal \
             --default-toolchain "$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)"
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
       - uses: Swatinem/rust-cache@v2
-        if: steps.bin.outputs.hit != 'true'
+        if: steps.bin.outputs.cache-hit != 'true'
         with:
           workspaces: rust
           shared-key: bookworm-release
           cache-workspace-crates: true
       - name: Build radar
-        if: steps.bin.outputs.hit != 'true'
+        if: steps.bin.outputs.cache-hit != 'true'
         run: |
-          cargo build --release --locked -p radar
-          install -D -m 0755 target/release/radar ../dist/radar
+          cargo build --release --locked -p radar --bin radar -p radar-bench --bin noaa_dump
+          install -D -m 0755 -t ../dist target/release/radar target/release/noaa_dump
       - uses: actions/upload-artifact@v7
         with:
           name: radar
-          path: dist/radar
+          path: |
+            dist/radar
+            dist/noaa_dump
           retention-days: 1
           if-no-files-found: error
 
