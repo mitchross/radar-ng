@@ -27,11 +27,100 @@ const BODY_TIMEOUT: Duration = Duration::from_secs(10);
 pub const MAX_IN_FLIGHT: usize = 32;
 const NO_STORE: &str = "no-store";
 
-/// The two relay routes (both 404 while `OTLP_UPSTREAM` is unset).
+/// Both OTLP forwarding and local timing reports require an enabled telemetry stack.
 pub fn routes() -> Router<AppState> {
     Router::new()
+        .route("/api/performance", post(performance))
         .route("/api/telemetry/v1/traces", post(traces))
         .route("/api/telemetry/v1/logs", post(logs))
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Report {
+    platform: String,
+    samples: Vec<Timing>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Timing {
+    operation: String,
+    ms: u32,
+    outcome: String,
+}
+
+impl Timing {
+    fn valid(&self) -> bool {
+        self.ms <= 300_000
+            && matches!(self.outcome.as_str(), "ok" | "error" | "cancelled")
+            && matches!(
+                self.operation.as_str(),
+                "manifest"
+                    | "forecast"
+                    | "compare"
+                    | "alerts"
+                    | "nowcast"
+                    | "geocode"
+                    | "style"
+                    | "map"
+                    | "frame"
+                    | "tile"
+                    | "paint"
+                    | "wind"
+                    | "storms"
+                    | "lightning"
+                    | "inspect"
+                    | "tropical"
+                    | "marine"
+                    | "tides"
+                    | "altitude"
+                    | "isobars"
+                    | "archive"
+                    | "briefing"
+                    | "explain"
+                    | "snow"
+                    | "prefetch"
+                    | "status"
+                    | "other"
+            )
+    }
+}
+
+// Public clients may report fixed timing fields only. Never forward their payload to OTLP.
+async fn performance(State(state): State<AppState>, req: Request) -> StatusCode {
+    if state.config.otlp_upstream.is_empty() {
+        return StatusCode::NOT_FOUND;
+    }
+    if !admit(&state, &req) {
+        return StatusCode::TOO_MANY_REQUESTS;
+    }
+    if otlp_content_type(req.headers())
+        .is_none_or(|ct| !ct.as_bytes().starts_with(b"application/json"))
+    {
+        return StatusCode::UNSUPPORTED_MEDIA_TYPE;
+    }
+    let Ok(Ok(body)) =
+        tokio::time::timeout(BODY_TIMEOUT, axum::body::to_bytes(req.into_body(), 2048)).await
+    else {
+        return StatusCode::PAYLOAD_TOO_LARGE;
+    };
+    let Ok(report) = serde_json::from_slice::<Report>(&body) else {
+        return StatusCode::BAD_REQUEST;
+    };
+    if !matches!(report.platform.as_str(), "ios" | "android" | "web")
+        || !(1..=24).contains(&report.samples.len())
+        || !report.samples.iter().all(Timing::valid)
+    {
+        return StatusCode::BAD_REQUEST;
+    }
+    for sample in report.samples {
+        tracing::info!(
+            platform = %report.platform, operation = %sample.operation,
+            duration_ms = sample.ms, outcome = %sample.outcome, "client_timing"
+        );
+    }
+    StatusCode::NO_CONTENT
 }
 
 async fn traces(State(state): State<AppState>, req: Request) -> Response {
@@ -81,18 +170,21 @@ fn otlp_content_encoding(headers: &HeaderMap) -> Result<Option<HeaderValue>, ()>
     }
 }
 
+fn admit(state: &AppState, req: &Request) -> bool {
+    let client = crate::edge::client_key(state, req);
+    state
+        .telemetry_limiter
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .admit(&client, Instant::now(), false)
+}
+
 async fn relay(state: &AppState, signal: &str, req: Request) -> Response {
     let upstream = &state.config.otlp_upstream;
     if upstream.is_empty() {
         return respond::detail(StatusCode::NOT_FOUND, "Not Found");
     }
-    let client = crate::edge::client_key(state, &req);
-    let admitted = state
-        .telemetry_limiter
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .admit(&client, Instant::now(), false);
-    if !admitted {
+    if !admit(state, &req) {
         let mut resp = error(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
         resp.headers_mut()
             .insert(header::RETRY_AFTER, HeaderValue::from_static("5"));

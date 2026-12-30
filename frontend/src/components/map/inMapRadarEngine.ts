@@ -11,6 +11,7 @@
  * State is module-level so frames survive a remount (layer switch, tab switch); the first engine of
  * a process wipes the directory, since the index of what is on disk is not persisted.
  */
+import { timings } from "../../lib/timings";
 import { ImageFormat, Skia, type SkPaint, type SkRuntimeEffect, type SkShader, type SkSurface } from "@shopify/react-native-skia";
 import {
   hasPngSignature,
@@ -344,7 +345,10 @@ export function createInMapEngine(onChange: () => void) {
           if (stopped || !current) break;
           const job = nextJob(current);
           if (!job) break;
+          const start = performance.now();
           const outcome = await prepare(job.rank, job.frame, job.plan, current);
+          timings.record("frame", performance.now() - start,
+            outcome === "done" ? "ok" : outcome === "abort" ? "cancelled" : "error");
           if (outcome === "error") {
             holdUntil.set(job.frame.dir, Date.now() + RETRY_MS);
             if (retryTimer) clearTimeout(retryTimer);

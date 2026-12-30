@@ -16,6 +16,7 @@ import {
 } from "@opentelemetry/api";
 import { logs, SeverityNumber } from "@opentelemetry/api-logs";
 
+import { operationFor, timings } from "./timings";
 import Constants from "expo-constants";
 import { Platform } from "react-native";
 import {
@@ -100,9 +101,8 @@ export async function trace<T>(
 ): Promise<T> {
   const span = tracer.startSpan(name, { attributes: privacySafeAttributes(attributes) });
   try {
-    return await context.with(
-      otelTrace.setSpan(context.active(), span),
-      () => fn(span),
+    return await timings.measure(operationFor(name), () =>
+      context.with(otelTrace.setSpan(context.active(), span), () => fn(span)),
     );
   } catch (err) {
     // Free-form exception messages/stacks can contain request URLs and exact

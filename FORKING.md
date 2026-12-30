@@ -40,7 +40,9 @@ All four are read by [`frontend/identity.js`](frontend/identity.js), the one pla
 | `EXPO_PUBLIC_RADAR_DEFAULT_URL` | The stack a fresh install talks to. Users can still change it in **Settings → Advanced Mode → Stack URL** | `https://radar-ng-api.vanillax.me` |
 | `RADAR_BASEMAP_RASTER_URL` | tileserver-gl raster endpoint for the Watch and widget map images | `https://maps.vanillax.me/raster` |
 
-App telemetry is off unless you build with `EXPO_PUBLIC_TELEMETRY_ENABLED=1`. It goes to your stack's
+Production mobile builds send timings only while using the default server.
+Set `EXPO_PUBLIC_PERFORMANCE_ENABLED=0` to disable them.
+Full app tracing is off unless you build with `EXPO_PUBLIC_TELEMETRY_ENABLED=1`. It goes to your stack's
 `/api/telemetry/v1/*` relay (server `OTLP_UPSTREAM`, see
 [docs/self-host/configuration.md](docs/self-host/configuration.md)). If the server sets
 `TELEMETRY_TOKEN`, put the same value in `EXPO_PUBLIC_TELEMETRY_TOKEN` in git-ignored
@@ -85,6 +87,7 @@ The web radar (`web/`) is served from the same host as the API, so there's no de
 
 - Local dev proxies to `RADAR_API` (defaults to the upstream API). Set it to your server:
   `RADAR_API=https://your-api.example.com bun run dev`.
-- **Analytics are off** unless you build the api image with `VITE_UMAMI_HOST` and
+- Production builds report performance to the same server. Do Not Track and the analytics switch disable these reports.
+- **Umami analytics are off** unless you build the api image with `VITE_UMAMI_HOST` and
   `VITE_UMAMI_WEBSITE_ID` (your Umami instance). The image build allows that host in the page's
   CSP (`WEB_ANALYTICS_ORIGIN`).

@@ -9,6 +9,7 @@ import type { Map as MLMap, StyleSpecification } from "maplibre-gl";
 import workerUrl from "maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url";
 import "maplibre-gl/dist/maplibre-gl.css";
 import "./style.css";
+import { timings } from "./timings";
 import { ANALYTICS_AVAILABLE, analyticsEnabled, initAnalytics, setAnalyticsEnabled, startReplay, track } from "./analytics";
 import { buildFrames, forecastJumps, lessCertain, modelDetail, forecastLine, forecastTitle, hourFrames, isForecastSource, longZoomLabel, nowIndex, offsetLabel, playbackSequence, refreshKeepTime, sameFrames, type Frame, type Manifest, type Zoom } from "./frames";
 import { escapeHtml } from "./html";
@@ -40,6 +41,7 @@ import {
   explainAlert,
   fetchBriefing,
   fetchManifest,
+  json as weatherJson,
   forecastHourLabel,
   iconSvg,
   readPoint,
@@ -152,6 +154,17 @@ void serverPalettesReady.then((p) => {
   renderLegend();
 });
 void initAnalytics();
+window.addEventListener("pagehide", timings.flush);
+if (globalThis.PerformanceObserver?.supportedEntryTypes?.includes("paint")) {
+  const paints = new PerformanceObserver(entries => {
+    const fcp = entries.getEntriesByName("first-contentful-paint")[0];
+    if (fcp) {
+      timings.record("paint", fcp.startTime);
+      paints.disconnect();
+    }
+  });
+  paints.observe({ type: "paint", buffered: true });
+}
 
 // ---------- configuration ----------
 
@@ -1112,8 +1125,8 @@ function renderSheet() {
     <div class="sheet-section"><div class="section-label">STORM NOTICE</div>
       <label class="toggle"><span><b>Strong storm heading my way</b><small>${STORM_NOTICE_HINT}</small></span><input id="storm-notice" type="checkbox" ${stormNotice.enabled ? "checked" : ""} /><i></i></label>
     </div>
-    ${ANALYTICS_AVAILABLE ? `<div class="sheet-section"><div class="section-label">PRIVACY</div>
-      <label class="toggle"><span><b>Usage analytics</b><small>Self-hosted analytics: anonymous events and optional session replay. Off sends nothing.</small></span><input type="checkbox" id="analytics" ${analyticsEnabled() ? "checked" : ""} /><i></i></label>
+    ${ANALYTICS_AVAILABLE || import.meta.env.PROD ? `<div class="sheet-section"><div class="section-label">PRIVACY</div>
+      <label class="toggle"><span><b>Usage analytics</b><small>Performance timings, usage events and optional session replay. Off sends nothing.</small></span><input type="checkbox" id="analytics" ${analyticsEnabled() ? "checked" : ""} /><i></i></label>
     </div>` : ""}
     <div class="sheet-section"><div class="section-label">KEYBOARD</div>
       <p class="hint"><kbd>Space</kbd> play · <kbd>←</kbd><kbd>→</kbd> step · <kbd>W</kbd> warnings · <kbd>S</kbd> storms · <kbd>L</kbd> lightning · <kbd>H</kbd> hurricanes</p>
@@ -1678,10 +1691,14 @@ async function renderSnowSpot(fc: Forecast, lat: number, lon: number) {
   if (spot === undefined) {
     // A failed call is not cached: the next forecast refresh tries again.
     try {
-      const res = await fetch(path);
-      const text = res.ok ? await res.text() : "";
-      spot = text ? parseSnowSpot(JSON.parse(text)) : null;
-      if (res.ok) snowSpots.set(path, spot, Math.max(64, text.length));
+      const { value, size } = await timings.measure("snow", async () => {
+        const res = await fetch(path);
+        if (!res.ok) throw new Error(`snow spot ${res.status}`);
+        const text = await res.text();
+        return { value: text ? parseSnowSpot(JSON.parse(text)) : null, size: text.length };
+      });
+      spot = value;
+      snowSpots.set(path, spot, Math.max(64, size));
     } catch {
       spot = null;
     }
@@ -1998,8 +2015,9 @@ async function renderNextHour() {
   const { latitude, longitude } = state.place;
   let nowcast: RadarNowcastResponse | null = null;
   try {
-    const res = await fetch(`/api/nowcast/${latitude.toFixed(2)}/${longitude.toFixed(2)}`, { signal: AbortSignal.timeout(10_000) });
-    if (res.ok) nowcast = await res.json() as RadarNowcastResponse;
+    nowcast = await weatherJson<RadarNowcastResponse>(
+      `/api/nowcast/${latitude.toFixed(2)}/${longitude.toFixed(2)}`, AbortSignal.timeout(10_000),
+    );
   } catch {
     /* no radar nowcast: leave the section hidden */
   }
@@ -3100,7 +3118,10 @@ async function boot() {
   renderRadarStatus();
   if (map) {
     try {
-      map.setStyle(await loadStyle(state.mapStyle));
+      const start = performance.now();
+      const style = await timings.measure("style", () => loadStyle(state.mapStyle));
+      map.once("load", () => timings.record("map", performance.now() - start));
+      map.setStyle(style);
     } catch (err) {
       console.error(err);
       $("boot-error").hidden = false;

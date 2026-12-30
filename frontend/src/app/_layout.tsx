@@ -23,6 +23,9 @@ import NetInfo from "@react-native-community/netinfo";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { StatusBar } from "expo-status-bar";
+import { useEffect } from "react";
+import { bindTimingStack, timings } from "../lib/timings";
+import { useWeatherStore } from "../stores/useWeatherStore";
 import { AppState, StyleSheet, View } from "react-native";
 import {
   WeatherClearThemeProvider,
@@ -37,6 +40,8 @@ import { useSharedStatePublisher } from "../hooks/useSharedStatePublisher";
 import { bindAppFocus, bindNetworkOnline } from "../lib/queryLifecycle";
 import { PERSISTED_QUERY_FAMILIES, PERSIST_MAX_AGE_MS, shouldPersistQuery } from "../lib/queryPersistence";
 import { queryCacheStorage } from "../lib/storage";
+
+bindTimingStack(() => useWeatherStore.getState().serverUrl);
 
 // Root-level error boundary: without it, a single throw anywhere in the tree
 // (a Skia worklet edge case, a MapLibre native error surfacing in JS) takes
@@ -102,6 +107,13 @@ const persistOptions = {
 };
 
 export default function RootLayout() {
+  useEffect(() => {
+    const sub = AppState.addEventListener("change", (state) => {
+      if (state === "background") timings.flush();
+    });
+    return () => sub.remove();
+  }, []);
+
   return (
     <GestureHandlerRootView style={styles.container}>
       <SafeAreaProvider>

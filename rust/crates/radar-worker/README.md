@@ -108,7 +108,7 @@ These items record where the code departs from the spec or from the old Python w
 6. **Local-activity and Nexus slots.** The old Python worker did not set them. This crate uses 100, an
    assumed SDK default that has not been checked against the Python SDK.
 7. **Open-meteo pool.** It runs through `run_worker` with role `open-meteo`, not as a separate binary (spec D1
-   allows this). It registers no metrics or tracing and uses a 25 s drain. It runs the same health loop as the
+   allows this). It shares the SDK metrics exporter and uses a 25 s drain. It runs the same health loop as the
    main pool, from the start, so `/tmp/worker-alive` is touched every 30 s during a sync (F2).
 8. **Deployment smoke.** The palette, PNG, grid and volume checks are native. The old Python gate also imported
    pysteps and ecCodes. The Rust build has no such runtime modules, so those checks have no counterpart. The
