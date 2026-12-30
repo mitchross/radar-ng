@@ -68,8 +68,16 @@ enum Cmd {
     Parity(radar_debug::parity::ParityArgs),
 }
 
+/// Dependencies enable both `ring` and `aws-lc-rs`; rustls's default builder panics unless one is installed.
+fn install_tls_provider() -> anyhow::Result<()> {
+    rustls::crypto::aws_lc_rs::default_provider()
+        .install_default()
+        .map_err(|_| anyhow::anyhow!("a rustls CryptoProvider is already installed"))
+}
+
 fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
+    install_tls_provider()?;
 
     // Offline and CPU-bound (rayon): no runtime, no logging, its own exit status (0 pass, 1 fail,
     // 2 nothing to compare or an error).
@@ -168,4 +176,15 @@ fn main() -> anyhow::Result<()> {
             }
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    /// v2.0.121 panicked here on every lightning connect.
+    #[test]
+    fn tls_client_config_builds_after_startup() {
+        super::install_tls_provider().unwrap();
+        #[expect(deprecated, reason = "tokio-tungstenite calls this builder")]
+        let _ = rustls::ClientConfig::builder();
+    }
 }

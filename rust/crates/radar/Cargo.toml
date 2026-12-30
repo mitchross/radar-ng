@@ -24,6 +24,7 @@ radar-alerts.workspace = true
 radar-debug = { path = "../radar-debug" }
 anyhow.workspace = true
 clap.workspace = true
+rustls.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 radar-level2 = { path = "../radar-level2" }
