@@ -167,7 +167,7 @@ What it checks:
 allowlisted fixture that starts replaying fails the test, so the list cannot go stale.
 
 The histories are proto3 JSON (camelCase fields, enum names, base64 payload `data`, int64 as
-strings). In temporalio-protos 0.10 the history messages derive plain serde (snake_case fields, numeric enums),
+strings). In temporalio-protos 0.13 the history messages derive plain serde (snake_case fields, numeric enums),
 so `WorkflowHistory::from_json` cannot read them. The test decodes them with `prost-reflect` against the
 SDK's own descriptor set, then re-decodes the binary encoding into `History`. Unknown fields are rejected. The
 descriptor set reaches the test through `build.rs`, which reads `DEP_TEMPORALIO_PROTOS_DESCRIPTOR_PATH`. That

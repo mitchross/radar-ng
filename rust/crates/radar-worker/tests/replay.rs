@@ -283,7 +283,7 @@ fn descriptor_pool() -> &'static DescriptorPool {
 
 /// Decode a proto3-JSON history export (`{"events": [...]}` with camelCase fields, enum names, base64 payload
 /// `data`, int64 as strings) into the SDK's `History`. The SDK's `WorkflowHistory::from_json` cannot be used:
-/// in temporalio-protos 0.10 the history messages derive plain serde (snake_case fields, numeric enums), not
+/// in temporalio-protos 0.13 the history messages derive plain serde (snake_case fields, numeric enums), not
 /// proto3 JSON. The JSON goes through a reflective message and is re-decoded from the binary encoding, which
 /// is unambiguous. Unknown fields are rejected, so a schema drift between the Python and Rust SDKs fails
 /// here instead of being dropped silently.

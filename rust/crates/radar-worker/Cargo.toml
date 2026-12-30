@@ -32,7 +32,7 @@ reqwest.workspace = true
 tempfile.workspace = true
 rustix.workspace = true
 uuid.workspace = true
-# Temporal SDK 1.1. The `experimental` feature exposes ContinueAsNew initial versioning
+# Temporal SDK 1.4. The `experimental` feature exposes ContinueAsNew initial versioning
 # (AUTO_UPGRADE on the WatchStorm handoff path) and `target_worker_deployment_version_changed`.
 temporalio-sdk = { workspace = true, features = ["experimental"] }
 temporalio-client.workspace = true
@@ -50,7 +50,7 @@ prost-wkt-types = "0.7.2"
 # Not used by the library. A direct dependency is what makes Cargo hand this crate's build script the
 # protos' descriptor-set path (`links = "temporalio_protos"`, DEP_TEMPORALIO_PROTOS_DESCRIPTOR_PATH). The
 # replay gate needs the descriptors to parse proto3-JSON histories. Same version the SDK already pulls in.
-temporalio-protos = "0.10.0"
+temporalio-protos = "0.13.0"
 
 [dev-dependencies]
 # Replay gate: some recorded histories are gzipped (tests/replay.rs).
