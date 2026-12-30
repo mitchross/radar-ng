@@ -2914,6 +2914,7 @@ dependencies = [
  "radar-debug",
  "radar-ingest",
  "radar-level2",
+ "radar-nowcast",
  "radar-replay",
  "radar-worker",
  "tokio",
@@ -3177,7 +3178,10 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "chrono",
+ "clap",
  "radar-core",
+ "radar-geo",
+ "radar-grib",
  "radar-tiler",
  "radar-types",
  "rayon",

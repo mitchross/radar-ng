@@ -36,6 +36,8 @@ enum Cmd {
     Level2Mosaic(radar_level2::mosaic::MosaicArgs),
     /// Import isolated historical MRMS cases (operator only).
     Replay(radar_replay::ReplayArgs),
+    /// Fetch and score historical MRMS storms for nowcast evaluation (10-90 min).
+    NowcastEval(radar_nowcast::eval::EvalArgs),
     /// Run a Temporal worker for one role.
     Worker {
         /// Worker role; overrides WORKER_ROLE.
@@ -89,6 +91,7 @@ fn main() -> anyhow::Result<()> {
     let service = match &cli.cmd {
         Cmd::Api => "radar-api",
         Cmd::Replay(_) => "radar-replay",
+        Cmd::NowcastEval(_) => "radar-nowcast-eval",
         Cmd::Worker { .. } | Cmd::Seed | Cmd::Watchdog => "radar-worker",
         Cmd::Debug(_) => "radar-debug",
         Cmd::RenderOnce { .. } => "radar-render-once",
@@ -113,6 +116,7 @@ fn main() -> anyhow::Result<()> {
     rt.block_on(async move {
         match cli.cmd {
             Cmd::Replay(args) => radar_replay::run(args).await,
+            Cmd::NowcastEval(args) => radar_nowcast::eval::run(args).await,
             Cmd::Api => radar_api::serve(radar_api::Config::from_env()?).await,
             Cmd::Level2Numeric(args) => radar_level2::tracer::run(args).await,
             Cmd::Level2Publish => radar_level2::runtime::publish_worker().await,

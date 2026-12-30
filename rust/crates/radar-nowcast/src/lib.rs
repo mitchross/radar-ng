@@ -15,6 +15,7 @@ pub mod bench;
 pub mod cascade;
 pub mod config;
 pub mod error;
+pub mod eval;
 pub mod field;
 pub mod inputs;
 pub mod motion;

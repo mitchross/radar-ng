@@ -18,6 +18,7 @@ radar-core.workspace = true
 radar-api.workspace = true
 radar-worker.workspace = true
 radar-ingest.workspace = true
+radar-nowcast.workspace = true
 radar-replay.workspace = true
 radar-alerts.workspace = true
 radar-debug = { path = "../radar-debug" }
