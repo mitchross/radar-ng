@@ -3107,6 +3107,7 @@ dependencies = [
  "radar-nowcast",
  "radar-replay",
  "radar-worker",
+ "rustls",
  "tokio",
  "tracing",
 ]
