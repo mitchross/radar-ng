@@ -147,6 +147,9 @@ How to read the report:
 
   Each gate prints `pass`, `fail` or `no_data`. Only valid days count.
 - **Clocks**: n, p50, p95, p99 and max for each of the six durations above, in seconds.
+  Compare stations under `station_clocks_s` in the JSON report. Each station uses the same valid days as the overall clocks.
+  Check sample counts before comparing medians. A missing measurement has zero samples and null percentiles.
+  Processing includes time waiting for collection and indexing. It does not measure decoder CPU time alone.
 - **Cold views**: cold view readiness, the cold tile, and the steady first-tile fetch. These are
   not cached performance.
 - **Gaps**:
