@@ -30,6 +30,7 @@
     "@opentelemetry/sdk-trace-web": "^2.12.2",
     "@react-native-community/netinfo": "12.0.1",
     "@react-native-community/slider": "5.2.1",
+    "@sentry/react-native": "8.41.0",
     "@shopify/react-native-skia": "2.14.0",
     "@tanstack/query-sync-storage-persister": "^5.109.0",
     "@tanstack/react-query": "^5.109.0",

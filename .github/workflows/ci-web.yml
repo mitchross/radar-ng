@@ -43,3 +43,30 @@ jobs:
 
       - name: Build (typecheck and bundle)
         run: bun run build
+
+  symbols:
+    # Keep the private upload API and build token on the LAN.
+    if: github.event_name == 'push' && github.repository == 'mitchross/radar-ng'
+    runs-on: [self-hosted, ios]
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.5.0
+      - run: bun install --frozen-lockfile
+      - name: Upload the matching web source maps
+        env:
+          VITE_UMAMI_HOST: ${{ vars.UMAMI_HOST }}
+          VITE_UMAMI_WEBSITE_ID: ${{ vars.UMAMI_WEBSITE_ID }}
+        run: |
+          bun run build:symbols
+          source ../frontend/scripts/glitchtip.sh web
+          if [[ "${SENTRY_URL:-}" != "https://glitchtip.vanillax.me/" || -z "${SENTRY_AUTH_TOKEN:-}" ]]; then
+            echo "::warning::GlitchTip upload token missing on the Mac. Skipping web source maps."
+            exit 0
+          fi
+          SENTRY_ALLOW_FAILURE=false bun node_modules/@sentry/cli/bin/sentry-cli sourcemaps upload dist/assets

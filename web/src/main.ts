@@ -1,3 +1,4 @@
+import "./crashReporting";
 import { compareStormModels, weekAhead, weatherAhead, stormOutlooks, type Signal, type StormModelComparisonInput } from "./shared/weatherAhead";
 import { buildDayDetail } from "./shared/dayDetail";
 import { alertBounds, alertEndSummary, alertSeverityTone, parseNwsDescription } from "./shared/alertDetail";

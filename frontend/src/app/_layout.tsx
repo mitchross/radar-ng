@@ -4,6 +4,7 @@ import "../lib/animatedFix";
 // Telemetry must be imported next so OTEL providers are registered before
 // any component code runs fetch() or starts a span.
 import { logEvent } from "../lib/telemetry";
+import "../lib/crashReporting";
 import { telemetryErrorType, telemetryQueryFamily } from "../lib/telemetryPrivacy";
 // Defines the rain-alert background task at module scope, before any component mounts.
 import "../tasks/rainAlertsTask";
