@@ -1,0 +1,95 @@
+{
+  "schema_version": 1,
+  "cases": [
+    {
+      "id": "rolling-fork-2023",
+      "title": "Rolling Fork, MS — March 24, 2023",
+      "split": "dev",
+      "start": "2023-03-24T23:00:00Z",
+      "end": "2023-03-25T03:00:00Z",
+      "anchor": "2023-03-25T00:30:00Z",
+      "bbox": [31.0, -92.0, 35.0, -88.0]
+    },
+    {
+      "id": "greenfield-2024",
+      "title": "Greenfield, IA — May 21, 2024",
+      "split": "holdout",
+      "start": "2024-05-21T19:00:00Z",
+      "end": "2024-05-21T22:00:00Z",
+      "anchor": "2024-05-21T20:00:00Z",
+      "bbox": [40.0, -97.0, 44.0, -92.0]
+    },
+    {
+      "id": "little-rock-2023",
+      "title": "Little Rock, AR — March 31, 2023",
+      "split": "dev",
+      "start": "2023-03-31T18:00:00Z",
+      "end": "2023-03-31T21:30:00Z",
+      "anchor": "2023-03-31T19:15:00Z",
+      "bbox": [33.0, -94.0, 37.0, -90.0]
+    },
+    {
+      "id": "elkhorn-2024",
+      "title": "Elkhorn, NE — April 26, 2024",
+      "split": "dev",
+      "start": "2024-04-26T19:30:00Z",
+      "end": "2024-04-26T23:00:00Z",
+      "anchor": "2024-04-26T20:45:00Z",
+      "bbox": [39.5, -98.0, 43.5, -94.0]
+    },
+    {
+      "id": "sulphur-2024",
+      "title": "Sulphur, OK — April 28, 2024",
+      "split": "holdout",
+      "start": "2024-04-28T02:00:00Z",
+      "end": "2024-04-28T05:30:00Z",
+      "anchor": "2024-04-28T03:15:00Z",
+      "bbox": [32.5, -99.0, 36.5, -95.0]
+    },
+    {
+      "id": "barnsdall-2024",
+      "title": "Barnsdall, OK — May 7, 2024",
+      "split": "dev",
+      "start": "2024-05-07T01:00:00Z",
+      "end": "2024-05-07T04:30:00Z",
+      "anchor": "2024-05-07T02:15:00Z",
+      "bbox": [34.5, -98.0, 38.5, -94.0]
+    },
+    {
+      "id": "michigan-squall-2023",
+      "title": "Lower Michigan Squall — August 24, 2023",
+      "split": "dev",
+      "start": "2023-08-24T22:00:00Z",
+      "end": "2023-08-25T02:00:00Z",
+      "anchor": "2023-08-24T23:30:00Z",
+      "bbox": [41.0, -88.0, 45.0, -83.0]
+    },
+    {
+      "id": "helene-georgia-2024",
+      "title": "Hurricane Helene Inland Rain — September 27, 2024",
+      "split": "holdout",
+      "start": "2024-09-27T04:00:00Z",
+      "end": "2024-09-27T08:00:00Z",
+      "anchor": "2024-09-27T05:30:00Z",
+      "bbox": [31.0, -86.0, 35.5, -81.0]
+    },
+    {
+      "id": "texas-panhandle-2023",
+      "title": "Perryton, TX Supercell — June 15, 2023",
+      "split": "dev",
+      "start": "2023-06-15T20:30:00Z",
+      "end": "2023-06-16T00:00:00Z",
+      "anchor": "2023-06-15T21:45:00Z",
+      "bbox": [34.5, -103.0, 38.5, -99.0]
+    },
+    {
+      "id": "midwest-derecho-2023",
+      "title": "Central Illinois Derecho — June 29, 2023",
+      "split": "holdout",
+      "start": "2023-06-29T16:30:00Z",
+      "end": "2023-06-29T20:30:00Z",
+      "anchor": "2023-06-29T18:00:00Z",
+      "bbox": [38.0, -91.5, 42.0, -86.5]
+    }
+  ]
+}
