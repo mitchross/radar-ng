@@ -191,6 +191,7 @@ async fn fetch_isobars(state: &AppState) -> Result<Bytes, ()> {
         ("forecast_days", "1".into()),
     ];
     let fetched = upstream::get(
+        "Open-Meteo pressure",
         &state.http,
         &state.config.open_meteo_base,
         &query,
@@ -252,6 +253,7 @@ async fn fetch_altitude(state: &AppState, glat: f64, glon: f64) -> Result<Bytes,
         ("forecast_days", "1".into()),
     ];
     let fetched = upstream::get(
+        "Open-Meteo pressure",
         &state.http,
         &state.config.open_meteo_base,
         &query,

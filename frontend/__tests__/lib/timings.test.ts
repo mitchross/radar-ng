@@ -43,8 +43,12 @@ it("sends production timings only on the default stack", async () => {
     timings.record("forecast", 4);
     await timings.flush();
     const body = JSON.parse(post.mock.calls[2][1]?.body as string);
-    expect(body.samples[0]).toEqual({ operation: "briefing", outcome: "error", ms: expect.any(Number) });
-    expect(body.samples[1]).toEqual({ operation: "explain", outcome: "cancelled", ms: expect.any(Number) });
+    const parents = post.mock.calls.slice(0, 2).map(([, init]) => new Headers(init?.headers).get("traceparent"));
+    expect(parents[0]).toMatch(/^00-[a-f0-9]{32}-[a-f0-9]{16}-01$/);
+    expect(parents[0]).not.toBe(parents[1]);
+    expect(body.samples[0]).toMatchObject({ operation: "briefing", outcome: "error", traceparent: parents[0], started_ms: expect.any(Number) });
+    expect(body.samples[1]).toMatchObject({ operation: "explain", outcome: "cancelled", traceparent: parents[1] });
+    expect(JSON.stringify(body)).not.toContain("private");
     expect(post).toHaveBeenCalledWith(SELF_HOSTED.DEFAULT_URL + "/api/performance",
       expect.objectContaining({ credentials: "omit", body: expect.stringContaining('"ms":4') }));
   } finally {

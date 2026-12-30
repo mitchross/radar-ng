@@ -1,3 +1,4 @@
+import type { TimedFetch } from "../../../web/src/shared/timings";
 import { PRECISION, roundCoords } from "./coordinates";
 import { timings } from "./timings";
 import { fetchWithTimeout } from "./api";
@@ -51,8 +52,8 @@ function parsePlace(value: unknown): SelectedPlace | null {
   };
 }
 
-async function resolvePlace(serverUrl: string, lat: number, lon: number): Promise<SelectedPlace | null> {
-  const res = await fetchWithTimeout(`${serverUrl}/api/reverse-geocode?lat=${lat}&lon=${lon}`);
+async function resolvePlace(serverUrl: string, lat: number, lon: number, request: TimedFetch): Promise<SelectedPlace | null> {
+  const res = await fetchWithTimeout(`${serverUrl}/api/reverse-geocode?lat=${lat}&lon=${lon}`, request);
   if (!res.ok) throw new Error(`Reverse geocode error: ${res.status}`);
   const body = (await res.json()) as { place?: unknown };
   return parsePlace(body.place);
@@ -70,7 +71,7 @@ export async function reverseGeocode(
   // Concurrent callers (one per mounted screen) share a single lookup.
   if (pending?.key === key) return pending.promise;
 
-  const promise = timings.measure("geocode", () => resolvePlace(serverUrl, lat, lon))
+  const promise = timings.measure("geocode", request => resolvePlace(serverUrl, lat, lon, request))
     .then((place) => {
       cachedKey = key;
       cachedPlace = place;
@@ -97,8 +98,8 @@ export async function searchCities(
   if (name.length < 2) return [];
 
   const params = new URLSearchParams({ q: name, limit: "8" });
-  return timings.measure("geocode", async () => {
-    const response = await fetchWithTimeout(`${serverUrl}/api/geocode?${params.toString()}`, {}, signal);
+  return timings.measure("geocode", async (request) => {
+    const response = await fetchWithTimeout(`${serverUrl}/api/geocode?${params.toString()}`, request, signal);
     if (!response.ok) {
       throw new Error(response.status === 503 ? "City search is not set up on this server" : "City search failed");
     }

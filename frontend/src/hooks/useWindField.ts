@@ -27,11 +27,11 @@ export function useWindField(timestamp: string | null) {
     queryFn: ({ signal }): Promise<WindField | WindFieldMissing> =>
       trace(
         "api.fetchWindField",
-        async (span) => {
+        async (span, request) => {
           if (!hour) throw new Error("no timestamp");
           const r = await fetchWithTimeout(
             `${serverUrl}/api/wind-field/${encodeURIComponent(hour)}`,
-            {},
+            request,
             signal,
           );
           span.setAttribute("http.status_code", r.status);

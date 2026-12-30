@@ -10,6 +10,7 @@ pub mod health;
 pub mod seed;
 pub mod support;
 pub mod temporal_io;
+mod traces;
 pub mod watchdog;
 pub mod worker;
 pub mod workflows;

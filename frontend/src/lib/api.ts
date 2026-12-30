@@ -1,3 +1,4 @@
+import type { TimedFetch } from "../../../web/src/shared/timings";
 import { SELF_HOSTED } from "./constants";
 import { PRECISION, roundCoords } from "./coordinates";
 import { trace } from "./telemetry";
@@ -26,7 +27,7 @@ export const FETCH_TIMEOUT_MS = 10_000;
  */
 export async function fetchWithTimeout(
   url: string,
-  init: RequestInit = {},
+  init: RequestInit | TimedFetch = {},
   signal?: AbortSignal,
   timeoutMs = FETCH_TIMEOUT_MS,
 ): Promise<Response> {
@@ -36,7 +37,8 @@ export async function fetchWithTimeout(
   else signal?.addEventListener("abort", onAbort);
   const timer = setTimeout(onAbort, timeoutMs);
   try {
-    return await fetch(url, { ...init, signal: ctrl.signal });
+    if (typeof init === "function") return await init(url, { signal: ctrl.signal });
+    return await timings.measure("other", request => request(url, { ...init, signal: ctrl.signal }));
   } finally {
     clearTimeout(timer);
     signal?.removeEventListener("abort", onAbort);
@@ -74,8 +76,8 @@ export async function fetchForecast(
   const query = model && model !== DEFAULT_FORECAST_MODEL ? `?model=${encodeURIComponent(model)}` : "";
   return trace(
     "api.fetchForecast",
-    async (span) => {
-      const res = await fetchWithTimeout(`${serverUrl}${SELF_HOSTED.FORECAST_PATH}/${rLat}/${rLon}${query}`, {}, signal);
+    async (span, request) => {
+      const res = await fetchWithTimeout(`${serverUrl}${SELF_HOSTED.FORECAST_PATH}/${rLat}/${rLon}${query}`, request, signal);
       span.setAttribute("http.status_code", res.status);
       if (!res.ok) throw new Error(`Forecast error: ${res.status}`);
       return res.json();
@@ -93,10 +95,10 @@ export async function fetchForecastComparison(
   const { lat: rLat, lon: rLon } = roundCoords(lat, lon, PRECISION.WEATHER);
   return trace(
     "api.fetchForecastComparison",
-    async (span) => {
+    async (span, request) => {
       const res = await fetchWithTimeout(
         `${serverUrl}${SELF_HOSTED.FORECAST_PATH}/${rLat}/${rLon}/compare`,
-        {},
+        request,
         signal,
       );
       span.setAttribute("http.status_code", res.status);
@@ -114,8 +116,8 @@ export async function fetchMarine(
   signal?: AbortSignal,
 ): Promise<MarineResponse> {
   const { lat: rLat, lon: rLon } = roundCoords(lat, lon, PRECISION.WEATHER);
-  return trace("api.fetchMarine", async (span) => {
-    const res = await fetchWithTimeout(`${serverUrl}${SELF_HOSTED.MARINE_PATH}/${rLat}/${rLon}`, {}, signal);
+  return trace("api.fetchMarine", async (span, request) => {
+    const res = await fetchWithTimeout(`${serverUrl}${SELF_HOSTED.MARINE_PATH}/${rLat}/${rLon}`, request, signal);
     span.setAttribute("http.status_code", res.status);
     if (!res.ok) throw new Error(`Marine error: ${res.status}`);
     return res.json();
@@ -130,8 +132,8 @@ export async function fetchTides(
   signal?: AbortSignal,
 ): Promise<TideResponse> {
   const { lat: rLat, lon: rLon } = roundCoords(lat, lon, PRECISION.WEATHER);
-  return trace("api.fetchTides", async (span) => {
-    const res = await fetchWithTimeout(`${serverUrl}${SELF_HOSTED.TIDES_PATH}/${rLat}/${rLon}`, {}, signal);
+  return trace("api.fetchTides", async (span, request) => {
+    const res = await fetchWithTimeout(`${serverUrl}${SELF_HOSTED.TIDES_PATH}/${rLat}/${rLon}`, request, signal);
     span.setAttribute("http.status_code", res.status);
     if (!res.ok) throw new Error(`Tides error: ${res.status}`);
     return res.json();
@@ -146,8 +148,8 @@ export async function fetchAltitude(
   signal?: AbortSignal,
 ): Promise<AltitudeResponse> {
   const { lat: rLat, lon: rLon } = roundCoords(lat, lon, PRECISION.WEATHER);
-  return trace("api.fetchAltitude", async (span) => {
-    const res = await fetchWithTimeout(`${serverUrl}${SELF_HOSTED.ALTITUDE_PATH}/${rLat}/${rLon}`, {}, signal);
+  return trace("api.fetchAltitude", async (span, request) => {
+    const res = await fetchWithTimeout(`${serverUrl}${SELF_HOSTED.ALTITUDE_PATH}/${rLat}/${rLon}`, request, signal);
     span.setAttribute("http.status_code", res.status);
     if (!res.ok) throw new Error(`Altitude error: ${res.status}`);
     return res.json();
@@ -159,8 +161,8 @@ export async function fetchIsobars(
   serverUrl: string,
   signal?: AbortSignal,
 ): Promise<GeoJSON.FeatureCollection> {
-  return trace("api.fetchIsobars", async (span) => {
-    const res = await fetchWithTimeout(`${serverUrl}${SELF_HOSTED.ISOBARS_PATH}`, {}, signal);
+  return trace("api.fetchIsobars", async (span, request) => {
+    const res = await fetchWithTimeout(`${serverUrl}${SELF_HOSTED.ISOBARS_PATH}`, request, signal);
     span.setAttribute("http.status_code", res.status);
     if (!res.ok) throw new Error(`Isobars error: ${res.status}`);
     return res.json();
@@ -174,10 +176,10 @@ export async function fetchArchiveTimes(
   date: string,
   signal?: AbortSignal,
 ): Promise<ArchiveTimesResponse> {
-  return trace("api.fetchArchiveTimes", async (span) => {
+  return trace("api.fetchArchiveTimes", async (span, request) => {
     const res = await fetchWithTimeout(
       `${serverUrl}${SELF_HOSTED.ARCHIVE_PATH}/${kind}/times?date=${encodeURIComponent(date)}`,
-      {},
+      request,
       signal,
     );
     span.setAttribute("http.status_code", res.status);
@@ -196,8 +198,8 @@ export async function fetchRadarNowcast(
   const { lat: rLat, lon: rLon } = roundCoords(lat, lon, PRECISION.WEATHER);
   return trace(
     "api.fetchRadarNowcast",
-    async (span) => {
-      const res = await fetchWithTimeout(`${serverUrl}${SELF_HOSTED.NOWCAST_PATH}/${rLat}/${rLon}`, {}, signal);
+    async (span, request) => {
+      const res = await fetchWithTimeout(`${serverUrl}${SELF_HOSTED.NOWCAST_PATH}/${rLat}/${rLon}`, request, signal);
       span.setAttribute("http.status_code", res.status);
       if (!res.ok) throw new Error(`Nowcast error: ${res.status}`);
       const body = (await res.json()) as RadarNowcastResponse;
@@ -222,10 +224,10 @@ export async function fetchAlerts(
   const { lat: rLat, lon: rLon } = roundCoords(lat, lon, PRECISION.POINT);
   return trace(
     "api.fetchAlerts",
-    async (span) => {
+    async (span, request) => {
       const res = await fetchWithTimeout(
         `${serverUrl}${SELF_HOSTED.ALERTS_PATH}?lat=${rLat}&lon=${rLon}`,
-        {},
+        request,
         signal,
       );
       span.setAttribute("http.status_code", res.status);
@@ -239,8 +241,8 @@ export async function fetchSelfHostedManifest(
   serverUrl: string,
   signal?: AbortSignal,
 ): Promise<SelfHostedManifest> {
-  return trace("api.fetchSelfHostedManifest", async (span) => {
-    const res = await fetchWithTimeout(`${serverUrl}${SELF_HOSTED.MANIFEST_PATH}`, {}, signal);
+  return trace("api.fetchSelfHostedManifest", async (span, request) => {
+    const res = await fetchWithTimeout(`${serverUrl}${SELF_HOSTED.MANIFEST_PATH}`, request, signal);
     span.setAttribute("http.status_code", res.status);
     if (!res.ok) throw new Error(`Tile server error: ${res.status}`);
     return parseSelfHostedManifest(await res.json());
@@ -262,8 +264,8 @@ export async function fetchStormPrefetchPlan(
     zoom: String(zoom),
     palette,
   });
-  return trace("api.fetchStormPrefetchPlan", async (span) => {
-    const res = await fetchWithTimeout(`${serverUrl}/api/storm-prefetch?${params}`, {}, signal);
+  return trace("api.fetchStormPrefetchPlan", async (span, request) => {
+    const res = await fetchWithTimeout(`${serverUrl}/api/storm-prefetch?${params}`, request, signal);
     span.setAttribute("http.status_code", res.status);
     if (!res.ok) throw new Error(`Storm prefetch error: ${res.status}`);
     const plan = (await res.json()) as StormPrefetchPlan;
@@ -299,9 +301,9 @@ export async function fetchServerStatus(
   serverUrl: string,
   signal?: AbortSignal,
 ): Promise<ServerStatus | null> {
-  return trace("api.fetchServerStatus", async (span) => {
+  return trace("api.fetchServerStatus", async (span, request) => {
     try {
-      const res = await fetchWithTimeout(`${serverUrl}${SELF_HOSTED.HEALTH_PATH}`, {}, signal, 5000);
+      const res = await fetchWithTimeout(`${serverUrl}${SELF_HOSTED.HEALTH_PATH}`, request, signal, 5000);
       span.setAttribute("http.status_code", res.status);
       const body = (await res.json()) as Partial<ServerStatus> | null;
       return body && typeof body.status === "string" ? (body as ServerStatus) : null;
@@ -334,8 +336,8 @@ export async function fetchBriefing(
   const { lat: rLat, lon: rLon } = roundCoords(lat, lon, PRECISION.WEATHER);
   const q = `lat=${rLat}&lon=${rLon}&place=${encodeURIComponent(place.slice(0, 60))}`;
   try {
-    const body = await timings.measure("briefing", async () => {
-      const res = await fetchWithTimeout(`${serverUrl}/api/briefing?${q}`, {}, signal, 25_000);
+    const body = await timings.measure("briefing", async (request) => {
+      const res = await fetchWithTimeout(`${serverUrl}/api/briefing?${q}`, request, signal, 25_000);
       if (!res.ok) throw new Error(`briefing ${res.status}`);
       return (await res.json()) as { available?: boolean } & Partial<Briefing>;
     });
@@ -373,8 +375,8 @@ export async function explainAlert(
   signal?: AbortSignal,
 ): Promise<{ what: string; do: string; timing?: string; impact?: string } | null> {
   try {
-    const body = await timings.measure("explain", async () => {
-      const res = await fetchWithTimeout(`${serverUrl}/api/alerts/explain?id=${encodeURIComponent(id)}`, {}, signal, 25_000);
+    const body = await timings.measure("explain", async (request) => {
+      const res = await fetchWithTimeout(`${serverUrl}/api/alerts/explain?id=${encodeURIComponent(id)}`, request, signal, 25_000);
       if (!res.ok) throw new Error(`explain ${res.status}`);
       return (await res.json()) as { available?: boolean; what?: string; do?: string; timing?: string; impact?: string };
     });

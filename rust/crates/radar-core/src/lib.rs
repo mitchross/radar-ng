@@ -35,3 +35,4 @@ pub mod pycompat;
 pub mod state_pg;
 pub mod tile_bundle;
 pub mod time;
+pub mod traces;

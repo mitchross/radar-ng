@@ -1,3 +1,4 @@
+import { uuid } from "expo";
 import { Platform } from "react-native";
 import { timingReporter, type Operation } from "../../../web/src/shared/timings";
 import { SELF_HOSTED } from "./constants";
@@ -49,4 +50,5 @@ export const timings = timingReporter(
       clearTimeout(timeout);
     }
   },
+  { uuid: () => uuid.v4(), accepts: url => url.startsWith(SELF_HOSTED.DEFAULT_URL + "/") },
 );

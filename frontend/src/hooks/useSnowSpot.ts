@@ -7,8 +7,8 @@ import { fetchWithTimeout } from "../lib/api";
 import { parseSnowSpot, snowSpotPath, type SnowSpot } from "../lib/snowSpot";
 
 export async function fetchSnowSpot(serverUrl: string, lat: number, lon: number, signal?: AbortSignal): Promise<SnowSpot | null> {
-  return timings.measure("snow", async () => {
-    const res = await fetchWithTimeout(`${serverUrl}${snowSpotPath(lat, lon)}`, {}, signal);
+  return timings.measure("snow", async (request) => {
+    const res = await fetchWithTimeout(`${serverUrl}${snowSpotPath(lat, lon)}`, request, signal);
     if (!res.ok) throw new Error(`snow spot ${res.status}`);
     return parseSnowSpot(await res.json());
   });

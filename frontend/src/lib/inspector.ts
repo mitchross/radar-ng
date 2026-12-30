@@ -46,11 +46,11 @@ export async function inspectPoint(
   }
   return trace(
     "api.inspectPoint",
-    async (span) => {
+    async (span, request) => {
       try {
         const { lat, lon } = roundCoords(opts.lat, opts.lon, PRECISION.POINT);
         const url = `${opts.serverUrl}/api/inspect/${opts.layer}/${encodeURIComponent(opts.timestamp)}/${lat}/${lon}`;
-        const resp = await fetchWithTimeout(url, {}, opts.signal);
+        const resp = await fetchWithTimeout(url, request, opts.signal);
         span.setAttribute("http.status_code", resp.status);
         if (resp.ok) {
           const json = await resp.json();

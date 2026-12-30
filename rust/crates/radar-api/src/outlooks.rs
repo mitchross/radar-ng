@@ -80,7 +80,7 @@ pub async fn get_outlooks(State(state): State<AppState>, uri: Uri) -> Response {
     match state
         .outlook_cache
         .try_get_with(day, async move {
-            let fetched = upstream::get(&http, &url, &[], &headers, timeout)
+            let fetched = upstream::get("SPC outlooks", &http, &url, &[], &headers, timeout)
                 .await
                 .map_err(|_| ())?;
             if !fetched.is_success() {

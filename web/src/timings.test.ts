@@ -53,3 +53,58 @@ it("stops for unsupported servers and backs off after rate limits", async () => 
     now.mockRestore();
   }
 });
+
+it("joins concurrent requests to their own timing without sharing URLs, headers or IDs across origins", async () => {
+  const send = vi.fn(async (_body: string) => {});
+  const network = vi.fn(async (_url: string, _init?: RequestInit) => new Response(null, { status: 204 }));
+  vi.stubGlobal("fetch", network);
+  let enabled = true;
+  const reporter = timingReporter("web", () => enabled, send, {
+    uuid: () => crypto.randomUUID(), accepts: url => url.startsWith("/api/"),
+  });
+  try {
+    await Promise.all(["/api/forecast/private", "/api/alerts", "https://external.example"].map(url =>
+      reporter.measure(operationFor(url), request => request(url, { headers: { Accept: "application/json" } }))));
+    await reporter.flush();
+    const samples = JSON.parse(send.mock.calls[0][0]).samples;
+    expect(send.mock.calls[0][0]).not.toContain("private");
+    const parents = network.mock.calls.map(([, init]) => new Headers(init?.headers).get("traceparent"));
+    expect(parents[0]).toMatch(/^00-[a-f0-9]{32}-[a-f0-9]{16}-01$/);
+    expect(parents[0]).not.toBe(parents[1]);
+    expect(parents[2]).toBeNull();
+    expect(samples[0]).toMatchObject({ operation: "forecast", traceparent: parents[0], started_ms: expect.any(Number) });
+    expect(samples[1]).toMatchObject({ operation: "alerts", traceparent: parents[1] });
+    expect(samples[2]).not.toHaveProperty("traceparent");
+    expect(new Headers(network.mock.calls[0][1]?.headers).get("Accept")).toBe("application/json");
+    enabled = false;
+    await reporter.measure("alerts", request => request("/api/alerts"));
+    expect(network.mock.calls[3][1]).toBeUndefined();
+    await reporter.flush();
+    expect(send).toHaveBeenCalledOnce();
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it("bounds concurrent tile traces and keeps slots for other operations during cancellation", async () => {
+  const send = vi.fn(async (_body: string) => {});
+  const network = vi.fn(async (_url: string, _init?: RequestInit) => {
+    throw Object.assign(new Error("pan"), { name: "AbortError" });
+  });
+  vi.stubGlobal("fetch", network);
+  const reporter = timingReporter("web", () => true, send, {
+    uuid: () => crypto.randomUUID(), accepts: () => true,
+  });
+  try {
+    const tiles = Array.from({ length: 100 }, () => reporter.measure("tile", request => request("/tiles/x")));
+    const point = reporter.measure("forecast", request => request("/api/forecast/x"));
+    await Promise.allSettled([...tiles, point]);
+    expect(network.mock.calls.filter(([, init]) => init?.headers)).toHaveLength(17);
+    await reporter.flush();
+    const samples = JSON.parse(send.mock.calls[0][0]).samples;
+    expect(samples).toHaveLength(17);
+    expect(samples[16]).toMatchObject({ operation: "forecast", outcome: "cancelled", traceparent: expect.any(String) });
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});

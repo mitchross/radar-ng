@@ -5,7 +5,13 @@ export const timings = timingReporter("web", () => import.meta.env.PROD && analy
   fetch("/api/performance", {
     method: "POST", headers: { "Content-Type": "application/json" }, body,
     credentials: "omit", referrerPolicy: "no-referrer", keepalive: true,
-  }));
+  }), {
+    uuid: () => crypto.randomUUID(),
+    accepts: url => new URL(url, location.href).origin === location.origin,
+  });
+
+export const timedFetch = (url: string, init?: RequestInit) =>
+  timings.measure(operationFor(url), request => request(url, init));
 
 export function operationFor(url: string): Operation {
   const key = url.split(/[/?]/, 4)[2];

@@ -373,7 +373,13 @@ async fn post_watch(State(state): State<AppState>, headers: HeaderMap, body: Byt
         "lng": watch.lng,
     });
     let queue = &state.config.temporal_alerts_task_queue;
-    match start_watch(&client, &workflow_id, queue, &input).await {
+    match crate::traces::remote(
+        "Temporal start watch",
+        start_watch(&client, &workflow_id, queue, &input),
+        Result::is_err,
+    )
+    .await
+    {
         Ok(run_id) => respond::json(
             StatusCode::CREATED,
             &json!({ "workflow_id": workflow_id, "run_id": run_id }),
@@ -408,7 +414,13 @@ async fn delete_watch(
         Err(resp) => return resp,
     };
     let workflow_id = watch_workflow_id(&user_id, &storm_cell_id);
-    match unpin(&client, &workflow_id).await {
+    match crate::traces::remote(
+        "Temporal unpin",
+        unpin(&client, &workflow_id),
+        Result::is_err,
+    )
+    .await
+    {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(err) if is_gone(&err.to_string()) => StatusCode::NO_CONTENT.into_response(),
         Err(err) => {
@@ -437,7 +449,13 @@ async fn get_watch(
         Err(resp) => return resp,
     };
     let workflow_id = watch_workflow_id(&user_id, &storm_cell_id);
-    match current_state(&client, &workflow_id).await {
+    match crate::traces::remote(
+        "Temporal query watch",
+        current_state(&client, &workflow_id),
+        Result::is_err,
+    )
+    .await
+    {
         Ok(full) => {
             let pick = |key: &str| full.get(key).cloned().unwrap_or(Value::Null);
             let count = |key: &str| {

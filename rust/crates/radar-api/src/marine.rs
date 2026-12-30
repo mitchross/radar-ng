@@ -51,6 +51,7 @@ async fn fetch_marine(state: &AppState, glat: f64, glon: f64) -> Result<Bytes, (
         ("forecast_days", "15".into()),
     ];
     let fetched = upstream::get(
+        "Open-Meteo marine",
         &state.http,
         &state.config.open_meteo_marine_base,
         &query,

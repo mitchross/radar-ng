@@ -206,6 +206,8 @@ pub struct Inner {
     pub telemetry_slots: Semaphore,
     /// Client for the telemetry relay: no redirects, so it only ever reaches `OTLP_UPSTREAM`.
     pub telemetry_http: reqwest::Client,
+    pub(crate) traces: Option<radar_core::traces::Exporter>,
+    pub(crate) trace_limiter: Mutex<RateLimiter>,
 }
 
 /// A moka weight in bytes, saturating at `u32::MAX`.
@@ -416,6 +418,12 @@ impl AppState {
                 config.telemetry_rate_burst,
             )),
             telemetry_slots: Semaphore::new(crate::telemetry::MAX_IN_FLIGHT),
+            // Separate process-wide budgets for client reports and server spans, including static tiles.
+            trace_limiter: Mutex::new(RateLimiter::new(
+                config.rate_limit_rps,
+                config.rate_limit_burst,
+            )),
+            traces: radar_core::traces::exporter(&config.otlp_upstream, &telemetry_http),
             telemetry_http,
             config,
         };

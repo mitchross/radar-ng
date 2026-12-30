@@ -213,7 +213,7 @@ EXPO_PUBLIC_BASEMAP_DARK_STYLE_URL=https://maps.vanillax.me/styles/dark.json
 | `TELEMETRY_TOKEN` | unset | When set, the relay requires `Authorization: Bearer <token>` (401 otherwise). Build the app with the same value in `EXPO_PUBLIC_TELEMETRY_TOKEN`. It ships inside the app, so treat it as a revocable abuse filter, not a secret. |
 | `TELEMETRY_RATE_PER_MIN` / `TELEMETRY_RATE_BURST` | `60` / `20` | Per-client limit for the relay, on top of the API limit. Bodies over 1 MiB answer 413. |
 
-### Performance and optional tracing
+### Performance and tracing
 
 Production mobile builds send timing reports only while using the default API.
 Set `EXPO_PUBLIC_PERFORMANCE_ENABLED=0` to disable them.
@@ -221,12 +221,26 @@ Production web builds use the same origin and respect Do Not Track and the Usage
 
 The server accepts `POST /api/performance` when `OTLP_UPSTREAM` is set. Otherwise it returns 404.
 Clients stop reporting for the session on 404. They pause for one minute after other HTTP errors or network failures.
-This rate-limited endpoint accepts up to 24 samples and 2 KiB per batch.
+This rate-limited endpoint accepts up to 24 samples and 4 KiB per batch.
 It writes local `client_timing` logs with platform, operation, duration in milliseconds and outcome.
 These are untrusted client measurements. The server never forwards these bodies to the collector.
+
+On a first-party request, the client creates a random W3C `traceparent` and reports it with the start time.
+The API builds a client span from the fixed fields and links its route and dependency spans under that ID.
+Find `radar-ng-web`, `radar-ng-mobile` and `radar-ng-api` in Tempo. Search the API logs by `trace_id`.
+A cache span includes time spent filling the cache. Use the nested spans to identify slow upstream calls.
+Clients without trace context still report timings. Reports with clocks more than five minutes out can lose their client spans.
+The API uses separate process-wide trace budgets for incoming requests and client samples.
+Each budget uses `API_RATE_LIMIT_RPS` and `API_RATE_LIMIT_BURST`. Exhaustion skips tracing without rejecting requests.
+Batches, tile samples and the export queue have limits. Network loss and shutdown can also leave partial traces.
+
+Set `OTLP_UPSTREAM` on Temporal workers to export `radar-ng-worker` traces.
+Each completed activity attempt records execution time and queue wait when the SDK provides scheduling times.
+Background jobs have their own traces. The spans exclude activity inputs, outputs and workflow IDs.
+
 The regular API metrics endpoint also exports `radar_ng_http_request_duration_seconds` histograms by method and route template.
 
-The app exports traces and logs only when built with `EXPO_PUBLIC_TELEMETRY_ENABLED=1`. It posts
+The app exports additional SDK spans and logs only when built with `EXPO_PUBLIC_TELEMETRY_ENABLED=1`. It posts
 them to its default stack (`EXPO_PUBLIC_RADAR_DEFAULT_URL`) at `/api/telemetry/v1/*`, so the server
 needs `OTLP_UPSTREAM` set. If the server sets `TELEMETRY_TOKEN`, put the same value in
 `EXPO_PUBLIC_TELEMETRY_TOKEN` in the git-ignored `frontend/.env.local`.

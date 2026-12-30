@@ -308,9 +308,16 @@ async fn fetch_domain(
         "{}/1.0.0/{layer}/default/{MATRIX_SET}/all/{range}.xml",
         state.config.gibs_wmts_base
     );
-    let fetched = upstream::get(&state.http, &url, &[], &[], DOMAIN_TIMEOUT)
-        .await
-        .ok()?;
+    let fetched = upstream::get(
+        "Satellite data",
+        &state.http,
+        &url,
+        &[],
+        &[],
+        DOMAIN_TIMEOUT,
+    )
+    .await
+    .ok()?;
     if !fetched.is_success() {
         tracing::warn!(status = %fetched.status, "GIBS DescribeDomains for {layer}");
         return None;
@@ -429,7 +436,7 @@ async fn fetch_tile(
         "{}/{layer}/default/{time}/{MATRIX_SET}/{z}/{y}/{x}.png",
         state.config.gibs_wmts_base
     );
-    let fetched = upstream::get(&state.http, &url, &[], &[], TILE_TIMEOUT)
+    let fetched = upstream::get("Satellite data", &state.http, &url, &[], &[], TILE_TIMEOUT)
         .await
         .map_err(|err| {
             tracing::warn!("GIBS tile {url}: {err}");

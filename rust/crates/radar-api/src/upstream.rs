@@ -80,13 +80,18 @@ impl Fetched {
 /// Returns the transport error (connect, timeout, body read) or [`UpstreamError::TooLarge`].
 /// A non-2xx status is **not** an error here; check [`Fetched::is_success`].
 pub async fn get(
+    service: &'static str,
     http: &reqwest::Client,
     url: &str,
     query: &[(&str, String)],
     headers: &[(&str, &str)],
     timeout: Duration,
 ) -> Result<Fetched, UpstreamError> {
-    get_limited(http, url, query, headers, timeout, MAX_BODY_BYTES).await
+    crate::traces::http(
+        service,
+        get_limited(http, url, query, headers, timeout, MAX_BODY_BYTES),
+    )
+    .await
 }
 
 async fn get_limited(

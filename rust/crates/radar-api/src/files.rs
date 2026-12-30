@@ -56,9 +56,13 @@ async fn passthrough(
         .into_response();
     }
     let path = state.state_file(file);
-    let outcome = tokio::task::spawn_blocking(move || read_file(&path, file))
-        .await
-        .unwrap_or(Read::Failed);
+    let outcome = crate::traces::dependency(
+        "Read worker output",
+        tokio::task::spawn_blocking(move || read_file(&path, file)),
+        |r| !matches!(r, Ok(Read::Value(_))),
+    )
+    .await
+    .unwrap_or(Read::Failed);
     let cc = respond::public_max_age(cache_max_age);
     match outcome {
         Read::Value(bytes) => {

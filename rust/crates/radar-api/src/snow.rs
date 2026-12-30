@@ -142,6 +142,7 @@ async fn fetch_hourly(state: &AppState, glat: f64, glon: f64) -> Option<Hourly> 
         ("timezone", "GMT".into()),
     ];
     let fetched = upstream::get(
+        "Open-Meteo snow",
         &state.http,
         &state.config.open_meteo_base,
         &query,

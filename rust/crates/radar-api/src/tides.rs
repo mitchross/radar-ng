@@ -106,9 +106,16 @@ async fn load_stations(state: &AppState) -> Result<Arc<Vec<TideStation>>, ()> {
             let url = format!("{}/stations.json", state.config.noaa_coops_mdapi_base);
             let query = [("type", "tidepredictions".to_string())];
             let headers = [("User-Agent", state.config.nws_user_agent.as_str())];
-            let fetched = upstream::get(&state.http, &url, &query, &headers, TIMEOUT)
-                .await
-                .map_err(|_| ())?;
+            let fetched = upstream::get(
+                "NOAA stations",
+                &state.http,
+                &url,
+                &query,
+                &headers,
+                TIMEOUT,
+            )
+            .await
+            .map_err(|_| ())?;
             if !fetched.is_success() {
                 return Err(());
             }
@@ -161,6 +168,7 @@ async fn fetch_coops_series(
     ];
     let headers = [("User-Agent", state.config.nws_user_agent.as_str())];
     let fetched = upstream::get(
+        "NOAA tides",
         &state.http,
         &state.config.noaa_coops_data_base,
         &query,

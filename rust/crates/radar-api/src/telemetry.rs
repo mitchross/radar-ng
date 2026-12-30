@@ -48,11 +48,14 @@ struct Timing {
     operation: String,
     ms: u32,
     outcome: String,
+    traceparent: Option<String>,
+    started_ms: Option<u64>,
 }
 
 impl Timing {
     fn valid(&self) -> bool {
         self.ms <= 300_000
+            && self.traceparent.is_some() == self.started_ms.is_some()
             && matches!(self.outcome.as_str(), "ok" | "error" | "cancelled")
             && matches!(
                 self.operation.as_str(),
@@ -101,7 +104,7 @@ async fn performance(State(state): State<AppState>, req: Request) -> StatusCode 
         return StatusCode::UNSUPPORTED_MEDIA_TYPE;
     }
     let Ok(Ok(body)) =
-        tokio::time::timeout(BODY_TIMEOUT, axum::body::to_bytes(req.into_body(), 2048)).await
+        tokio::time::timeout(BODY_TIMEOUT, axum::body::to_bytes(req.into_body(), 4096)).await
     else {
         return StatusCode::PAYLOAD_TOO_LARGE;
     };
@@ -115,7 +118,28 @@ async fn performance(State(state): State<AppState>, req: Request) -> StatusCode 
         return StatusCode::BAD_REQUEST;
     }
     for sample in report.samples {
+        let trace = sample
+            .traceparent
+            .as_deref()
+            .and_then(|header| crate::traces::Context::parse(state.traces.as_ref(), header))
+            .filter(|_| {
+                state
+                    .trace_limiter
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .admit("client", Instant::now(), false)
+            });
+        if let (Some(ctx), Some(start)) = (&trace, sample.started_ms) {
+            ctx.client(
+                &report.platform,
+                &sample.operation,
+                &sample.outcome,
+                start,
+                sample.ms,
+            );
+        }
         tracing::info!(
+            trace_id = trace.as_ref().map(|ctx| ctx.trace_id.as_str()),
             platform = %report.platform, operation = %sample.operation,
             duration_ms = sample.ms, outcome = %sample.outcome, "client_timing"
         );

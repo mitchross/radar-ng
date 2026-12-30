@@ -1028,7 +1028,12 @@ pub async fn chat(state: &AppState, system: &str, user: &str, max_tokens: u32) -
     }
     // Busy means skip, without touching the breaker (all slots in use).
     let _permit = state.llm_slots.try_acquire().ok()?;
-    let parsed = request_reply(state, system, user, max_tokens).await;
+    let parsed = crate::traces::remote(
+        "LLM completion",
+        request_reply(state, system, user, max_tokens),
+        Option::is_none,
+    )
+    .await;
     breaker_record(state, parsed.is_some());
     parsed
 }
@@ -1286,9 +1291,16 @@ async fn fetch_alert_properties(state: &AppState, alert_id: &str) -> Option<Valu
         ("User-Agent", state.config.nws_user_agent.as_str()),
         ("Accept", "application/geo+json"),
     ];
-    let fetched = upstream::get(&state.http, &url, &[], &headers, Duration::from_secs(8))
-        .await
-        .ok()?;
+    let fetched = upstream::get(
+        "NWS alert",
+        &state.http,
+        &url,
+        &[],
+        &headers,
+        Duration::from_secs(8),
+    )
+    .await
+    .ok()?;
     if !fetched.is_success() {
         return None;
     }

@@ -173,7 +173,7 @@ async fn geocoder_search(state: &AppState, query: &str, limit: i64) -> Option<Va
     let url = format!("{}/v1/places", state.config.geocoder_url);
     let params = vec![("q", query.to_string()), ("limit", limit.to_string())];
     let timeout = upstream_timeout(state, 1.0);
-    let fetched = upstream::get(&state.http, &url, &params, &[], timeout)
+    let fetched = upstream::get("Geocoder search", &state.http, &url, &params, &[], timeout)
         .await
         .ok()?;
     if !fetched.is_success() {
@@ -200,7 +200,7 @@ async fn photon_search(state: &AppState, query: &str, limit: i64) -> Option<Valu
         ("lang", "en".to_string()),
     ];
     let timeout = upstream_timeout(state, 1.0);
-    let fetched = upstream::get(&state.http, &url, &params, &[], timeout)
+    let fetched = upstream::get("Photon search", &state.http, &url, &params, &[], timeout)
         .await
         .ok()?;
     if !fetched.is_success() {
@@ -277,7 +277,7 @@ async fn geocoder_reverse(state: &AppState, lat: f64, lon: f64) -> Result<Option
     let url = format!("{}/v1/reverse-place", state.config.geocoder_url);
     let params = vec![("lat", float_repr(lat)), ("lon", float_repr(lon))];
     let timeout = upstream_timeout(state, 1.0);
-    let fetched = upstream::get(&state.http, &url, &params, &[], timeout)
+    let fetched = upstream::get("Geocoder reverse", &state.http, &url, &params, &[], timeout)
         .await
         .map_err(|_| ())?;
     if fetched.status == StatusCode::NOT_FOUND {
@@ -303,7 +303,7 @@ async fn photon_reverse(state: &AppState, lat: f64, lon: f64) -> Result<Option<V
         ("lang", "en".to_string()),
     ];
     let timeout = upstream_timeout(state, 1.0);
-    let fetched = upstream::get(&state.http, &url, &params, &[], timeout)
+    let fetched = upstream::get("Photon reverse", &state.http, &url, &params, &[], timeout)
         .await
         .map_err(|_| ())?;
     if !fetched.is_success() {

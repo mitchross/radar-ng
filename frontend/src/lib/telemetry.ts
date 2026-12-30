@@ -17,6 +17,7 @@ import {
 import { logs, SeverityNumber } from "@opentelemetry/api-logs";
 
 import { operationFor, timings } from "./timings";
+import type { TimedFetch } from "../../../web/src/shared/timings";
 import Constants from "expo-constants";
 import { Platform } from "react-native";
 import {
@@ -96,13 +97,13 @@ export function recordSpanError(span: Span, error: unknown): void {
 // automatically; the inner function gets the span so it can add attributes.
 export async function trace<T>(
   name: string,
-  fn: (span: Span) => Promise<T>,
+  fn: (span: Span, request: TimedFetch) => Promise<T>,
   attributes?: TelemetryAttributes,
 ): Promise<T> {
   const span = tracer.startSpan(name, { attributes: privacySafeAttributes(attributes) });
   try {
-    return await timings.measure(operationFor(name), () =>
-      context.with(otelTrace.setSpan(context.active(), span), () => fn(span)),
+    return await timings.measure(operationFor(name), request =>
+      context.with(otelTrace.setSpan(context.active(), span), () => fn(span, request)),
     );
   } catch (err) {
     // Free-form exception messages/stacks can contain request URLs and exact

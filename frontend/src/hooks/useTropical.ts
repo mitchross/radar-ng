@@ -35,8 +35,8 @@ export function useTropical() {
   return useQuery({
     queryKey: ["tropical", serverUrl],
     queryFn: ({ signal }): Promise<TropicalCollection> =>
-      trace("api.fetchTropical", async (span) => {
-        const r = await fetchWithTimeout(`${serverUrl}/api/tropical`, {}, signal);
+      trace("api.fetchTropical", async (span, request) => {
+        const r = await fetchWithTimeout(`${serverUrl}/api/tropical`, request, signal);
         span.setAttribute("http.status_code", r.status);
         if (!r.ok) throw new Error(`tropical fetch ${r.status}`);
         const json = (await r.json()) as TropicalCollection;
