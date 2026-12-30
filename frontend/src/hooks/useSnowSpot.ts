@@ -2,13 +2,16 @@
 import { useEffect } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { create } from "zustand";
+import { timings } from "../lib/timings";
 import { fetchWithTimeout } from "../lib/api";
 import { parseSnowSpot, snowSpotPath, type SnowSpot } from "../lib/snowSpot";
 
 export async function fetchSnowSpot(serverUrl: string, lat: number, lon: number, signal?: AbortSignal): Promise<SnowSpot | null> {
-  const res = await fetchWithTimeout(`${serverUrl}${snowSpotPath(lat, lon)}`, {}, signal);
-  if (!res.ok) throw new Error(`snow spot ${res.status}`);
-  return parseSnowSpot(await res.json());
+  return timings.measure("snow", async () => {
+    const res = await fetchWithTimeout(`${serverUrl}${snowSpotPath(lat, lon)}`, {}, signal);
+    if (!res.ok) throw new Error(`snow spot ${res.status}`);
+    return parseSnowSpot(await res.json());
+  });
 }
 
 export function useSnowSpot(serverUrl: string, lat: number, lon: number) {

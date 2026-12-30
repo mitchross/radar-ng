@@ -1,6 +1,6 @@
 export type Operation = "manifest" | "forecast" | "compare" | "alerts" | "nowcast" | "geocode"
   | "style" | "map" | "frame" | "tile" | "paint" | "wind" | "storms" | "lightning" | "inspect" | "tropical"
-  | "marine" | "tides" | "altitude" | "isobars" | "archive" | "briefing" | "prefetch" | "status" | "other";
+  | "marine" | "tides" | "altitude" | "isobars" | "archive" | "briefing" | "explain" | "snow" | "prefetch" | "status" | "other";
 type Outcome = "ok" | "error" | "cancelled";
 type Sample = { operation: Operation; ms: number; outcome: Outcome };
 

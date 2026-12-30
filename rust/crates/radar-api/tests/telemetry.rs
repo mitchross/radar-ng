@@ -255,7 +255,12 @@ async fn performance_accepts_only_bounded_timings_and_never_relays_them() {
             .unwrap()
     };
     let sample = serde_json::json!({"operation":"forecast","ms":140,"outcome":"ok"});
-    let valid = serde_json::json!({"platform":"ios","samples":[sample]});
+    let valid = serde_json::json!({"platform":"ios","samples":[
+        sample,
+        {"operation":"explain","ms":15,"outcome":"cancelled"},
+        {"operation":"snow","ms":3100,"outcome":"ok"},
+        {"operation":"briefing","ms":10000,"outcome":"error"}
+    ]});
     assert_eq!(
         status(&server, post_sample(valid.clone())).await.0,
         StatusCode::NO_CONTENT

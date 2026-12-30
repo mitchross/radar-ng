@@ -1691,10 +1691,14 @@ async function renderSnowSpot(fc: Forecast, lat: number, lon: number) {
   if (spot === undefined) {
     // A failed call is not cached: the next forecast refresh tries again.
     try {
-      const res = await fetch(path);
-      const text = res.ok ? await res.text() : "";
-      spot = text ? parseSnowSpot(JSON.parse(text)) : null;
-      if (res.ok) snowSpots.set(path, spot, Math.max(64, text.length));
+      const { value, size } = await timings.measure("snow", async () => {
+        const res = await fetch(path);
+        if (!res.ok) throw new Error(`snow spot ${res.status}`);
+        const text = await res.text();
+        return { value: text ? parseSnowSpot(JSON.parse(text)) : null, size: text.length };
+      });
+      spot = value;
+      snowSpots.set(path, spot, Math.max(64, size));
     } catch {
       spot = null;
     }

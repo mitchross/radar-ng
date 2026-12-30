@@ -1,6 +1,7 @@
 import { SELF_HOSTED } from "./constants";
 import { PRECISION, roundCoords } from "./coordinates";
 import { trace } from "./telemetry";
+import { timings } from "./timings";
 import { parseSelfHostedManifest } from "./manifest";
 import { DEFAULT_FORECAST_MODEL, type ForecastModelId } from "../../../web/src/shared/forecastModels";
 import type { MarineResponse, TideResponse } from "../../../web/src/shared/marine";
@@ -333,9 +334,11 @@ export async function fetchBriefing(
   const { lat: rLat, lon: rLon } = roundCoords(lat, lon, PRECISION.WEATHER);
   const q = `lat=${rLat}&lon=${rLon}&place=${encodeURIComponent(place.slice(0, 60))}`;
   try {
-    const res = await fetchWithTimeout(`${serverUrl}/api/briefing?${q}`, {}, signal, 25_000);
-    if (!res.ok) return null;
-    const body = (await res.json()) as { available?: boolean } & Partial<Briefing>;
+    const body = await timings.measure("briefing", async () => {
+      const res = await fetchWithTimeout(`${serverUrl}/api/briefing?${q}`, {}, signal, 25_000);
+      if (!res.ok) throw new Error(`briefing ${res.status}`);
+      return (await res.json()) as { available?: boolean } & Partial<Briefing>;
+    });
     return body.available && body.body
       ? {
           headline: body.headline ?? "",
@@ -370,9 +373,11 @@ export async function explainAlert(
   signal?: AbortSignal,
 ): Promise<{ what: string; do: string; timing?: string; impact?: string } | null> {
   try {
-    const res = await fetchWithTimeout(`${serverUrl}/api/alerts/explain?id=${encodeURIComponent(id)}`, {}, signal, 25_000);
-    if (!res.ok) return null;
-    const body = (await res.json()) as { available?: boolean; what?: string; do?: string; timing?: string; impact?: string };
+    const body = await timings.measure("explain", async () => {
+      const res = await fetchWithTimeout(`${serverUrl}/api/alerts/explain?id=${encodeURIComponent(id)}`, {}, signal, 25_000);
+      if (!res.ok) throw new Error(`explain ${res.status}`);
+      return (await res.json()) as { available?: boolean; what?: string; do?: string; timing?: string; impact?: string };
+    });
     return body.available && body.what
       ? {
           what: body.what,

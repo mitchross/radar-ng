@@ -6,6 +6,8 @@ it("groups paths without retaining search text, coordinates or errors", async ()
   const send = vi.fn(async (_body: string) => {});
   const reporter = timingReporter("web", () => true, send);
   expect(operationFor("/api/forecast/45/42/compare")).toBe("compare");
+  expect(operationFor("/api/alerts/explain?id=private")).toBe("explain");
+  expect(operationFor("/api/alerts?lat=1")).toBe("alerts");
   expect(operationFor("/api/manifest.json")).toBe("manifest");
   expect(operationFor("/api/private?q=me")).toBe("other");
   const failure = new Error("private");

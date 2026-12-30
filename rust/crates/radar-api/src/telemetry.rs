@@ -78,6 +78,8 @@ impl Timing {
                     | "isobars"
                     | "archive"
                     | "briefing"
+                    | "explain"
+                    | "snow"
                     | "prefetch"
                     | "status"
                     | "other"

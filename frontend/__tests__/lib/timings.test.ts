@@ -1,4 +1,5 @@
 import { bindTimingStack, operationFor, timings } from "../../src/lib/timings";
+import { explainAlert, fetchBriefing } from "../../src/lib/api";
 import { SELF_HOSTED } from "../../src/lib/constants";
 import { timingReporter } from "../../../web/src/shared/timings";
 
@@ -35,8 +36,15 @@ it("sends production timings only on the default stack", async () => {
     await timings.flush();
     expect(post).not.toHaveBeenCalled();
     serverUrl = SELF_HOSTED.DEFAULT_URL;
+    post.mockResolvedValueOnce({ ok: false, status: 503 } as Response);
+    await expect(fetchBriefing(serverUrl, 1, 2, "private")).resolves.toBeNull();
+    post.mockRejectedValueOnce(Object.assign(new Error("private"), { name: "AbortError" }));
+    await expect(explainAlert(serverUrl, "private")).resolves.toBeNull();
     timings.record("forecast", 4);
     await timings.flush();
+    const body = JSON.parse(post.mock.calls[2][1]?.body as string);
+    expect(body.samples[0]).toEqual({ operation: "briefing", outcome: "error", ms: expect.any(Number) });
+    expect(body.samples[1]).toEqual({ operation: "explain", outcome: "cancelled", ms: expect.any(Number) });
     expect(post).toHaveBeenCalledWith(SELF_HOSTED.DEFAULT_URL + "/api/performance",
       expect.objectContaining({ credentials: "omit", body: expect.stringContaining('"ms":4') }));
   } finally {
