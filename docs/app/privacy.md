@@ -135,6 +135,8 @@ The web client honors Do Not Track and the analytics preference. The app has no 
 
 Production mobile builds send timing samples by default while using the build's default stack.
 Disable them with `EXPO_PUBLIC_PERFORMANCE_ENABLED=0`.
+The phone shares this setting with Apple Watch, CarPlay and the radar widget.
+They report request and refresh times under separate platform names. Basemap requests carry no trace header.
 The timing reports exclude coordinates, URLs, device and session identifiers, and exception text.
 For traced requests, a random per-request ID links the start time and duration to the API route and dependency timings.
 The server exports these spans to the configured collector. The stack logs accepted samples under the same retention policy as API logs.

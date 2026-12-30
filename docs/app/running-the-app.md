@@ -158,10 +158,17 @@ Set `SENTRY_AUTH_TOKEN` only in the build environment. Keep it out of Expo publi
 An empty `EXPO_PUBLIC_GLITCHTIP_DSN` disables reporting for that build.
 
 On the upstream Mac and Android release hosts, store the symbol upload token in
-`~/.radar-ng/glitchtip-token` with mode `0600`. The Expo plugin uses the private URL for source
-maps and native debug files. Without the token, upstream CI still enables reporting and skips symbol uploads.
+`~/.radar-ng/glitchtip-token` with mode `0600`. The upstream iOS and web symbol jobs require this token.
+The Expo plugin sends JavaScript source maps to the private server.
 Local builds need the token file or an explicit DSN to enable reporting.
 Rebuild the native app after changing configuration. Check a controlled test crash after reopening the app.
+
+Before TestFlight, the Mac checks every app, Watch and widget architecture against the archive's dSYMs.
+CarPlay uses the phone binary. The runner retrieves missing MapLibre symbols from the matching upstream release and checks their UUIDs.
+The job blocks TestFlight until GlitchTip lists all required UUIDs.
+The Mac keeps pending symbols under `~/.radar-ng/pending-dsyms` and retries them on the next build.
+It also checks the previous archive and Xcode intermediates for recoverable symbols.
+Symbols alone cannot collect crashes from standalone Watch and widget processes.
 
 The upstream web build sends errors to the same origin only on `radar.vanillax.me`.
 The trusted Mac runner regenerates hidden maps on master pushes with the same Bun runtime and analytics

@@ -30,6 +30,7 @@ export function sharedStateJson(s: SharedStateInput): string {
   return JSON.stringify({
     v: SHARED_STATE_VERSION,
     serverUrl: s.serverUrl,
+    performanceEnabled: process.env.EXPO_PUBLIC_PERFORMANCE_ENABLED !== "0",
     palette: s.activePalette,
     temperatureUnit: s.temperatureUnit,
     location: coords

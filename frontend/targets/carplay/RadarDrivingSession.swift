@@ -114,7 +114,11 @@ final class RadarDrivingSession: NSObject, AVSpeechSynthesizerDelegate {
         lastRadarRefresh = .now
         radarTask = Task { [weak self] in
             guard let self else { return }
-            defer { self.radarTask = nil }
+            let timing = RadarTiming(.carplay, .frame)
+            defer {
+                timing?.finish(Task.isCancelled ? .cancelled : (self.radarFailed ? .error : .ok))
+                self.radarTask = nil
+            }
             do {
                 let next = try await RadarAPI.latestFrame()
                 try Task.checkCancellation()

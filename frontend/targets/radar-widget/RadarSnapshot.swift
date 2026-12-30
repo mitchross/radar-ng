@@ -28,6 +28,7 @@ enum RadarSnapshot {
               (-130 ... -60).contains(coordinate.longitude) else {
             return RadarEntry(date: .now, message: "Radar covers the continental US")
         }
+        let timing = RadarTiming(.widget, .frame)
         do {
             // Read once: the manifest and its tiles must come from the same server.
             let server = RadarShared.serverURL
@@ -35,24 +36,26 @@ enum RadarSnapshot {
             guard let frame = try RadarFrame.latest(inManifest: manifest),
                   let observedAt = frame.observedAt else { throw SnapshotError.unavailable }
             let image = try await render(coordinate, frame: frame, palette: frame.palette, server: server)
+            timing?.finish(.ok)
             return RadarEntry(date: .now, image: image, observedAt: observedAt,
                               message: frame.isFresh() ? "Nearby · Snapshot" : "Older radar", place: place)
         } catch {
+            timing?.finish(Task.isCancelled ? .cancelled : .error)
             // Missing tiles must not masquerade as dry conditions.
             return RadarEntry(date: .now, message: "Radar unavailable · Try later")
         }
     }
 
-    private static func fetch(_ url: URL) async throws -> Data {
-        guard let data = try await fetchTile(url) else { throw SnapshotError.unavailable }
+    private static func fetch(_ url: URL, operation: RadarTiming.Operation = .manifest) async throws -> Data {
+        guard let data = try await fetchTile(url, operation: operation) else { throw SnapshotError.unavailable }
         return data
     }
 
     /// Nil for a dry tile (204/404, see RadarTileStatus); other statuses and network errors throw.
-    private static func fetchTile(_ url: URL) async throws -> Data? {
+    private static func fetchTile(_ url: URL, operation: RadarTiming.Operation = .tile) async throws -> Data? {
         var request = URLRequest(url: url)
         request.timeoutInterval = 8
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await RadarTiming.data(for: request, client: .widget, operation: operation)
         guard let http = response as? HTTPURLResponse else { throw SnapshotError.unavailable }
         switch RadarTileStatus.of(http.statusCode) {
         case .image: return data
@@ -77,7 +80,7 @@ enum RadarSnapshot {
                                             basemap, coordinate.longitude, coordinate.latitude, zoom - 1,
                                             Int(size.width), Int(size.height)))
         async let basemapImage: UIImage? = {
-            guard let basemapURL, let data = try? await fetch(basemapURL) else { return nil }
+            guard let basemapURL, let data = try? await fetch(basemapURL, operation: .map) else { return nil }
             return UIImage(data: data)
         }()
 

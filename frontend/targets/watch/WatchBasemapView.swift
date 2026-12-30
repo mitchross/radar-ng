@@ -42,7 +42,7 @@ struct WatchBasemapView: View {
             request.timeoutInterval = 10
             request.setValue("radar-ng/2.0 (watchOS)", forHTTPHeaderField: "User-Agent")
             do {
-                let (data, response) = try await URLSession.shared.data(for: request)
+                let (data, response) = try await RadarTiming.data(for: request, client: .watchos, operation: .map)
                 guard !Task.isCancelled else { return }
                 guard (response as? HTTPURLResponse)?.statusCode == 200, let decoded = UIImage(data: data) else {
                     unavailable = true

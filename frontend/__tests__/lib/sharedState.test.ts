@@ -13,6 +13,19 @@ const base: SharedStateInput = {
 };
 
 describe("shared state for the widget, CarPlay and Watch", () => {
+  it("shares the performance default and the build override", () => {
+    const original = process.env.EXPO_PUBLIC_PERFORMANCE_ENABLED;
+    try {
+      delete process.env.EXPO_PUBLIC_PERFORMANCE_ENABLED;
+      expect(JSON.parse(sharedStateJson(base)).performanceEnabled).toBe(true);
+      process.env.EXPO_PUBLIC_PERFORMANCE_ENABLED = "0";
+      expect(JSON.parse(sharedStateJson(base)).performanceEnabled).toBe(false);
+    } finally {
+      if (original === undefined) delete process.env.EXPO_PUBLIC_PERFORMANCE_ENABLED;
+      else process.env.EXPO_PUBLIC_PERFORMANCE_ENABLED = original;
+    }
+  });
+
   it("carries a rounded device fix with its label and age", () => {
     const s = JSON.parse(sharedStateJson(base));
     expect(s).toMatchObject({ v: 1, serverUrl: base.serverUrl, palette: "classic", temperatureUnit: "fahrenheit" });

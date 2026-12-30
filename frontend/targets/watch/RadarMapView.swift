@@ -253,7 +253,7 @@ private struct TileImage: View {
             do {
                 var request = URLRequest(url: url)
                 request.timeoutInterval = 8
-                let (data, response) = try await URLSession.shared.data(for: request)
+                let (data, response) = try await RadarTiming.data(for: request, client: .watchos, operation: .tile)
                 guard !Task.isCancelled else { return }
                 let status = RadarTileStatus.of((response as? HTTPURLResponse)?.statusCode)
                 if status == .clear { return }

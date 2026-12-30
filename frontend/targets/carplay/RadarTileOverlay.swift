@@ -189,12 +189,16 @@ final class RadarParentTiles: @unchecked Sendable {
         var request = URLRequest(url: url)
         request.timeoutInterval = 8
         request.setValue(RadarTileOverlay.userAgent, forHTTPHeaderField: "User-Agent")
+        let timing = RadarTiming(.carplay, .tile, url: url)
+        timing?.attach(to: &request)
         session.dataTask(with: request) { [weak self] data, response, error in
             let status = error == nil ? RadarTileStatus.of((response as? HTTPURLResponse)?.statusCode) : .failure
             var entry = Entry(status: status == .image ? .failure : status)
             if status == .image, let data, let image = UIImage(data: data)?.cgImage {
                 entry = Entry(status: .image, data: data, image: image)
             }
+            let cancelled = (error as? URLError)?.code == .cancelled
+            timing?.finish(cancelled ? .cancelled : (entry.status == .failure ? .error : .ok))
             self?.finish(key, entry)
         }.resume()
     }
