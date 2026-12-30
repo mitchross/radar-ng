@@ -4,7 +4,7 @@ use crate::{
     decode::{Moment, Ray, Sweep, VolumeSite},
 };
 use futures_util::StreamExt;
-use object_store::memory::InMemory;
+use object_store::{ObjectStoreExt, memory::InMemory};
 
 struct Harness {
     url: String,

@@ -1,7 +1,7 @@
 use crate::{decode::Sweep, feed::Source};
 use anyhow::{Context, Result, ensure};
 use futures_util::StreamExt;
-use object_store::{ObjectStore, PutMode, path::Path};
+use object_store::{ObjectStore, ObjectStoreExt, PutMode, path::Path};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 

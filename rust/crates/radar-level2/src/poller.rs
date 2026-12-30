@@ -8,7 +8,7 @@ use crate::{
     tracer,
 };
 use anyhow::{Result, ensure};
-use object_store::{ObjectStore, aws::AmazonS3Builder, path::Path};
+use object_store::{ObjectStore, ObjectStoreExt, aws::AmazonS3Builder, path::Path};
 use std::{
     sync::{
         Arc,

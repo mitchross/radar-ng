@@ -2,7 +2,7 @@
 //! `LEVEL2_HARNESS_REQUIRE_PG=1` turns a missing database into a failure instead of a skip.
 
 use anyhow::Result;
-use object_store::{ObjectStore, PutPayload, memory::InMemory, path::Path};
+use object_store::{ObjectStore, ObjectStoreExt, PutPayload, memory::InMemory, path::Path};
 use radar_level2::{feed::Feed, leases::Pool, metrics, poller::Poller};
 use std::sync::Arc;
 

@@ -11,7 +11,7 @@ use anyhow::{Context, Result, ensure};
 use async_trait::async_trait;
 use chrono::{DateTime, TimeDelta, Utc};
 use futures_util::{StreamExt, stream};
-use object_store::{ObjectStore, path::Path};
+use object_store::{ObjectStore, ObjectStoreExt, path::Path};
 use radar_core::{manifest::parse_manifest_value, time::isoformat_utc};
 use serde_json::{Value, json};
 use std::{sync::Arc, time::Duration};
