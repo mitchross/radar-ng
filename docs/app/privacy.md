@@ -125,10 +125,17 @@ or ZFS snapshots that retain deleted chunks past Loki's 24 h.
 
 ### 4.2 Everything else
 
-The app has no analytics SDK, no crash reporter and no advertising SDK.
+Official release builds use the Sentry client SDK to send crashes to the operator's self-hosted GlitchTip project.
+Crash reporting uses its own build setting, separate from performance sampling and optional OpenTelemetry logs.
+The app sends crash stacks, build and device diagnostics. A native crash can upload on the next launch.
+JavaScript reports remove exception text, request details, breadcrumbs, user fields and frame variables.
+Native reports bypass the JavaScript filter and may contain diagnostic text or identifiers.
+GlitchTip scrubs IP addresses and sensitive fields. The upstream deployment keeps events for 30 days, with separate backup retention.
+The web client honors Do Not Track and the analytics preference. The app has no advertising SDK.
+
 Production mobile builds send timing samples by default while using the build's default stack.
 Disable them with `EXPO_PUBLIC_PERFORMANCE_ENABLED=0`.
-The reports exclude coordinates, URLs, device and session identifiers, and exception text.
+The timing reports exclude coordinates, URLs, device and session identifiers, and exception text.
 For traced requests, a random per-request ID links the start time and duration to the API route and dependency timings.
 The server exports these spans to the configured collector. The stack logs accepted samples under the same retention policy as API logs.
 The trace ID can link a timing to the corresponding access log, which can include the rounded position described above.
@@ -149,9 +156,9 @@ Privacy labels for the submitted build (default server = first-party):
   Not linked to the user's identity. Sent only to the developer's own tile server.
 - **Location → Precise Location.** Collected, but only on the alerts path (§1). Same purposes and
   linkage. *If the executor round alerts to 2 decimals, drop this row.*
-- **Identifiers.** None collected by the app. The server sees source IPs in access logs (§4.1); do
+- **Identifiers.** Check the crash SDK for diagnostic identifiers before submission. The server sees source IPs in access logs (§4.1); do
   not declare an identifier unless the logs begin feeding an account or an ad system.
-- **Diagnostics.** Performance data by default. Additional SDK spans and logs require `EXPO_PUBLIC_TELEMETRY_ENABLED=1`.
+- **Diagnostics.** Official builds collect crash and performance data for app functionality. Additional SDK spans and logs require `EXPO_PUBLIC_TELEMETRY_ENABLED=1`.
 - **Tracking.** No. Nothing is used to track across apps or websites, and the app contacts no third
   party at runtime.
 - **Privacy policy URL.** Required for the location rows and **not yet present** in `app.json`.
@@ -166,9 +173,8 @@ will need once it exists:
 - **Location → Precise location.** Collected, same handling, or drop this row if alerts move to 2
   decimals.
 - **Data deletion.** No account and no server-side user record, so there is nothing for a user to
-  request deletion of; the access-log retention in §4.1 is the one caveat and it is bounded at ~24 h.
-- **Diagnostics.** Builds send performance data by default. Confirm no third-party SDK is bundled that reports
-  independently.
+  request deletion of; see §4 for access-log and crash retention.
+- **Diagnostics.** Official builds collect crash logs and performance data for app functionality.
 - `ACCESS_FINE_LOCATION` is requested alongside `ACCESS_COARSE_LOCATION`. The app asks for
   `Location.Accuracy.Balanced`, so check whether `ACCESS_FINE_LOCATION` is still needed before
   answering. An unnecessary permission is an easy rejection.

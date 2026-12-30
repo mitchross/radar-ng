@@ -39,6 +39,17 @@ function withBuildRun(config) {
 
 module.exports = ({ config: input }) => {
   const config = withBuildRun(withIdentity(input));
+  if (process.env.EXPO_PUBLIC_GLITCHTIP_DSN) {
+    if (!process.env.SENTRY_URL?.startsWith("https://")) {
+      throw new Error("Set SENTRY_URL to the HTTPS address of your private GlitchTip server");
+    }
+    config.plugins = [...(config.plugins ?? []), ["@sentry/react-native/expo", {
+      url: process.env.SENTRY_URL,
+      organization: process.env.SENTRY_ORG || "homelab",
+      project: process.env.SENTRY_PROJECT || "radar-ng",
+      disableAutoUpload: !process.env.SENTRY_AUTH_TOKEN,
+    }]];
+  }
   if (process.env.RADAR_CARPLAY !== "1") return config;
 
   const plugins = (config.plugins ?? []).map((entry) => {

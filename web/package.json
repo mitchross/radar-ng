@@ -5,17 +5,20 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "tsc --noEmit && vite build",
+    "build": "tsc --noEmit && bun run build:symbols && find dist -type f -name '*.map' -delete",
+    "build:symbols": "bun --bun vite build --sourcemap hidden && SENTRY_DISABLE_UPDATE_CHECK=true bun node_modules/@sentry/cli/bin/sentry-cli sourcemaps inject dist/assets",
     "preview": "vite preview",
     "test": "vitest run",
     "e2e": "playwright test -c e2e"
   },
   "dependencies": {
+    "@sentry/browser": "10.78.2",
     "astronomy-engine": "2.1.19",
     "maplibre-gl": "^6.23.1"
   },
   "devDependencies": {
     "@playwright/test": "^1.66.1",
+    "@sentry/cli": "3.8.2",
     "@types/node": "^26.6.12",
     "typescript": "^7.1.2",
     "vite": "^8.4.6",

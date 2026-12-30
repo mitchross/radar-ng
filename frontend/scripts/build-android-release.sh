@@ -28,6 +28,7 @@ VERSION_NAME="$(node -p "require('./app.json').expo.version")"
 VERSION_CODE="$(node -p "require('./app.json').expo.android.versionCode")"
 echo "==> radarng ${VERSION_NAME} (${VERSION_CODE}), ${FORMAT}"
 
+source ./scripts/glitchtip.sh
 if [[ "${SKIP_PREBUILD:-0}" != "1" ]]; then
   # SDK 57+ prebuild recreates android/ from app.json and plugins; it holds only generated files.
   bunx expo prebuild --platform android --no-install

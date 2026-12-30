@@ -9,7 +9,7 @@ import path from "path";
  */
 
 const ROOT = path.join(__dirname, "..");
-const SCANNED = ["src", "targets", "plugins", "app.json", "app.config.js", "identity.js", ".env.production"];
+const SCANNED = ["src", "targets", "plugins", "scripts/glitchtip.sh", "app.json", "app.config.js", "identity.js", ".env.production"];
 
 // The deployment's own servers (the upstream ones, plus a fork's from identity.js),
 // and placeholders used in docs and examples.
@@ -18,6 +18,8 @@ const identity = require("../identity");
 const ALLOWED_HOSTS = new Set([
   "radar-ng-api.vanillax.me",
   "maps.vanillax.me",
+  "glitchtip.vanillax.me",
+  "ingest-glitchtip.vanillax.me",
   new URL(identity.defaultServerUrl).hostname,
   new URL(identity.basemapRasterUrl).hostname,
   "localhost",
@@ -35,14 +37,14 @@ function files(entry: string): string[] {
   );
 }
 
-const sources = SCANNED.flatMap(files).filter((f) => /\.(tsx?|jsx?|swift|json|plist)$|\.env/.test(f));
+const sources = SCANNED.flatMap(files).filter((f) => /\.(tsx?|jsx?|swift|json|plist|sh)$|\.env/.test(f));
 
 describe("self-hosted only", () => {
   it("references no host outside the user's own servers", () => {
     const offenders: string[] = [];
     for (const file of sources) {
       const text = readFileSync(file, "utf8");
-      for (const match of text.matchAll(/https?:\/\/([a-zA-Z0-9.-]+)/g)) {
+      for (const match of text.matchAll(/https?:\/\/(?:[a-f0-9]{32}@)?([a-zA-Z0-9.-]+)/g)) {
         const host = match[1].toLowerCase();
         // Property-list DOCTYPE lines name Apple's DTD; nothing fetches it.
         if (file.endsWith(".plist") && host === "www.apple.com") continue;

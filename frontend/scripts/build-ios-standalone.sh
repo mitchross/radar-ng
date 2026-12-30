@@ -30,6 +30,7 @@ QUIET="${QUIET:-1}"
 # hours since epoch (~500k) stays well inside Launch Services' 21-bit second field.
 # Prebuild is what writes the build number into the app, widget and Watch targets, so regenerate the
 # native project the way CI does. Set IOS_BUILD_RUN yourself to skip this and use the project you prebuilt.
+source ./scripts/glitchtip.sh
 if [[ -z "${IOS_BUILD_RUN:-}" ]]; then
   t=$(date -u +%s)
   export IOS_BUILD_RUN="$((t / 3600)).$(( (t % 3600) / 60 * 10 ))"
