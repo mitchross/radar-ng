@@ -7,7 +7,7 @@ Read this whole file before changing anything under `rust/`, `deploy/Dockerfile`
 
 ## 1. Toolchain
 
-- Rust **1.100.0**, pinned in `rust/rust-toolchain.toml` (with clippy and rustfmt). rustup installs it
+- Rust **1.101.0**, pinned in `rust/rust-toolchain.toml` (with clippy and rustfmt). rustup installs it
   automatically. **Never bump it in passing**: CI, the Docker builder and local builds share it so
   clippy sees the same lints everywhere. A bump is its own PR. `rust-version` in `rust/Cargo.toml`
   (the MSRV) is kept equal to the pin so clippy's MSRV-aware lints suggest the newest std APIs.

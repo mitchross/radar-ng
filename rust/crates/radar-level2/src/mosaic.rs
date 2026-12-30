@@ -429,8 +429,8 @@ fn score_threshold(
             (false, false) => {}
         }
     }
-    let div = |num: u64, den: u64| (den > 0).then(|| num as f64 / den as f64);
-    let bias = (h + m > 0).then(|| (h + f) as f64 / (h + m) as f64);
+    let div = |num: u64, den: u64| (den > 0).then_some(num as f64 / den as f64);
+    let bias = div(h + f, h + m);
     (div(h, h + m + f), div(h, h + m), div(f, h + f), bias)
 }
 
