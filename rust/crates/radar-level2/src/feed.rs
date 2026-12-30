@@ -249,11 +249,17 @@ pub fn chunk_identity(key: &str) -> Option<(String, u16, char)> {
     ))
 }
 
-pub struct Acquisition {
-    pub sweeps: Vec<Sweep>,
-    pub sources: Vec<Source>,
-    /// Newest source `LastModified` among the objects read: when the sweep's data reached NOAA's bucket.
+/// One completed lowest sweep paired with the exact arrival timestamp and sources that built it.
+pub struct AcquiredSweep {
+    pub sweep: Sweep,
+    /// Newest source `LastModified` among the objects read up through completing this sweep.
     pub arrived: Option<DateTime<Utc>>,
+    /// Exact provenance sources read up through completing this sweep.
+    pub sources: Vec<Source>,
+}
+
+pub struct Acquisition {
+    pub sweeps: Vec<AcquiredSweep>,
 }
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Source {
@@ -280,7 +286,7 @@ impl Feed {
             .context("bad chunk")?
             .0;
         let mut index = 0;
-        while index < group.len() {
+        'outer: while index < group.len() {
             let mut batch = Vec::with_capacity(CHUNK_FETCH_BATCH);
             let mut planned_total = total;
             for (offset, object) in group[index..].iter().enumerate().take(CHUNK_FETCH_BATCH) {
@@ -317,11 +323,13 @@ impl Feed {
             )
             .await;
             let batch_len = batch.len();
-            let mut done = false;
             for (object, fetched) in batch.into_iter().zip(fetches) {
                 let bytes = match fetched {
                     Ok(bytes) => bytes,
                     Err(e) => {
+                        if !sweeps.is_empty() {
+                            break 'outer;
+                        }
                         health.access_failure = Some("chunk_get_failed".into());
                         return Err(e);
                     }
@@ -345,6 +353,9 @@ impl Feed {
                 let (next, completed) = match result {
                     Ok(result) => result,
                     Err(error) => {
+                        if !sweeps.is_empty() {
+                            break 'outer;
+                        }
                         health.processing_failure = Some(error.to_string());
                         return Err(error);
                     }
@@ -355,28 +366,22 @@ impl Feed {
                     &[],
                     completed.len() as f64,
                 );
-                sweeps.extend(
-                    completed
-                        .into_iter()
-                        .filter(|s| after.is_none_or(|t| s.scan_end > t)),
-                );
-                if !sweeps.is_empty() {
-                    done = true;
-                    break;
+                for sweep in completed
+                    .into_iter()
+                    .filter(|s| after.is_none_or(|t| s.scan_end > t))
+                {
+                    sweeps.push(AcquiredSweep {
+                        sweep,
+                        arrived,
+                        sources: sources.clone(),
+                    });
                 }
-            }
-            if done {
-                break;
             }
             index += batch_len;
         }
         ensure!(!sweeps.is_empty(), "low sweep still warming");
         health.processing_failure = None;
-        Ok(Acquisition {
-            sweeps,
-            sources,
-            arrived,
-        })
+        Ok(Acquisition { sweeps })
     }
     pub async fn archive(
         &self,
@@ -408,16 +413,21 @@ impl Feed {
         };
         health.processing_failure = None;
         ensure!(!sweeps.is_empty(), "archive has no completed low sweep");
-        Ok(Acquisition {
-            sweeps,
-            arrived: Some(object.modified),
-            sources: vec![Source {
-                bucket: "unidata-nexrad-level2".into(),
-                key: object.key.clone(),
-                sha256,
-                bytes: size,
-            }],
-        })
+        let source = Source {
+            bucket: "unidata-nexrad-level2".into(),
+            key: object.key.clone(),
+            sha256,
+            bytes: size,
+        };
+        let sweeps = sweeps
+            .into_iter()
+            .map(|sweep| AcquiredSweep {
+                sweep,
+                arrived: Some(object.modified),
+                sources: vec![source.clone()],
+            })
+            .collect();
+        Ok(Acquisition { sweeps })
     }
 }
 
@@ -545,28 +555,23 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn chunks_stops_at_first_completing_chunk_without_trailing_sources() -> Result<()> {
+    async fn chunks_collects_later_low_sweeps_with_exact_provenance_and_survives_trailing_error()
+    -> Result<()> {
         use axum::{Router, extract::Path as AxumPath, http::StatusCode, routing::get};
         let c1 = crate::testdata::header();
         let c2 = crate::testdata::record(&crate::testdata::sweep(1, 32, 8));
-        let trailing = crate::testdata::record(&crate::testdata::sweep(2, 32, 8));
+        let c3 = crate::testdata::record(&crate::testdata::sweep(2, 32, 8));
         let mut blobs = std::collections::HashMap::<String, Vec<u8>>::new();
         let mut group = Vec::new();
         let base_time = Utc::now() - chrono::TimeDelta::seconds(30);
-        for (idx, (kind, data)) in [
-            ('S', c1),
-            ('I', c2),
-            ('I', trailing.clone()),
-            ('I', trailing.clone()),
-            ('E', trailing),
-        ]
-        .into_iter()
-        .enumerate()
+        for (idx, (kind, data)) in [('S', c1), ('I', c2), ('I', c3), ('E', b"corrupt".to_vec())]
+            .into_iter()
+            .enumerate()
         {
             let key = format!("KGRR/1/20261218-000000-{:03}-{kind}", idx + 1);
             group.push(Object {
                 key: key.clone(),
-                modified: base_time + chrono::TimeDelta::seconds(idx as i64),
+                modified: base_time + chrono::TimeDelta::seconds(idx as i64 * 10),
                 size: data.len(),
             });
             blobs.insert(key, data);
@@ -591,16 +596,34 @@ mod tests {
         feed.chunks_base = format!("http://{addr}");
         let mut health = Health::default();
         let acquired = feed.chunks("KGRR", &group, &mut health, None).await?;
-        assert_eq!(acquired.sweeps.len(), 1);
-        let keys: Vec<&str> = acquired.sources.iter().map(|s| s.key.as_str()).collect();
+        assert_eq!(acquired.sweeps.len(), 2);
+        let first_keys: Vec<&str> = acquired.sweeps[0]
+            .sources
+            .iter()
+            .map(|s| s.key.as_str())
+            .collect();
         assert_eq!(
-            keys,
+            first_keys,
             [
                 "KGRR/1/20261218-000000-001-S",
                 "KGRR/1/20261218-000000-002-I",
             ]
         );
-        assert_eq!(acquired.arrived, Some(group[1].modified));
+        assert_eq!(acquired.sweeps[0].arrived, Some(group[1].modified));
+        let second_keys: Vec<&str> = acquired.sweeps[1]
+            .sources
+            .iter()
+            .map(|s| s.key.as_str())
+            .collect();
+        assert_eq!(
+            second_keys,
+            [
+                "KGRR/1/20261218-000000-001-S",
+                "KGRR/1/20261218-000000-002-I",
+                "KGRR/1/20261218-000000-003-I",
+            ]
+        );
+        assert_eq!(acquired.sweeps[1].arrived, Some(group[2].modified));
         task.abort();
         Ok(())
     }

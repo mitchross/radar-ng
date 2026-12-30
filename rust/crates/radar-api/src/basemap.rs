@@ -235,6 +235,71 @@ fn budget_share(max_bytes: u64, pct: u64) -> u64 {
     (max_bytes / 100 * pct).max(1024 * 1024)
 }
 
+/// Outcome of looking up a single tile image without turning empty tiles into HTTP 204.
+pub(crate) enum TileLookup {
+    Png { bytes: Bytes, cc: &'static str },
+    EmptyInCompletePyramid { cc: &'static str },
+    NotFound,
+    BadGateway,
+}
+
+/// Shared tile lookup handle used by `/tiles/*` and the RainViewer compatibility adapter.
+#[derive(Clone)]
+pub(crate) struct TileFetcher {
+    tile_root: Arc<PathBuf>,
+    s3_cache: S3TileCache,
+    complete_cache: moka::sync::Cache<String, bool>,
+}
+
+impl TileFetcher {
+    pub(crate) fn new(tile_dir: PathBuf) -> Self {
+        Self {
+            tile_root: Arc::new(tile_dir),
+            s3_cache: S3TileCache::new(),
+            complete_cache: moka::sync::Cache::builder()
+                .max_capacity(4096)
+                .time_to_live(Duration::from_secs(15))
+                .build(),
+        }
+    }
+
+    pub(crate) async fn lookup(&self, rel: &str, query: Option<&str>) -> TileLookup {
+        if crate::replays::is_private_tile_path(rel) {
+            return TileLookup::NotFound;
+        }
+        if let Some(s3) = radar_core::object_store::global().filter(|s| s.read_tiles_s3()) {
+            return self.s3_cache.lookup(s3, rel, query).await;
+        }
+        let Some((pyramid_rel, z, x, y)) = parse_tile_path(rel) else {
+            return TileLookup::NotFound;
+        };
+        let mut path = self.tile_root.as_ref().clone();
+        for seg in pyramid_rel.split('/') {
+            path.push(seg);
+        }
+        path.push(z.to_string());
+        path.push(x.to_string());
+        path.push(format!("{y}.png"));
+        match tokio::fs::read(&path).await {
+            Ok(data) => TileLookup::Png {
+                bytes: Bytes::from(data),
+                cc: TILE_CC,
+            },
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                if in_complete_pyramid(&self.complete_cache, &self.tile_root, rel).await {
+                    TileLookup::EmptyInCompletePyramid { cc: TILE_CC }
+                } else {
+                    TileLookup::NotFound
+                }
+            }
+            Err(err) => {
+                tracing::warn!(rel, err = %err, "local_tile_read_failed");
+                TileLookup::BadGateway
+            }
+        }
+    }
+}
+
 /// Byte-weighted singleflight cache of S3 `RTB1`/`RTS1` tile bundles for `/tiles/*`.
 #[derive(Clone)]
 struct S3TileCache {
@@ -398,7 +463,7 @@ impl S3TileCache {
     }
 
     #[allow(clippy::too_many_arguments)]
-    async fn serve_rts1(
+    async fn lookup_rts1(
         &self,
         s3: &'static radar_core::object_store::S3Store,
         rel: &str,
@@ -407,11 +472,11 @@ impl S3TileCache {
         generation: u64,
         gens: Vec<u64>,
         version: Option<&str>,
-    ) -> Response {
+    ) -> TileLookup {
         let cc = packed_cache_control(version);
         let slots = gens.len();
         if slots == 0 {
-            return empty_tile_with(cc);
+            return TileLookup::EmptyInCompletePyramid { cc };
         }
         let tile_key = format!("{pyramid_rel}/{z}/{x}/{y}.png@{generation}");
         let cache = if version.is_some() {
@@ -441,24 +506,24 @@ impl S3TileCache {
             .await;
 
         match assembled {
-            Ok(Some(png)) => png_tile(png, cc),
-            Ok(None) => empty_tile_with(cc),
-            Err(err) if err.as_str() == "slot_not_found" => StatusCode::NOT_FOUND.into_response(),
+            Ok(Some(png)) => TileLookup::Png { bytes: png, cc },
+            Ok(None) => TileLookup::EmptyInCompletePyramid { cc },
+            Err(err) if err.as_str() == "slot_not_found" => TileLookup::NotFound,
             Err(err) => {
                 tracing::warn!(rel, err = %err, "s3_rts1_tile_assemble_failed");
-                StatusCode::BAD_GATEWAY.into_response()
+                TileLookup::BadGateway
             }
         }
     }
 
-    async fn serve(
+    async fn lookup(
         &self,
         s3: &'static radar_core::object_store::S3Store,
         rel: &str,
         query: Option<&str>,
-    ) -> Response {
+    ) -> TileLookup {
         let Some((pyramid_rel, z, x, y)) = parse_tile_path(rel) else {
-            return StatusCode::NOT_FOUND.into_response();
+            return TileLookup::NotFound;
         };
         let is_packed = pyramid_rel.starts_with("packed/");
         let version = is_packed
@@ -473,16 +538,15 @@ impl S3TileCache {
         if is_packed {
             match self.get_packed_meta(s3, &pyramid_rel, version).await {
                 Ok(PackedMetaEntry::Rts1 { v, gens }) => {
-                    // An older generation than the URL asks for is served, but not as immutable.
                     let version = version.filter(|_| !older_than_requested(v, version));
                     return self
-                        .serve_rts1(s3, rel, &pyramid_rel, (z, x, y), v, gens, version)
+                        .lookup_rts1(s3, rel, &pyramid_rel, (z, x, y), v, gens, version)
                         .await;
                 }
                 Ok(PackedMetaEntry::Legacy | PackedMetaEntry::Missing) => {}
                 Err(err) => {
                     tracing::warn!(rel, err = %err, "s3_packed_meta_fetch_failed");
-                    return StatusCode::BAD_GATEWAY.into_response();
+                    return TileLookup::BadGateway;
                 }
             }
         }
@@ -501,7 +565,7 @@ impl S3TileCache {
         };
 
         if self.not_found.contains_key(&s3_key) {
-            return StatusCode::NOT_FOUND.into_response();
+            return TileLookup::NotFound;
         }
 
         let nf_cache = self.not_found.clone();
@@ -524,14 +588,28 @@ impl S3TileCache {
 
         match fetched {
             Ok(bundle) => match bundle.get(z, x, y) {
-                Some(png) => png_tile(png, cc),
-                None => empty_tile_with(cc),
+                Some(png) => TileLookup::Png { bytes: png, cc },
+                None => TileLookup::EmptyInCompletePyramid { cc },
             },
-            Err(err) if err.as_str() == "not_found" => StatusCode::NOT_FOUND.into_response(),
+            Err(err) if err.as_str() == "not_found" => TileLookup::NotFound,
             Err(err) => {
                 tracing::warn!(rel, err = %err, "s3_tile_bundle_fetch_failed");
-                StatusCode::BAD_GATEWAY.into_response()
+                TileLookup::BadGateway
             }
+        }
+    }
+
+    async fn serve(
+        &self,
+        s3: &'static radar_core::object_store::S3Store,
+        rel: &str,
+        query: Option<&str>,
+    ) -> Response {
+        match self.lookup(s3, rel, query).await {
+            TileLookup::Png { bytes, cc } => png_tile(bytes, cc),
+            TileLookup::EmptyInCompletePyramid { cc } => empty_tile_with(cc),
+            TileLookup::NotFound => StatusCode::NOT_FOUND.into_response(),
+            TileLookup::BadGateway => StatusCode::BAD_GATEWAY.into_response(),
         }
     }
 }
@@ -592,7 +670,11 @@ fn assemble_rts1(
 }
 
 /// The static lane router: radar tiles, basemap styles and fonts, imagery, and vector tiles.
-pub fn static_router(tile_dir: PathBuf, basemap_root: PathBuf) -> Router<AppState> {
+pub(crate) fn static_router(
+    tile_dir: PathBuf,
+    basemap_root: PathBuf,
+    fetcher: TileFetcher,
+) -> Router<AppState> {
     let with_headers = |cc: &'static str| {
         ServiceBuilder::new()
             .layer(SetResponseHeaderLayer::overriding(
@@ -607,12 +689,9 @@ pub fn static_router(tile_dir: PathBuf, basemap_root: PathBuf) -> Router<AppStat
     let serve_png_tiles = with_headers(TILE_CC).service(ServeDir::new(&tile_dir));
     let serve_other_tiles =
         with_headers(TILE_CC).service(ServeDir::new(&tile_dir).precompressed_gzip());
-    let tile_root = Arc::new(tile_dir);
-    let s3_cache = S3TileCache::new();
-    let complete_cache: moka::sync::Cache<String, bool> = moka::sync::Cache::builder()
-        .max_capacity(4096)
-        .time_to_live(Duration::from_secs(15))
-        .build();
+    let tile_root = Arc::clone(&fetcher.tile_root);
+    let s3_cache = fetcher.s3_cache.clone();
+    let complete_cache = fetcher.complete_cache.clone();
     let tiles = tower::service_fn(move |req: Request| {
         let serve = if req.uri().path().ends_with(".png") {
             serve_png_tiles.clone()

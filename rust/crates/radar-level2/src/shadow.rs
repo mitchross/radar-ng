@@ -934,6 +934,41 @@ pub fn gaps(clocks: &[SweepClock], gap_s: i64) -> Vec<Value> {
     out
 }
 
+fn clock_stats(clocks: &[&SweepClock], seen: &[&SeenSweep]) -> Value {
+    let by_id: BTreeMap<(&str, &str), &SweepClock> = clocks
+        .iter()
+        .map(|c| ((c.station.as_str(), c.sweep_id.as_str()), *c))
+        .collect();
+    let mut source_lag = vec![];
+    let mut processing = vec![];
+    let mut availability = vec![];
+    let mut manifest_wait = vec![];
+    let mut edge_wait = vec![];
+    let mut end_to_end = vec![];
+    for c in clocks {
+        if let Some(a) = c.source_arrival_at {
+            source_lag.push(secs(c.scan_end, a));
+            processing.push(secs(a, c.first_available_at));
+        }
+        availability.push(secs(c.scan_end, c.first_available_at));
+    }
+    for s in seen {
+        end_to_end.push(secs(s.scan_end, s.edge_display_at));
+        edge_wait.push(secs(s.manifest_ready_at, s.edge_display_at));
+        if let Some(c) = by_id.get(&(s.station.as_str(), s.sweep_id.as_str())) {
+            manifest_wait.push(secs(c.first_available_at, s.manifest_ready_at));
+        }
+    }
+    json!({
+        "source_lag": stat(source_lag),
+        "processing": stat(processing),
+        "first_availability": stat(availability),
+        "manifest_readiness": stat(manifest_wait),
+        "edge_display": stat(edge_wait),
+        "scan_end_to_edge_display": stat(end_to_end),
+    })
+}
+
 /// The 30-day report: every #293 percentile, cold and cached split, per-day validity.
 pub fn build_report(
     i: &Inputs,
@@ -946,29 +981,19 @@ pub fn build_report(
     let ok = |t: DateTime<Utc>| valid.contains(&t.date_naive());
     let clocks: Vec<&SweepClock> = i.clocks.iter().filter(|c| ok(c.scan_end)).collect();
     let seen: Vec<&SeenSweep> = i.seen.iter().filter(|s| ok(s.scan_end)).collect();
-    let by_id: BTreeMap<(&str, &str), &SweepClock> = clocks
-        .iter()
-        .map(|c| ((c.station.as_str(), c.sweep_id.as_str()), *c))
-        .collect();
-    let mut source_lag = vec![];
-    let mut processing = vec![];
-    let mut availability = vec![];
-    let mut manifest_wait = vec![];
-    let mut edge_wait = vec![];
-    let mut end_to_end = vec![];
-    for c in &clocks {
-        if let Some(a) = c.source_arrival_at {
-            source_lag.push(secs(c.scan_end, a));
-            processing.push(secs(a, c.first_available_at));
-        }
-        availability.push(secs(c.scan_end, c.first_available_at));
-    }
-    for s in &seen {
-        end_to_end.push(secs(s.scan_end, s.edge_display_at));
-        edge_wait.push(secs(s.manifest_ready_at, s.edge_display_at));
-        if let Some(c) = by_id.get(&(s.station.as_str(), s.sweep_id.as_str())) {
-            manifest_wait.push(secs(c.first_available_at, s.manifest_ready_at));
-        }
+    let mut per_station = BTreeMap::new();
+    for station in stations {
+        let indexed: Vec<_> = clocks
+            .iter()
+            .copied()
+            .filter(|c| &c.station == station)
+            .collect();
+        let observed: Vec<_> = seen
+            .iter()
+            .copied()
+            .filter(|s| &s.station == station)
+            .collect();
+        per_station.insert(station, clock_stats(&indexed, &observed));
     }
     let displayed: HashSet<(&str, &str)> = seen
         .iter()
@@ -1053,14 +1078,8 @@ pub fn build_report(
             "manifest_ms_edge": {"stat": manifest, "p95_limit": 500.0, "result": gate(&manifest, 500.0, true)},
             "tile_cached_ms_edge": {"stat": cached, "p95_limit": 800.0, "result": gate(&cached, 800.0, true)},
         },
-        "clocks_s": {
-            "source_lag": stat(source_lag),
-            "processing": stat(processing),
-            "first_availability": stat(availability),
-            "manifest_readiness": stat(manifest_wait),
-            "edge_display": stat(edge_wait),
-            "scan_end_to_edge_display": stat(end_to_end),
-        },
+        "clocks_s": clock_stats(&clocks, &seen),
+        "station_clocks_s": per_station,
         "cold": {
             "view_ready_s": stat(cold_ready),
             "tile_ms": stat(cold_tile),
@@ -1112,6 +1131,12 @@ pub fn render_report(r: &Value) -> String {
     out.push_str("\nClocks (seconds, valid days only)\n");
     for (k, s) in r["clocks_s"].as_object().into_iter().flatten() {
         line(&mut out, k, s);
+    }
+    for (station, clocks) in r["station_clocks_s"].as_object().into_iter().flatten() {
+        out.push_str(&format!("\n{station} clocks (seconds)\n"));
+        for (name, values) in clocks.as_object().into_iter().flatten() {
+            line(&mut out, name, values);
+        }
     }
     out.push_str("\nCold views (not cached performance)\n");
     for (k, s) in r["cold"].as_object().into_iter().flatten() {

@@ -45,3 +45,62 @@ Inputs are read in 1 MB chunks into the final vector, so peak RSS is the data, n
 - The nowcast runner writes the forecast with NaN replaced by -9999.
 - The GRIB multi-message runner splits the file by the 8-byte GRIB2 total length, because
   `decode_message` decodes one message.
+
+## Compare forecasts on historical radar
+
+Run from `rust/` with a fresh Python 3.13 virtual environment.
+The Python tools stay outside the service image.
+
+```sh
+python -m pip install numpy eccodes pysteps==1.21.5 matplotlib jsmin jsonschema opencv-python-headless pillow
+python -m unittest discover -s scripts -p test_experiments.py
+cargo build -p radar-bench --bin bench_nowcast
+python scripts/storm_replay.py --cache /tmp/storms --output /tmp/skill.csv 20250516 20250517
+```
+
+The [replay script](../../scripts/storm_replay.py) downloads 13 [NOAA MRMS](https://registry.opendata.aws/noaa-mrms-pds/) base reflectivity scans per date.
+It caches only the crops and scan keys. Reuse the cache with a new output filename for offline runs.
+Each date contributes one window ending at the last scan at or before 20:00 UTC.
+Each input and verification scan must fall within 135 seconds of its target.
+
+At the anchor scan, choose the complete 256 × 256 block with the most pixels at or above 35 dBZ.
+Use a fixed grid of blocks from the northwest corner. Ignore partial edge blocks.
+Only the four input scans determine motion. The median spacing sets the time step.
+Compare three forecasts at ten-minute intervals through 90 minutes.
+
+- **RadarNG** runs the Rust S-PROG core with its usual stride of two.
+- **Persistence** repeats the anchor image.
+- **pySTEPS motion** estimates full-resolution motion with Lucas-Kanade and moves the anchor image without growth or decay.
+
+For each lead, model and threshold, sum hits, misses and false alarms across dates.
+Divide hits by their combined total to get the pooled critical success index (CSI).
+Empty denominators have no score. Ignore unknown observations. Count missing predictions as dry.
+
+### Development sample
+
+The 50 consecutive dates from 2025-05-16 through 2025-07-04 yielded these pooled scores.
+
+| Lead | Threshold | RadarNG | Persistence | pySTEPS motion |
+| --- | --- | --- | --- | --- |
+| 10 minutes | 20 dBZ | 0.719 | 0.657 | 0.744 |
+| 10 minutes | 35 dBZ | 0.454 | 0.340 | 0.508 |
+| 60 minutes | 20 dBZ | 0.471 | 0.335 | 0.439 |
+| 60 minutes | 35 dBZ | 0.133 | 0.073 | 0.118 |
+
+These crops favor active weather. They exclude incoming storms outside the crop.
+They measure reflectivity on a development sample. Reserve new dates for independent checks.
+Do not compare these scores with national results or rain-rate thresholds.
+
+## Test a playback server
+
+Run the [standalone client](../../scripts/play_radar.py) against a trusted test server that implements
+the [RainViewer index and tile format](https://www.rainviewer.com/api/weather-maps-api.html).
+
+```sh
+python scripts/play_radar.py http://localhost:8080 /tmp/playback.gif --tile 6/16/23
+```
+
+The client reads the last 12 past and up to 12 forecast frames for one tile.
+It checks time order, rejects redirects and different tile origins, and decodes each 256-pixel PNG.
+Inspect the timestamps in the GIF. The byte count includes the index and images, excluding HTTP headers.
+The client requires a compatible server. It does not enable routes on the default API.

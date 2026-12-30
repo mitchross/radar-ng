@@ -28,7 +28,9 @@ const ASSET_CC: HeaderValue = HeaderValue::from_static("public, max-age=31536000
 const SHELL_CC: HeaderValue = HeaderValue::from_static("no-cache");
 
 /// Path prefixes owned by the API and the static lanes. The web lane never answers under them.
-const RESERVED_PREFIXES: [&str; 6] = ["/api", "/v1", "/tiles", "/basemap", "/replays", "/level2"];
+const RESERVED_PREFIXES: [&str; 8] = [
+    "/api", "/v1", "/v2", "/public", "/tiles", "/basemap", "/replays", "/level2",
+];
 
 /// True when `path` is a reserved prefix or lies under one.
 #[must_use]
@@ -153,6 +155,8 @@ mod tests {
             "/api",
             "/api/nope",
             "/v1/x",
+            "/v2/radar/past/1/256/0/0/0/2/1_1.png",
+            "/public/weather-maps.json",
             "/tiles/a/b",
             "/basemap/tiles/x",
             "/level2",

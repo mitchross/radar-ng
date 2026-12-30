@@ -23,6 +23,8 @@ hex.workspace = true
 uuid.workspace = true
 clap.workspace = true
 radar-core.workspace = true
+radar-geo.workspace = true
+radar-grib.workspace = true
 radar-tiler.workspace = true
 nexrad-data = { version = "=1.0.0", default-features = false }
 nexrad-decode = { version = "=1.0.0", default-features = false }

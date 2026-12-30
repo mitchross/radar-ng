@@ -1,5 +1,5 @@
 //! Nowcast benchmark, Rust side: `radar_nowcast::estimate_motion` (LK, stride 2) followed by
-//! `radar_nowcast::forecast` (S-PROG, 6 cascade levels, 5 dBZ, 12 leads).
+//! `radar_nowcast::forecast` (S-PROG, 6 cascade levels, 5 dBZ, 12 leads by default).
 //!
 //! Same inputs and steps as the recorded Python benchmark: values
 //! below -100 become NaN before the motion step, and the forecast is written with NaN as -9999.
@@ -33,6 +33,12 @@ struct Args {
     iters: usize,
     #[arg(long, default_value_t = 0)]
     warmup: usize,
+    /// Median separation of the four input frames.
+    #[arg(long, default_value_t = 300, value_parser = clap::value_parser!(u32).range(1..=450))]
+    interval_seconds: u32,
+    /// Forecast horizon in minutes, in five-minute increments.
+    #[arg(long, default_value_t = 60, value_parser = clap::value_parser!(i64).range(5..=90))]
+    horizon_minutes: i64,
     #[arg(long)]
     json: PathBuf,
 }
@@ -58,8 +64,15 @@ fn main() -> Result<()> {
         frame_paths.push(path);
     }
     let _ = man; // manifest is read for its existence check; shapes are in the file names
-    // Lead times: ((i + 1) * STEP_MIN) / INPUT_STEP_MIN, 60 / 5 = 12 leads.
-    let lead_steps: Vec<f64> = (0..12).map(|i| ((i + 1) as f64 * 5.0) / 5.0).collect();
+    anyhow::ensure!(
+        args.horizon_minutes % 5 == 0,
+        "expected a multiple of five minutes"
+    );
+    let lead_steps = radar_nowcast::select::lead_steps(
+        args.horizon_minutes,
+        5,
+        f64::from(args.interval_seconds) / 60.,
+    );
     let motion = MotionParams::radar_ng();
     let sprog = SprogParams::radar_ng();
     let (rss_after_load, _) = proc_status_mb();

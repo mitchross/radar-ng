@@ -54,6 +54,7 @@ use crate::wind;
 /// Route templates, used for the redirect check and to recognize API paths.
 pub const ROUTE_TEMPLATES: &[&str] = &[
     "/api/manifest.json",
+    "/public/weather-maps.json",
     "/api/replays",
     "/api/replays/{id}/{revision}/manifest.json",
     "/api/replays/{id}/{revision}/warnings.geojson",
@@ -109,6 +110,10 @@ pub const ROUTE_TEMPLATES: &[&str] = &[
 pub fn api_router() -> Router<AppState> {
     Router::new()
         .route("/api/manifest.json", get(manifest::get_manifest))
+        .route(
+            "/public/weather-maps.json",
+            get(crate::rainviewer::get_weather_maps),
+        )
         .route("/api/replays", get(replays::get_catalogue))
         .route(
             "/api/replays/{id}/{revision}/manifest.json",

@@ -242,6 +242,18 @@ fn report_counts_valid_days_only_and_joins_clocks() {
     assert_eq!(r["clocks_s"]["scan_end_to_edge_display"]["max"], 40.0);
     assert_eq!(r["gates"]["qc_ms_per_lowest_sweep"]["result"], "pass");
     assert_eq!(r["gates"]["manifest_ms_edge"]["result"], "pass");
+    assert_eq!(r["station_clocks_s"]["KGRR"], r["clocks_s"]);
+    assert!(render_report(&r).contains("KGRR clocks"));
+    let both = vec!["KGRR".to_string(), "KDTX".to_string()];
+    i.states
+        .push((d1, "KDTX".into(), "fallback".into(), 86_000.0));
+    let split = build_report(&i, &both, d1, d3, GAP_S_DEFAULT);
+    assert_eq!(split["station_clocks_s"]["KGRR"], r["clocks_s"]);
+    assert_eq!(
+        split["station_clocks_s"]["KDTX"]["first_availability"]["n"],
+        0
+    );
+    assert!(split["station_clocks_s"]["KDTX"]["processing"]["p95"].is_null());
     i.excluded.insert(d1, "drill".into());
     let r = build_report(&i, &stations, d1, d3, GAP_S_DEFAULT);
     assert_eq!(r["valid_days"], 0);

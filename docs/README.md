@@ -34,11 +34,13 @@ links to the guide for it.
 | Run the Level II pool (runbook, metrics, harness) | [develop/level2-pool.md](develop/level2-pool.md) |
 | Run the Level II 30-day shadow pilot (recorder, report) | [develop/level2-shadow.md](develop/level2-shadow.md) |
 | Score historical storms for nowcast evaluation | [develop/nowcast-eval.md](develop/nowcast-eval.md) |
+| Prototype a 10–15 station Level II regional mosaic | [develop/level2-mosaic.md](develop/level2-mosaic.md) |
 | Cut a release | [develop/releasing.md](develop/releasing.md) · [develop/temporal-safe-deployments.md](develop/temporal-safe-deployments.md) |
 | Upgrade Expo / React Native | [develop/expo-rn-upgrade-playbook.md](develop/expo-rn-upgrade-playbook.md) |
 | See how the pieces fit together | [reference/architecture.md](reference/architecture.md) |
 | Debug a running stack | [reference/debug-harness.md](reference/debug-harness.md) |
 | Understand packed data tiles | [reference/packed-tiles.md](reference/packed-tiles.md) |
+| Serve RainViewer-compatible radar tiles | [reference/rainviewer-compat.md](reference/rainviewer-compat.md) |
 | Load-test it | [reference/capacity-acceptance.md](reference/capacity-acceptance.md) · [../load/README.md](../load/README.md) |
 | Check data-source licenses and terms | [reference/third-party-terms.md](reference/third-party-terms.md) |
 | Read the product principles | [reference/north-star.md](reference/north-star.md) |

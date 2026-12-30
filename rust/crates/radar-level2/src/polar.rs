@@ -276,14 +276,25 @@ impl PolarSweep {
         self.gate_at(ground, az).map(|(_, hit)| hit)
     }
 
+    /// Station `(lat, lon)` in degrees.
+    pub fn site(&self) -> (f64, f64) {
+        self.site
+    }
+
     pub fn sample(&self, lat: f64, lon: f64) -> Gate {
+        self.sample_with_distance(lat, lon).0
+    }
+
+    /// Sample reflectivity and return ground distance in meters when inside the 150 km range.
+    pub fn sample_with_distance(&self, lat: f64, lon: f64) -> (Gate, Option<f64>) {
         let Ok((ground, az)) = inverse_wgs84(self.site.0, self.site.1, lat, lon) else {
-            return Gate::Missing;
+            return (Gate::Missing, None);
         };
         if ground > MAX_GROUND_RANGE_M {
-            return Gate::Missing;
+            return (Gate::Missing, None);
         }
-        self.gate_at(ground, az).map_or(Gate::Missing, |(g, _)| g)
+        let gate = self.gate_at(ground, az).map_or(Gate::Missing, |(g, _)| g);
+        (gate, Some(ground))
     }
 
     fn coarse_km(&self, lat: f64, lon: f64) -> f64 {
