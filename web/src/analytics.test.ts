@@ -141,3 +141,17 @@ it("never loads the recorder when analytics are off", async () => {
   await a.initAnalytics();
   expect(scripts).toHaveLength(0);
 });
+
+it("allows timings by default without Umami and honors the toggle and Do Not Track", async () => {
+  vi.stubEnv("VITE_UMAMI_HOST", "");
+  const a = await load();
+  expect(a.ANALYTICS_AVAILABLE).toBe(false);
+  expect(a.analyticsEnabled()).toBe(true);
+  await a.setAnalyticsEnabled(false);
+  expect(a.analyticsEnabled()).toBe(false);
+  await a.setAnalyticsEnabled(true);
+  expect(a.analyticsEnabled()).toBe(true);
+  vi.stubGlobal("navigator", { doNotTrack: "1" });
+  expect(a.analyticsEnabled()).toBe(false);
+  expect(scripts).toHaveLength(0);
+});

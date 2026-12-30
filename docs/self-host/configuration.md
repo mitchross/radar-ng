@@ -213,13 +213,23 @@ EXPO_PUBLIC_BASEMAP_DARK_STYLE_URL=https://maps.vanillax.me/styles/dark.json
 | `TELEMETRY_TOKEN` | unset | When set, the relay requires `Authorization: Bearer <token>` (401 otherwise). Build the app with the same value in `EXPO_PUBLIC_TELEMETRY_TOKEN`. It ships inside the app, so treat it as a revocable abuse filter, not a secret. |
 | `TELEMETRY_RATE_PER_MIN` / `TELEMETRY_RATE_BURST` | `60` / `20` | Per-client limit for the relay, on top of the API limit. Bodies over 1 MiB answer 413. |
 
-### App telemetry (build-time, opt-in)
+### Performance and optional tracing
+
+Production mobile builds send timing reports only while using the default API.
+Set `EXPO_PUBLIC_PERFORMANCE_ENABLED=0` to disable them.
+Production web builds use the same origin and respect Do Not Track and the Usage analytics switch.
+
+The server accepts `POST /api/performance` when `OTLP_UPSTREAM` is set. Otherwise it returns 404.
+Clients stop reporting for the session on 404. They pause for one minute after other HTTP errors or network failures.
+This rate-limited endpoint accepts up to 24 samples and 2 KiB per batch.
+It writes local `client_timing` logs with platform, operation, duration in milliseconds and outcome.
+These are untrusted client measurements. The server never forwards these bodies to the collector.
+The regular API metrics endpoint also exports `radar_ng_http_request_duration_seconds` histograms by method and route template.
 
 The app exports traces and logs only when built with `EXPO_PUBLIC_TELEMETRY_ENABLED=1`. It posts
 them to its default stack (`EXPO_PUBLIC_RADAR_DEFAULT_URL`) at `/api/telemetry/v1/*`, so the server
 needs `OTLP_UPSTREAM` set. If the server sets `TELEMETRY_TOKEN`, put the same value in
-`EXPO_PUBLIC_TELEMETRY_TOKEN` in the git-ignored `frontend/.env.local`. The web radar sends no
-telemetry.
+`EXPO_PUBLIC_TELEMETRY_TOKEN` in the git-ignored `frontend/.env.local`.
 
 ---
 

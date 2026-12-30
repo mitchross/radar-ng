@@ -3,6 +3,7 @@
  * Every request is same-origin (see vite.config.ts); nothing leaves the stack.
  */
 
+import { operationFor, timings } from "./timings";
 import { getCumulusCondition, type CumulusCondition } from "./shared/conditions";
 import { DEFAULT_FORECAST_MODEL, type ForecastModelId } from "./shared/forecastModels";
 import type { MarineResponse, TideResponse } from "./shared/marine";
@@ -81,10 +82,12 @@ export interface Alert {
   senderName?: string | null;
 }
 
-async function json<T>(url: string, signal?: AbortSignal): Promise<T> {
-  const res = await fetch(url, { signal });
-  if (!res.ok) throw new Error(`${url}: ${res.status}`);
-  return (await res.json()) as T;
+export async function json<T>(url: string, signal?: AbortSignal): Promise<T> {
+  return timings.measure(operationFor(url), async () => {
+    const res = await fetch(url, { signal });
+    if (!res.ok) throw new Error(`${url}: ${res.status}`);
+    return (await res.json()) as T;
+  });
 }
 
 const round = (v: number, dp: number) => Number(v.toFixed(dp));

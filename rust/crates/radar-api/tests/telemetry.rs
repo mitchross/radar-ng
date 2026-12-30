@@ -237,3 +237,43 @@ async fn get_is_405() {
         .unwrap();
     assert_eq!(status(&app, req).await.0, StatusCode::METHOD_NOT_ALLOWED);
 }
+
+#[tokio::test]
+async fn performance_accepts_only_bounded_timings_and_never_relays_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let (base, seen) = collector(StatusCode::OK).await;
+    let server = app(&dir, |c| {
+        c.otlp_upstream = base;
+        c.telemetry_token = "required".into();
+    });
+    let post_sample = |value: serde_json::Value| {
+        Request::builder()
+            .method("POST")
+            .uri("/api/performance")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(value.to_string()))
+            .unwrap()
+    };
+    let sample = serde_json::json!({"operation":"forecast","ms":140,"outcome":"ok"});
+    let valid = serde_json::json!({"platform":"ios","samples":[sample]});
+    assert_eq!(
+        status(&server, post_sample(valid.clone())).await.0,
+        StatusCode::NO_CONTENT
+    );
+    let disabled = app(&dir, |_| {});
+    assert_eq!(
+        status(&disabled, post_sample(valid.clone())).await.0,
+        StatusCode::NOT_FOUND
+    );
+    for bad in [
+        serde_json::json!({"platform":"web","samples":[]}),
+        serde_json::json!({"platform":"web","samples":vec![sample.clone(); 25]}),
+        serde_json::json!({"platform":"web","samples":[{"operation":"forecast","ms":5,"outcome":"ok","url":"private"}]}),
+        serde_json::json!({"platform":"web","samples":[{"operation":"private","ms":5,"outcome":"ok"}]}),
+        serde_json::json!({"platform":"web","samples":[{"operation":"map","ms":900000,"outcome":"ok"}]}),
+        serde_json::json!({"platform":"other","samples":[sample]}),
+    ] {
+        assert!(status(&server, post_sample(bad)).await.0.is_client_error());
+    }
+    assert!(seen.lock().unwrap().is_empty());
+}

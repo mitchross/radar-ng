@@ -482,9 +482,6 @@ async fn wait_for_termination() {
 /// logged and never stops the worker. SIGTERM or SIGINT drains in-flight work for `TEMPORAL_GRACEFUL_SHUTDOWN_S`.
 pub async fn run_worker(cfg: WorkerConfig) -> anyhow::Result<()> {
     radar_core::heartbeat::exit_when_abandoned_after(ABANDONED_WORK_GRACE);
-    if cfg.role == WorkerRole::OpenMeteo {
-        return run_open_meteo_pool(cfg).await;
-    }
     let (telemetry, _prom) = telemetry_options(&cfg)?;
     let runtime_options = RuntimeOptions::builder()
         .telemetry_options(telemetry)
@@ -492,6 +489,9 @@ pub async fn run_worker(cfg: WorkerConfig) -> anyhow::Result<()> {
         .map_err(anyhow::Error::msg)?;
     let runtime =
         Runtime::from_current_tokio(runtime_options).context("creating Temporal runtime")?;
+    if cfg.role == WorkerRole::OpenMeteo {
+        return run_open_meteo_pool(cfg, &runtime).await;
+    }
     let client = connect().await?;
     let namespace = temporalio_client::NamespacedClient::namespace(&client);
     let deps = Deps::for_role(cfg.role, &client)?;
@@ -562,17 +562,12 @@ fn finish(outcome: Result<(), temporalio_sdk::WorkerRunError>) -> anyhow::Result
     }
 }
 
-/// The open-meteo pool: activity only, no workflows, no metrics, no tracing, 25 s drain.
+/// The open-meteo pool: activity only, SDK metrics, 25 s drain.
 ///
 /// The health loop runs here too (F2). The liveness probe needs `/tmp/worker-alive`, and the loop is what
 /// touches it. The loop is a separate task, so it keeps ticking while a multi-minute `open_meteo_sync`
 /// activity runs. It starts right away, before the poller, because this pool has no start-up grace.
-async fn run_open_meteo_pool(cfg: WorkerConfig) -> anyhow::Result<()> {
-    let runtime_options = RuntimeOptions::builder()
-        .build()
-        .map_err(anyhow::Error::msg)?;
-    let runtime =
-        Runtime::from_current_tokio(runtime_options).context("creating Temporal runtime")?;
+async fn run_open_meteo_pool(cfg: WorkerConfig, runtime: &Runtime) -> anyhow::Result<()> {
     let client = connect().await?;
     let health = tokio::spawn(health_file_loop(
         client.clone(),
@@ -588,8 +583,7 @@ async fn run_open_meteo_pool(cfg: WorkerConfig) -> anyhow::Result<()> {
         ))
         .graceful_shutdown_period(OPEN_METEO_GRACEFUL_SHUTDOWN)
         .build();
-    let mut worker =
-        Worker::new(&runtime, client, options).context("creating open-meteo worker")?;
+    let mut worker = Worker::new(runtime, client, options).context("creating open-meteo worker")?;
     let shutdown = worker.shutdown_handle();
     tokio::spawn(async move {
         wait_for_termination().await;

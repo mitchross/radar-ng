@@ -5,6 +5,7 @@
  * Mercator only: under globe projection the layer draws nothing.
  */
 import type { CustomLayerInterface, CustomRenderMethodInput, Map as MLMap } from "maplibre-gl";
+import { timings } from "../timings";
 import type { PaletteId } from "../palettes";
 import { colorTable, type ServerPalettes } from "./colorTables";
 import {
@@ -526,6 +527,7 @@ export class PackedRadarLayer implements CustomLayerInterface {
   private async fetchTile(req: Request) {
     const ctrl = new AbortController();
     this.inflight.set(req.key, ctrl);
+    const started = performance.now();
     try {
       const res = await fetch(req.url, { signal: ctrl.signal });
       if (res.status === 204) this.store(req, null);
@@ -535,8 +537,10 @@ export class PackedRadarLayer implements CustomLayerInterface {
         if (ctrl.signal.aborted) bitmap.close();
         else this.uploads.push({ req, bitmap });
       }
+      if (!ctrl.signal.aborted) timings.record("tile", performance.now() - started);
     } catch (err) {
       if (!ctrl.signal.aborted) {
+        timings.record("tile", performance.now() - started, "error");
         console.warn("packed radar tile failed", err);
         this.store(req, null, Date.now() + RETRY_MS);
       }

@@ -115,17 +115,24 @@ impl Default for Metrics {
     }
 }
 
+// Store one bin per request. Convert to cumulative Prometheus buckets at scrape time.
+const LIMITS: [f64; 14] = [
+    0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1., 2., 5., 10., 20., 60.,
+];
+
 #[derive(Debug, Default)]
 struct RouteStats {
     // Fast slots for common HTTP statuses: [200, 204, 304, 404, 502, 503].
     common: [u64; 6],
     extra: Vec<(u16, u64)>,
     duration_secs: f64,
+    bins: [u64; LIMITS.len() + 1],
 }
 
 impl RouteStats {
     fn bump(&mut self, status: u16, elapsed_secs: f64) {
         self.duration_secs += elapsed_secs;
+        self.bins[LIMITS.partition_point(|&bound| bound < elapsed_secs)] += 1;
         match status {
             200 => self.common[0] += 1,
             204 => self.common[1] += 1,
@@ -217,7 +224,7 @@ impl Metrics {
         lines.extend(snap.skill_lines.iter().cloned());
 
         let mut counts: BTreeMap<(&'static str, String, u16), u64> = BTreeMap::new();
-        let mut durations: BTreeMap<(&'static str, String), f64> = BTreeMap::new();
+        let mut durations = BTreeMap::new();
         for shard_lock in &self.shards {
             let shard = shard_lock
                 .lock()
@@ -226,7 +233,13 @@ impl Metrics {
                 let method = METHODS[method_idx];
                 for (path, stats) in map {
                     stats.push_counts(method, path, &mut counts);
-                    *durations.entry((method, path.clone())).or_insert(0.0) += stats.duration_secs;
+                    let (sum, bins) = durations
+                        .entry((method, path.clone()))
+                        .or_insert((0.0, [0u64; LIMITS.len() + 1]));
+                    *sum += stats.duration_secs;
+                    for (total, n) in bins.iter_mut().zip(stats.bins) {
+                        *total += n;
+                    }
                 }
             }
         }
@@ -236,8 +249,22 @@ impl Metrics {
                 "radar_ng_http_requests_total{{method=\"{method}\",path=\"{path}\",status=\"{status}\"}} {count}"
             ));
         }
-        lines.push("# TYPE radar_ng_http_request_duration_seconds_sum counter".into());
-        for ((method, path), duration) in &durations {
+        lines.push("# HELP radar_ng_http_request_duration_seconds Time to response headers by method and route.".into());
+        lines.push("# TYPE radar_ng_http_request_duration_seconds histogram".into());
+        for ((method, path), (duration, bins)) in &durations {
+            let mut count = 0;
+            for (i, n) in bins.iter().enumerate() {
+                count += n;
+                let le = LIMITS
+                    .get(i)
+                    .map_or_else(|| "+Inf".to_string(), f64::to_string);
+                lines.push(format!(
+                    "radar_ng_http_request_duration_seconds_bucket{{method=\"{method}\",path=\"{path}\",le=\"{le}\"}} {count}"
+                ));
+            }
+            lines.push(format!(
+                "radar_ng_http_request_duration_seconds_count{{method=\"{method}\",path=\"{path}\"}} {count}"
+            ));
             lines.push(format!(
                 "radar_ng_http_request_duration_seconds_sum{{method=\"{method}\",path=\"{path}\"}} {duration:.6}"
             ));
@@ -281,6 +308,21 @@ mod tests {
             .expect("count line");
         assert!(a < b);
         assert!(text.contains("radar_ng_http_request_duration_seconds_sum{method=\"GET\",path=\"/api/livez\"} 0.001500\n"));
+    }
+
+    #[test]
+    fn cumulative_latency_bins_include_boundaries_and_overflow() {
+        let m = Metrics::default();
+        for sec in [0.005, 0.006, 61.0] {
+            m.record("GET", "/api/alerts", 200, sec);
+        }
+        let text = m.render(&Snapshot::default());
+        for (le, count) in [("0.001", 0), ("0.005", 1), ("0.01", 2), ("+Inf", 3)] {
+            assert!(text.contains(&format!("le=\"{le}\"}} {count}\n")));
+        }
+        assert!(text.contains(
+            r#"radar_ng_http_request_duration_seconds_count{method="GET",path="/api/alerts"} 3"#
+        ));
     }
 
     #[test]

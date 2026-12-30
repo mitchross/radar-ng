@@ -11,6 +11,7 @@ import { Pressable, StyleSheet, View, type NativeSyntheticEvent } from "react-na
 import { SymbolView } from "expo-symbols";
 import { useIsFocused } from "expo-router";
 import { useWeatherStore } from "../../stores/useWeatherStore";
+import { timings } from "../../lib/timings";
 import { DEFAULTS } from "../../lib/constants";
 import { useBasemapStyle } from "../../hooks/useBasemapStyle";
 import { useMapChromeInsets } from "../../hooks/useMapChromeInsets";
@@ -44,6 +45,12 @@ export function WeatherMap({
   trackCameraContinuously = false,
   allowPitch = true,
 }: WeatherMapProps) {
+  const loading = useRef<number | null>(null);
+  function finishMapLoad(ok: boolean) {
+    if (loading.current === null) return;
+    timings.record("map", performance.now() - loading.current, ok ? "ok" : "error");
+    loading.current = null;
+  }
   const mapRef = useRef<MapRef>(null);
   const chrome = useMapChromeInsets();
   const cameraRef = useRef<CameraRef>(null);
@@ -129,6 +136,9 @@ export function WeatherMap({
         ref={mapRef}
         style={styles.map}
         mapStyle={patchedStyle}
+        onWillStartLoadingMap={() => { loading.current = performance.now(); }}
+        onDidFinishLoadingMap={() => finishMapLoad(true)}
+        onDidFailLoadingMap={() => finishMapLoad(false)}
         logo={false}
         attribution={true}
         attributionPosition={{ bottom: chrome.aboveTimeline + 8, left: chrome.left }}

@@ -54,6 +54,7 @@ device, where it never leaves the app except through the two paths above.
 | " | `GET /api/reverse-geocode?lat&lon` | 3 dp | place label for the device position; the server asks the self-hosted Photon |
 | " | `GET /basemap/imagery/{z}/{x}/{y}.jpg`, or the self-hosted VersaTiles host's `/imagery/...` in release builds | none, z/x/y reveals the viewed area | satellite imagery; the server fetches public-domain USGS tiles |
 | Apple, via `MKDirections` (**CarPlay build only**) | route request with `MKMapItem(location:)` | **full precision** | turn-by-turn routing |
+| Build default stack | `POST /api/performance` | none | platform, operation group, elapsed milliseconds and outcome |
 | Your stack, `POST /api/telemetry/v1/{traces,logs}` (opt-in, off by default; the server forwards to its own collector) | traces and logs | none, location-shaped attributes are stripped by `src/lib/telemetryPrivacy.ts` | diagnostics |
 
 Notably **not** sent anywhere: the device's position is never included in telemetry, never written
@@ -124,7 +125,13 @@ or ZFS snapshots that retain deleted chunks past Loki's 24 h.
 
 ### 4.2 Everything else
 
-The app has no analytics SDK, no crash reporter and no advertising SDK. Telemetry is opt-in and
+The app has no analytics SDK, no crash reporter and no advertising SDK.
+Production mobile builds send timing samples by default while using the build's default stack.
+Disable them with `EXPO_PUBLIC_PERFORMANCE_ENABLED=0`.
+The reports exclude coordinates, URLs, identifiers and exception text. The stack logs accepted samples under the same retention policy as API logs.
+The web build reports timings to the same origin and respects Do Not Track and the analytics preference.
+
+Full OpenTelemetry export is opt-in and
 inert unless `EXPO_PUBLIC_TELEMETRY_ENABLED=1` is set at build time, and then goes only to the
 app's own stack, which relays it to its collector when `OTLP_UPSTREAM` is set.
 
@@ -141,7 +148,7 @@ Privacy labels for the submitted build (default server = first-party):
   linkage. *If the executor round alerts to 2 decimals, drop this row.*
 - **Identifiers.** None collected by the app. The server sees source IPs in access logs (§4.1); do
   not declare an identifier unless the logs begin feeding an account or an ad system.
-- **Diagnostics.** Only if a build ships with `EXPO_PUBLIC_TELEMETRY_ENABLED=1`. Otherwise none.
+- **Diagnostics.** Performance data by default. Detailed traces and logs require `EXPO_PUBLIC_TELEMETRY_ENABLED=1`.
 - **Tracking.** No. Nothing is used to track across apps or websites, and the app contacts no third
   party at runtime.
 - **Privacy policy URL.** Required for the location rows and **not yet present** in `app.json`.
@@ -157,7 +164,7 @@ will need once it exists:
   decimals.
 - **Data deletion.** No account and no server-side user record, so there is nothing for a user to
   request deletion of; the access-log retention in §4.1 is the one caveat and it is bounded at ~24 h.
-- **Data collected / shared.** Nothing else. Confirm no third-party SDK is bundled that reports
+- **Diagnostics.** Builds send performance data by default. Confirm no third-party SDK is bundled that reports
   independently.
 - `ACCESS_FINE_LOCATION` is requested alongside `ACCESS_COARSE_LOCATION`. The app asks for
   `Location.Accuracy.Balanced`, so check whether `ACCESS_FINE_LOCATION` is still needed before

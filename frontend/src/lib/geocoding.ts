@@ -1,4 +1,5 @@
 import { PRECISION, roundCoords } from "./coordinates";
+import { timings } from "./timings";
 import { fetchWithTimeout } from "./api";
 import type { SelectedPlace } from "../types/location";
 
@@ -69,7 +70,7 @@ export async function reverseGeocode(
   // Concurrent callers (one per mounted screen) share a single lookup.
   if (pending?.key === key) return pending.promise;
 
-  const promise = resolvePlace(serverUrl, lat, lon)
+  const promise = timings.measure("geocode", () => resolvePlace(serverUrl, lat, lon))
     .then((place) => {
       cachedKey = key;
       cachedPlace = place;
@@ -96,10 +97,12 @@ export async function searchCities(
   if (name.length < 2) return [];
 
   const params = new URLSearchParams({ q: name, limit: "8" });
-  const response = await fetchWithTimeout(`${serverUrl}/api/geocode?${params.toString()}`, {}, signal);
-  if (!response.ok) {
-    throw new Error(response.status === 503 ? "City search is not set up on this server" : "City search failed");
-  }
-  const body = (await response.json()) as { results?: unknown[] };
-  return (body.results ?? []).map(parsePlace).filter((p): p is SelectedPlace => p !== null);
+  return timings.measure("geocode", async () => {
+    const response = await fetchWithTimeout(`${serverUrl}/api/geocode?${params.toString()}`, {}, signal);
+    if (!response.ok) {
+      throw new Error(response.status === 503 ? "City search is not set up on this server" : "City search failed");
+    }
+    const body = (await response.json()) as { results?: unknown[] };
+    return (body.results ?? []).map(parsePlace).filter((p): p is SelectedPlace => p !== null);
+  });
 }
