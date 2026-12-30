@@ -12,7 +12,7 @@ use anyhow::{Context, Result, ensure};
 use chrono::{DateTime, TimeDelta, Utc};
 
 use futures_util::StreamExt;
-use object_store::{ObjectStore, path::Path};
+use object_store::{ObjectStore, ObjectStoreExt, path::Path};
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
 

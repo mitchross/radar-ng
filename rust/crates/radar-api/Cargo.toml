@@ -53,7 +53,7 @@ radar-replay = { workspace = true, features = ["testkit"] }
 tempfile.workspace = true
 futures.workspace = true
 http-body-util = "0.1"
-object_store = { version = "0.12" }
+object_store = { version = "0.14" }
 chrono.workspace = true
 radar-tiler.workspace = true
 radar-grib.workspace = true
