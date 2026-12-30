@@ -3159,6 +3159,8 @@ dependencies = [
  "object_store",
  "quick-xml 0.41.0",
  "radar-core",
+ "radar-geo",
+ "radar-grib",
  "radar-tiler",
  "reqwest",
  "serde",

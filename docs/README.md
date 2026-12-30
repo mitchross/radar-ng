@@ -33,6 +33,7 @@ links to the guide for it.
 | Review the weather extras design (winter radar, snow, star map) before build | [develop/design/weather-extras.md](develop/design/weather-extras.md) |
 | Run the Level II pool (runbook, metrics, harness) | [develop/level2-pool.md](develop/level2-pool.md) |
 | Run the Level II 30-day shadow pilot (recorder, report) | [develop/level2-shadow.md](develop/level2-shadow.md) |
+| Prototype a 10–15 station Level II regional mosaic | [develop/level2-mosaic.md](develop/level2-mosaic.md) |
 | Cut a release | [develop/releasing.md](develop/releasing.md) · [develop/temporal-safe-deployments.md](develop/temporal-safe-deployments.md) |
 | Upgrade Expo / React Native | [develop/expo-rn-upgrade-playbook.md](develop/expo-rn-upgrade-playbook.md) |
 | See how the pieces fit together | [reference/architecture.md](reference/architecture.md) |
