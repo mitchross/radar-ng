@@ -67,7 +67,11 @@ jobs:
             echo "Checking $model"
             SIMULATOR_UDID=$(xcrun simctl create "Radar credits $GITHUB_RUN_ID" "$model")
             trap 'xcrun simctl delete "$SIMULATOR_UDID"' EXIT
-            bash scripts/test-ios-simulator.sh
+            if ! bash scripts/test-ios-simulator.sh; then
+              maestro --device "$SIMULATOR_UDID" hierarchy 2>/dev/null |
+                grep -Eo 'Play radar animation|Pause radar animation|Map credits|Clear inspected point|at pinned point|Close radar|Close map options|Full details|Zoom in|Zoom out' | sort -u || true
+              exit 1
+            fi
             xcrun simctl shutdown "$SIMULATOR_UDID"
             xcrun simctl delete "$SIMULATOR_UDID"
             trap - EXIT

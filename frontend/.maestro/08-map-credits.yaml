@@ -17,13 +17,16 @@ name: map credits after pinning a point during playback
       - extendedWaitUntil:
           visible: "Play radar animation"
           timeout: 30000
+      - assertVisible: "Map credits"
       - repeat:
           times: 3
           commands:
             - tapOn: "Play radar animation"
             - assertVisible: "Pause radar animation"
+            # Stay clear of the location marker anchored at the center.
             - tapOn:
-                point: "50%,40%"
+                point: "66%,34%"
+            - assertVisible: "Play radar animation"
             - assertVisible: "Clear inspected point"
             - tapOn: "Map credits"
             - tapOn: "OK"
