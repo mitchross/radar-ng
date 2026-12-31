@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 
 enum WatchAPI {
     static var serverURL: String { RadarShared.serverURL }
@@ -20,7 +23,7 @@ enum WatchAPI {
         let url = URL(
             string: "\(serverURL)/api/forecast/\(round(lat, decimals: weatherDecimals))/\(round(lon, decimals: weatherDecimals))"
         )!
-        let data = try await fetch(url)
+        let data = try await fetch(url, .forecast)
         return try JSONDecoder().decode(Forecast.self, from: data)
     }
 
@@ -29,7 +32,7 @@ enum WatchAPI {
         let url = URL(
             string: "\(serverURL)/api/alerts?lat=\(round(lat, decimals: pointDecimals))&lon=\(round(lon, decimals: pointDecimals))"
         )!
-        let data = try await fetch(url)
+        let data = try await fetch(url, .alerts)
         let envelope = try JSONDecoder().decode(AlertsEnvelope.self, from: data)
         return envelope.features.map { $0.properties }
     }
@@ -37,23 +40,18 @@ enum WatchAPI {
     static func fetchLatestRadarFrame() async throws -> WatchRadarFrame {
         let server = serverURL  // once: the frame's tiles must come from the server that listed it
         let url = URL(string: "\(server)/api/manifest.json")!
-        let data = try await fetch(url)
+        let data = try await fetch(url, .manifest)
         guard let frame = try RadarFrame.latest(inManifest: data) else {
             throw WatchAPIError.radarUnavailable
         }
         return WatchRadarFrame(frame: frame, palette: frame.palette, server: server)
     }
 
-    private static func fetch(_ url: URL) async throws -> Data {
+    private static func fetch(_ url: URL, _ operation: RadarTiming.Operation) async throws -> Data {
         var request = URLRequest(url: url)
         request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
-        return try await fetch(request)
-    }
-
-    private static func fetch(_ request: URLRequest) async throws -> Data {
-        var request = request
         request.timeoutInterval = 15
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await RadarTiming.data(for: request, client: .watchos, operation: operation)
         guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
             throw WatchAPIError.invalidResponse
         }

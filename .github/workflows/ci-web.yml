@@ -66,7 +66,7 @@ jobs:
           bun run build:symbols
           source ../frontend/scripts/glitchtip.sh web
           if [[ "${SENTRY_URL:-}" != "https://glitchtip.vanillax.me/" || -z "${SENTRY_AUTH_TOKEN:-}" ]]; then
-            echo "::warning::GlitchTip upload token missing on the Mac. Skipping web source maps."
-            exit 0
+            echo "::error::GlitchTip upload token missing on the Mac."
+            exit 1
           fi
           SENTRY_ALLOW_FAILURE=false bun node_modules/@sentry/cli/bin/sentry-cli sourcemaps upload dist/assets

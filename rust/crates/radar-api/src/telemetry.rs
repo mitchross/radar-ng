@@ -111,8 +111,10 @@ async fn performance(State(state): State<AppState>, req: Request) -> StatusCode 
     let Ok(report) = serde_json::from_slice::<Report>(&body) else {
         return StatusCode::BAD_REQUEST;
     };
-    if !matches!(report.platform.as_str(), "ios" | "android" | "web")
-        || !(1..=24).contains(&report.samples.len())
+    if !matches!(
+        report.platform.as_str(),
+        "ios" | "android" | "web" | "watchos" | "carplay" | "widget"
+    ) || !(1..=24).contains(&report.samples.len())
         || !report.samples.iter().all(Timing::valid)
     {
         return StatusCode::BAD_REQUEST;

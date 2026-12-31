@@ -16,6 +16,7 @@ struct RadarShared: Decodable {
         let at: Double?
     }
 
+    let performanceEnabled: Bool?
     let serverUrl: String
     let palette: String
     /// "fahrenheit" or "celsius"; the forecast API always returns Fahrenheit. Absent from older phones.

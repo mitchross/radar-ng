@@ -36,7 +36,10 @@ final class WatchStore: NSObject, ObservableObject, CLLocationManagerDelegate {
         guard !isLoading else { pendingRefresh = true; return }
         isLoading = true
         isRadarLoading = true
+        let timing = RadarTiming(.watchos, .frame)
+        var outcome = RadarTiming.Outcome.cancelled
         defer {
+            timing?.finish(Task.isCancelled ? .cancelled : outcome)
             isLoading = false
             isRadarLoading = false
             if pendingRefresh {
@@ -76,6 +79,7 @@ final class WatchStore: NSObject, ObservableObject, CLLocationManagerDelegate {
             self.alerts = []
             alertErrorMessage = "Alerts unavailable"
         }
+        outcome = errorMessage == nil && alertErrorMessage == nil && radarErrorMessage == nil ? .ok : .error
     }
 
     /// A city chosen on the iPhone, else this Watch's fix, else the iPhone's

@@ -265,6 +265,16 @@ async fn performance_accepts_only_bounded_timings_and_never_relays_them() {
         status(&server, post_sample(valid.clone())).await.0,
         StatusCode::NO_CONTENT
     );
+    for platform in ["watchos", "carplay", "widget"] {
+        let report = serde_json::json!({"platform":platform, "samples":[
+            {"operation":"manifest","ms":87,"outcome":"ok"},
+            {"operation":"tile","ms":121,"outcome":"error"}
+        ]});
+        assert_eq!(
+            status(&server, post_sample(report)).await.0,
+            StatusCode::NO_CONTENT
+        );
+    }
     let disabled = app(&dir, |_| {});
     assert_eq!(
         status(&disabled, post_sample(valid.clone())).await.0,

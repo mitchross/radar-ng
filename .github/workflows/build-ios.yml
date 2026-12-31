@@ -48,6 +48,15 @@ jobs:
       run:
         working-directory: frontend
     steps:
+      - name: Preserve the previous Xcode symbols before checkout cleans the workspace
+        if: github.repository == 'mitchross/radar-ng'
+        working-directory: ${{ github.workspace }}
+        run: |
+          previous=frontend/ios/build/app.xcarchive/dSYMs
+          if [[ -d "$previous" ]]; then
+            cp -R "$previous" "$RUNNER_TEMP/previous-dsyms"
+          fi
+
       - uses: actions/checkout@v7
 
       # Idle sleep drops the runner mid-build. The runner kills this when the job ends.
@@ -64,14 +73,16 @@ jobs:
       - name: Install locked dependencies
         run: bun install --frozen-lockfile
 
-      # Plain swiftc on the Mac, no simulator. RadarShared.swift is what WatchAPI and RadarAPI read.
+      # Plain swiftc on the Mac, no simulator.
       - name: Swift checks
         run: |
+          swiftc -parse-as-library targets/_shared/*.swift tests/TimingChecks.swift -o "$RUNNER_TEMP/timing-checks"
+          "$RUNNER_TEMP/timing-checks"
           swiftc targets/watch/WatchAPI.swift targets/watch/WatchForecastPresentation.swift \
-            targets/_shared/RadarShared.swift tests/watch/PresentationChecks.swift -o "$RUNNER_TEMP/presentation-checks"
+            targets/_shared/*.swift tests/watch/PresentationChecks.swift -o "$RUNNER_TEMP/presentation-checks"
           "$RUNNER_TEMP/presentation-checks"
           swiftc -parse-as-library targets/carplay/RadarRouteProgress.swift targets/carplay/RadarAPI.swift \
-            targets/_shared/RadarShared.swift tests/carplay/RouteProgressChecks.swift -o "$RUNNER_TEMP/route-progress-checks"
+            targets/_shared/*.swift tests/carplay/RouteProgressChecks.swift -o "$RUNNER_TEMP/route-progress-checks"
           "$RUNNER_TEMP/route-progress-checks"
           swiftc -parse-as-library targets/carplay/RadarMapViewport.swift targets/_shared/RadarShared.swift \
             tests/carplay/MapViewportChecks.swift -o "$RUNNER_TEMP/map-viewport-checks"
@@ -80,8 +91,9 @@ jobs:
       - name: Prebuild native project
         run: |
           source ./scripts/glitchtip.sh
-          if [[ -n "${EXPO_PUBLIC_GLITCHTIP_DSN:-}" && -z "${SENTRY_AUTH_TOKEN:-}" ]]; then
-            echo "::warning::GlitchTip upload token missing on the Mac. This build will lack symbols."
+          if [[ "$GITHUB_REPOSITORY" == "mitchross/radar-ng" ]]; then
+            : "${EXPO_PUBLIC_GLITCHTIP_DSN:?Missing upstream GlitchTip configuration}"
+            python3 scripts/ios-symbols.py --recover
           fi
           bunx expo prebuild --platform ios --clean --no-install
 
@@ -106,7 +118,16 @@ jobs:
           EXPORT_OPTIONS: ../ExportOptions.plist
         run: |
           source ../scripts/glitchtip.sh
+          if [[ "$GITHUB_REPOSITORY" == "mitchross/radar-ng" ]]; then
+            export SENTRY_DISABLE_XCODE_DEBUG_UPLOAD=true
+          fi
           ~/bin/ios-build "$SCHEME" build
+
+      - name: Verify archived app, Watch, widget and MapLibre symbols in GlitchTip
+        if: github.repository == 'mitchross/radar-ng'
+        run: |
+          source ./scripts/glitchtip.sh
+          SENTRY_ALLOW_FAILURE=false python3 scripts/ios-symbols.py
 
       - uses: actions/upload-artifact@v7
         with:
