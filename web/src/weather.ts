@@ -4,6 +4,7 @@
  */
 
 import { operationFor, timings } from "./timings";
+import type { Readout } from "./shared/timings";
 import { getCumulusCondition, type CumulusCondition } from "./shared/conditions";
 import { DEFAULT_FORECAST_MODEL, type ForecastModelId } from "./shared/forecastModels";
 import type { MarineResponse, TideResponse } from "./shared/marine";
@@ -82,12 +83,12 @@ export interface Alert {
   senderName?: string | null;
 }
 
-export async function json<T>(url: string, signal?: AbortSignal): Promise<T> {
+export async function json<T>(url: string, signal?: AbortSignal, readout?: Readout): Promise<T> {
   return timings.measure(operationFor(url), async request => {
     const res = await request(url, { signal });
     if (!res.ok) throw new Error(`${url}: ${res.status}`);
     return (await res.json()) as T;
-  });
+  }, readout);
 }
 
 const round = (v: number, dp: number) => Number(v.toFixed(dp));
@@ -241,12 +242,13 @@ export async function readPoint(
   lon: number,
   /** Filled with the inspector note (ice, or ECCC seeing on the stargazing layer) when the server gives one. */
   detail?: { note?: string | null },
+  readout?: Readout,
 ): Promise<number | null> {
   const la = round(lat, 3);
   const lo = round(lon, 3);
   if (isNoPaletteProxyLayer(layer)) return null;
   if (layer === "radar" && source === "nowcast") {
-    const body = await json<{ points: { timestamp: string; dbz: number | null }[] }>(`/api/nowcast/${la}/${lo}`);
+    const body = await json<{ points: { timestamp: string; dbz: number | null }[] }>(`/api/nowcast/${la}/${lo}`, undefined, readout);
     const at = Date.parse(timestamp);
     return body.points.find((p) => Date.parse(p.timestamp) === at)?.dbz ?? null;
   }
@@ -256,6 +258,7 @@ export async function readPoint(
       : layer;
   const body = await json<{ ok: boolean; value: number | null; precip_class?: string }>(
     `/api/inspect/${inspectLayer}/${encodeURIComponent(timestamp)}/${la}/${lo}`,
+    undefined, readout,
   );
   if (detail) detail.note = layer === STARGAZING_LAYER.id ? skyQualityNote(body) : precipClassNote(body);
   return body.ok ? body.value : null;

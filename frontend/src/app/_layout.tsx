@@ -112,7 +112,17 @@ export default function RootLayout() {
     const sub = AppState.addEventListener("change", (state) => {
       if (state === "background") timings.flush();
     });
-    return () => sub.remove();
+    const memory = AppState.addEventListener("memoryWarning", () => timings.mark("memory"));
+    const unsubscribe = useWeatherStore.subscribe((state, previous) => {
+      if (state.serverUrl !== previous.serverUrl) timings.clear();
+      else if (state.mapStyle !== previous.mapStyle || state.activeLayer !== previous.activeLayer ||
+        state.currentFrameIndex !== previous.currentFrameIndex) timings.mark("source");
+    });
+    return () => {
+      unsubscribe();
+      memory.remove();
+      sub.remove();
+    };
   }, []);
 
   return (

@@ -3,6 +3,7 @@
  * interpolated layer value at a point.
  */
 import type { LayerType } from "../types/weather";
+import type { Readout } from "../../../web/src/shared/timings";
 import { PRECISION, roundCoords } from "./coordinates";
 import { recordSpanError, trace } from "./telemetry";
 import { fetchRadarNowcast, fetchWithTimeout } from "./api";
@@ -33,6 +34,7 @@ interface InspectOptions {
   lat: number;
   lon: number;
   signal?: AbortSignal;
+  readout?: Readout;
 }
 
 /** `layer` may also be the GFS grids behind long-range radar/model frames. */
@@ -76,6 +78,7 @@ export async function inspectPoint(
       "inspector.layer": opts.layer,
       "inspector.timestamp": opts.timestamp,
     },
+    opts.readout,
   );
 }
 
@@ -110,7 +113,7 @@ export async function inspectFrame(
   const source = inspectSourceFor(opts.layer, opts.frameSource);
   if (source !== "nowcast") return inspectPoint({ ...opts, layer: source });
   try {
-    const series = await fetchRadarNowcast(opts.serverUrl, opts.lat, opts.lon, opts.signal);
+    const series = await fetchRadarNowcast(opts.serverUrl, opts.lat, opts.lon, opts.signal, opts.readout);
     const at = Date.parse(opts.timestamp);
     const point = series.points.find((p) => Date.parse(p.timestamp) === at);
     if (point && point.dbz != null) return { ok: true, value: point.dbz, unit: "dBZ", source: "grid" };

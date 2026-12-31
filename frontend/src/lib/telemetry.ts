@@ -17,7 +17,7 @@ import {
 import { logs, SeverityNumber } from "@opentelemetry/api-logs";
 
 import { operationFor, timings } from "./timings";
-import type { TimedFetch } from "../../../web/src/shared/timings";
+import type { Readout, TimedFetch } from "../../../web/src/shared/timings";
 import Constants from "expo-constants";
 import { Platform } from "react-native";
 import {
@@ -99,12 +99,12 @@ export async function trace<T>(
   name: string,
   fn: (span: Span, request: TimedFetch) => Promise<T>,
   attributes?: TelemetryAttributes,
+  readout?: Readout,
 ): Promise<T> {
   const span = tracer.startSpan(name, { attributes: privacySafeAttributes(attributes) });
   try {
     return await timings.measure(operationFor(name), request =>
-      context.with(otelTrace.setSpan(context.active(), span), () => fn(span, request)),
-    );
+      context.with(otelTrace.setSpan(context.active(), span), () => fn(span, request)), readout);
   } catch (err) {
     // Free-form exception messages/stacks can contain request URLs and exact
     // coordinates. Export a bounded error type instead.

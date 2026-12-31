@@ -150,7 +150,10 @@ export function WeatherMap({
         }}
         touchPitch={allowPitch}
         onRegionIsChanging={trackCameraContinuously ? handleRegionChange : undefined}
-        onRegionDidChange={handleRegionChange}
+        onRegionDidChange={event => {
+          timings.mark("move");
+          handleRegionChange(event);
+        }}
       >
         <Camera
           ref={cameraRef}
@@ -193,7 +196,10 @@ export function WeatherMap({
           <>
             <View style={styles.zoomDivider} />
             <Pressable
-              onPress={() => Alert.alert("Map credits", mapCreditsFor(styleDocument, mapStyle === "satellite"))}
+              onPress={() => {
+                timings.mark("credits");
+                Alert.alert("Map credits", mapCreditsFor(styleDocument, mapStyle === "satellite"));
+              }}
               style={({ pressed }) => [styles.zoomBtn, pressed && styles.zoomBtnPressed]}
               accessibilityRole="button"
               accessibilityLabel="Map credits"
