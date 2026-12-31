@@ -1,0 +1,31 @@
+appId: ${APP_ID}
+name: map credits after pinning a point during playback
+---
+- runFlow:
+    when:
+      platform: iOS
+    commands:
+      - launchApp:
+          clearState: true
+          permissions:
+            all: deny
+      - runFlow: common/dismiss-system-prompts.yaml
+      - runFlow:
+          file: common/open-tab.yaml
+          env:
+            TAB: Radar
+      - extendedWaitUntil:
+          visible: "Play radar animation"
+          timeout: 30000
+      - repeat:
+          times: 3
+          commands:
+            - tapOn: "Play radar animation"
+            - assertVisible: "Pause radar animation"
+            - tapOn:
+                point: "50%,40%"
+            - assertVisible: "Clear inspected point"
+            - tapOn: "Map credits"
+            - tapOn: "OK"
+            - tapOn: "Clear inspected point"
+            - assertVisible: "Play radar animation"

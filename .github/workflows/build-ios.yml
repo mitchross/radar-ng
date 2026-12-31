@@ -14,7 +14,7 @@ on:
   workflow_dispatch:
     inputs:
       diagnose_credits:
-        description: Run iOS simulator memory diagnostics instead of building an IPA
+        description: Exercise map credits on iPhone and iPad simulators instead of building an IPA
         type: boolean
         default: false
       scheme:
@@ -46,12 +46,33 @@ jobs:
     runs-on: [self-hosted, ios]
     timeout-minutes: 40
     steps:
-      - name: Check simulator tools
+      - uses: actions/checkout@v7
+        with:
+          path: credits-test
+          persist-credentials: false
+      - name: Verify map taps and credits without signing or uploading
+        working-directory: credits-test/frontend
+        env:
+          MAESTRO_FLOW: .maestro/08-map-credits.yaml
+          EXPO_PUBLIC_PERFORMANCE_ENABLED: '0'
+          EXPO_PUBLIC_TELEMETRY_ENABLED: '0'
+          EXPO_PUBLIC_GLITCHTIP_DSN: ''
+          SENTRY_DISABLE_AUTO_UPLOAD: 'true'
         run: |
-          xcodebuild -version
-          xcrun simctl list runtimes | grep '^iOS'
-          command -v maestro >/dev/null && echo "Maestro available"
-          df -g "$RUNNER_TEMP" | awk 'NR == 2 {print $4 " GiB free"}'
+          set -euo pipefail
+          nohup caffeinate -is -t 2400 >/dev/null 2>&1 &
+          export QA_OUTPUT="$RUNNER_TEMP/credits"
+          export SIMULATOR_UDID
+          for model in 'iPhone 16 Pro' 'iPad Pro 11-inch (M4)'; do
+            echo "Checking $model"
+            SIMULATOR_UDID=$(xcrun simctl create "Radar credits $GITHUB_RUN_ID" "$model")
+            trap 'xcrun simctl delete "$SIMULATOR_UDID"' EXIT
+            bash scripts/test-ios-simulator.sh
+            xcrun simctl shutdown "$SIMULATOR_UDID"
+            xcrun simctl delete "$SIMULATOR_UDID"
+            trap - EXIT
+            export SKIP_BUILD=1
+          done
 
   ipa:
     if: github.event_name == 'push' || !inputs.diagnose_credits
