@@ -173,7 +173,17 @@ Symbols alone cannot collect crashes from standalone Watch and widget processes.
 Open GlitchTip Performance to compare transactions such as `ios / tile`, `android / map` and `web / paint`.
 For requests, the first phase measures time until fetch returns. The second includes reading and processing the response body.
 Neither phase isolates network time. Match the trace ID in Grafana to check server time.
-Use Grafana for the full set of reported samples. GlitchTip receives a rate-limited subset.
+GlitchTip limits transaction volume. Grafana shows the request samples that the API accepts.
+
+For slow map taps, open `ios / readout`, `android / readout` or `web / readout` in GlitchTip.
+These transactions measure from the tap or hold handler to the next frame callback after the point result updates.
+Check the wait before the request, fetch, response processing and time to that callback.
+The callback estimates display time. It cannot confirm when pixels reached the screen.
+Match the trace ID to the inspect or nowcast request in Grafana.
+
+For crashes, expand the `radar` context in the GlitchTip event when available.
+Read the numbered entries in order. They can show a map gesture, request ID, frame changes, memory warning or credits action.
+Use the timestamps to check how close those events were to the crash.
 
 The upstream web build sends errors to the same origin only on `radar.vanillax.me`.
 The trusted Mac runner regenerates hidden maps on master pushes with the same Bun runtime and analytics

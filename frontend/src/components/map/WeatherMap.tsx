@@ -7,12 +7,13 @@ import {
   type ViewStateChangeEvent,
 } from "@maplibre/maplibre-react-native";
 import { Children, isValidElement, useEffect, useEffectEvent, useMemo, useRef } from "react";
-import { Pressable, StyleSheet, View, type NativeSyntheticEvent } from "react-native";
+import { Alert, Platform, Pressable, StyleSheet, View, type NativeSyntheticEvent } from "react-native";
 import { SymbolView } from "expo-symbols";
 import { useIsFocused } from "expo-router";
 import { useWeatherStore } from "../../stores/useWeatherStore";
 import { timings } from "../../lib/timings";
 import { DEFAULTS } from "../../lib/constants";
+import { mapCreditsFor } from "../../lib/basemapStyle";
 import { useBasemapStyle } from "../../hooks/useBasemapStyle";
 import { useMapChromeInsets } from "../../hooks/useMapChromeInsets";
 import { MapChromeSurface } from "../ui/MapChromeSurface";
@@ -65,7 +66,7 @@ export function WeatherMap({
   // Mirror current camera zoom so the +/- buttons can clamp without round-tripping.
   const zoomRef = useRef<number>(initialZoom);
 
-  const { style: patchedStyle } = useBasemapStyle(serverUrl, mapStyle);
+  const { style: patchedStyle, document: styleDocument } = useBasemapStyle(serverUrl, mapStyle);
 
   const centerCoord = useMemo<[number, number]>(
     () => [
@@ -140,7 +141,7 @@ export function WeatherMap({
         onDidFinishLoadingMap={() => finishMapLoad(true)}
         onDidFailLoadingMap={() => finishMapLoad(false)}
         logo={false}
-        attribution={true}
+        attribution={Platform.OS !== "ios"}
         attributionPosition={{ bottom: chrome.aboveTimeline + 8, left: chrome.left }}
         onLongPress={handleLongPress}
         onPress={(event) => {
@@ -149,7 +150,10 @@ export function WeatherMap({
         }}
         touchPitch={allowPitch}
         onRegionIsChanging={trackCameraContinuously ? handleRegionChange : undefined}
-        onRegionDidChange={handleRegionChange}
+        onRegionDidChange={event => {
+          timings.mark("move");
+          handleRegionChange(event);
+        }}
       >
         <Camera
           ref={cameraRef}
@@ -162,7 +166,7 @@ export function WeatherMap({
         {Children.toArray(children).filter(isValidElement)}
       </Map>
 
-      {/* Manual zoom controls. Pinch still works, this is for one-handed use. */}
+      {/* Keep controls clear of the pinned point readout. */}
       <MapChromeSurface
         style={[styles.zoomWrap, { right: chrome.right, bottom: chrome.aboveTimeline }]}
         fallbackStyle={styles.zoomFill}
@@ -188,6 +192,22 @@ export function WeatherMap({
         >
           <SymbolView name={{ ios: "minus", android: "remove" }} size={18} tintColor={ZOOM_ICON} weight="semibold" />
         </Pressable>
+        {Platform.OS === "ios" && (
+          <>
+            <View style={styles.zoomDivider} />
+            <Pressable
+              onPress={() => {
+                timings.mark("credits");
+                Alert.alert("Map credits", mapCreditsFor(styleDocument, mapStyle === "satellite"));
+              }}
+              style={({ pressed }) => [styles.zoomBtn, pressed && styles.zoomBtnPressed]}
+              accessibilityRole="button"
+              accessibilityLabel="Map credits"
+            >
+              <SymbolView name="info.circle" size={20} tintColor={ZOOM_ICON} weight="semibold" />
+            </Pressable>
+          </>
+        )}
       </MapChromeSurface>
     </View>
   );

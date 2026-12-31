@@ -147,6 +147,10 @@ Official iOS, Android and web clients also send selected timings to the same sel
 Each client sends at most one transaction per operation every ten seconds and 20 transactions per minute.
 Transactions contain fixed operation names, outcomes, timing phases, build information and random trace IDs.
 The app's performance setting and the web analytics preference also control these transactions.
+With performance and crash reporting enabled, a crash can include a snapshot of recent map actions.
+Each update keeps up to 16 events from the preceding 20 seconds.
+These events include timestamps, fixed action names, durations and random trace IDs.
+They exclude coordinates, screen contents and URLs. A trace ID can link to the access logs described above.
 
 Additional SDK diagnostics are opt-in and
 inert unless `EXPO_PUBLIC_TELEMETRY_ENABLED=1` is set at build time, and then goes only to the

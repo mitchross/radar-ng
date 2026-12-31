@@ -1,0 +1,9 @@
+appId: ${APP_ID}
+---
+- assertVisible: "Clear inspected point"
+- assertVisible: "Play radar animation"
+- tapOn: "Map credits"
+- tapOn: "OK"
+- tapOn: "Clear inspected point"
+- assertNotVisible: "Clear inspected point"
+- assertVisible: "Play radar animation"

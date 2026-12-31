@@ -5,7 +5,7 @@
  * temperature/wind, shows "—" otherwise.
  */
 import { View, Text, StyleSheet, Pressable } from "react-native";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Marker } from "@maplibre/maplibre-react-native";
 import { useWeatherStore } from "../../stores/useWeatherStore";
 import { DEFAULTS, MAP_CHROME_MAX_FONT_SCALE } from "../../lib/constants";
@@ -16,6 +16,7 @@ import type { LayerType } from "../../types/weather";
 import { useMapChromeInsets } from "../../hooks/useMapChromeInsets";
 import { useNow } from "../../hooks/useNow";
 import { PointOutlooks } from "../map/PointOutlooks";
+import type { Readout } from "../../../../web/src/shared/timings";
 
 const LAYER_LABEL: Record<LayerType, string> = {
   radar: "RADAR",
@@ -67,6 +68,7 @@ const INSPECT_DEBOUNCE_MS = 300;
 export interface PinnedPoint {
   lat: number;
   lon: number;
+  readout?: Readout;
 }
 
 export interface InspectResult {
@@ -88,8 +90,8 @@ export function useInspectReading(pinned: PinnedPoint | null): InspectResult {
 
   // Each reading remembers the pin it belongs to, so a new or cleared pin
   // never shows a stale value, and no effect has to reset state.
-  const [result, setResult] = useState<{ pin: PinnedPoint; reading: InspectReading | null } | null>(null);
-  const [pendingRequest, setPendingRequest] = useState<string | null>(null);
+  const [result, setResult] = useState<{ pin: PinnedPoint; key: string; reading: InspectReading } | null>(null);
+  const requestedPin = useRef<PinnedPoint | null>(null);
 
   // The timestamp only matters with a pin and paused playback; selecting null
   // otherwise keeps the marker from re-rendering on every tick.
@@ -113,7 +115,7 @@ export function useInspectReading(pinned: PinnedPoint | null): InspectResult {
     if (!pinned || !requestKey || !frameTimestamp) return;
     const ctrl = new AbortController();
     const timer = setTimeout(() => {
-      setPendingRequest(requestKey);
+      requestedPin.current = pinned;
       inspectFrame({
         serverUrl,
         layer: activeLayer,
@@ -122,26 +124,29 @@ export function useInspectReading(pinned: PinnedPoint | null): InspectResult {
         lat: pinned.lat,
         lon: pinned.lon,
         signal: ctrl.signal,
-      })
-        .then((r) => {
-          if (!ctrl.signal.aborted) setResult({ pin: pinned, reading: r });
-        })
-        .finally(() => {
-          if (!ctrl.signal.aborted) setPendingRequest(null);
-        });
-    }, INSPECT_DEBOUNCE_MS);
+        readout: pinned.readout,
+      }).then((reading) => {
+        if (!ctrl.signal.aborted) setResult({ pin: pinned, key: requestKey, reading });
+      });
+    }, requestedPin.current === pinned ? INSPECT_DEBOUNCE_MS : 0);
     return () => {
       clearTimeout(timer);
       ctrl.abort();
     };
   }, [pinned, requestKey, activeLayer, frameSource, frameTimestamp, serverUrl]);
 
-  const reading = result && result.pin === pinned ? result.reading : null;
-  const loading = requestKey !== null && pendingRequest === requestKey;
+  const reading = result?.pin === pinned && (isPlaying || result.key === requestKey) ? result.reading : null;
+  const loading = requestKey !== null && !reading;
+  useEffect(() => {
+    const timing = pinned?.readout;
+    if (!timing || !reading || isPlaying) return;
+    const frame = requestAnimationFrame(() => timing.finish());
+    return () => cancelAnimationFrame(frame);
+  }, [pinned, reading, isPlaying]);
   return {
     readout: loading ? "…" : reading ? formatReading(activeLayer, reading) : "\u2014",
     // "N/A" only once a fetch for this pin came back empty, not while waiting.
-    sourceLabel: reading?.source === "grid" ? "Grid" : result?.pin === pinned && !loading ? "N/A" : "",
+    sourceLabel: reading?.source === "grid" ? "Grid" : reading ? "N/A" : "",
     layerLabel:
       (frameSource && frameTimestamp
         ? forecastTitle(frameSource, Math.floor(Date.parse(frameTimestamp) / 1000), Math.floor(now / 1000))

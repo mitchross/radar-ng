@@ -1,4 +1,4 @@
-import type { TimedFetch } from "../../../web/src/shared/timings";
+import type { Readout, TimedFetch } from "../../../web/src/shared/timings";
 import { SELF_HOSTED } from "./constants";
 import { PRECISION, roundCoords } from "./coordinates";
 import { trace } from "./telemetry";
@@ -194,6 +194,7 @@ export async function fetchRadarNowcast(
   lat: number,
   lon: number,
   signal?: AbortSignal,
+  readout?: Readout,
 ): Promise<RadarNowcastResponse> {
   const { lat: rLat, lon: rLon } = roundCoords(lat, lon, PRECISION.WEATHER);
   return trace(
@@ -207,6 +208,7 @@ export async function fetchRadarNowcast(
       span.setAttribute("radar.nowcast.status", body.status);
       return body;
     },
+    undefined, readout,
   );
 }
 

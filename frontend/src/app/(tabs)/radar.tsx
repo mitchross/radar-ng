@@ -59,6 +59,7 @@ import { MapOptionsSheet } from "../../components/map/MapOptionsSheet";
 import { ReplayBanner } from "../../components/map/ReplayBanner";
 import { FamousStormsSheet } from "../../components/map/FamousStormsSheet";
 import { EyedropperPin, InspectorPanel, useInspectReading, type PinnedPoint } from "../../components/inspector/Eyedropper";
+import { timings } from "../../lib/timings";
 import { useManifest } from "../../hooks/useManifest";
 import { useMapChromeInsets } from "../../hooks/useMapChromeInsets";
 import { useAlerts } from "../../hooks/useAlerts";
@@ -188,13 +189,13 @@ export default function RadarScreen() {
         onPress={(lat, lon) => {
           if (replaying) return;
           setIsPlaying(false);
-          setPinned({ lat, lon });
+          setPinned({ lat, lon, readout: timings.beginReadout() });
         }}
         onLongPress={(lat, lon) => {
           if (replaying) return;
           // Readings load only while paused, so pinning a point stops the loop.
           setIsPlaying(false);
-          setPinned({ lat, lon });
+          setPinned({ lat, lon, readout: timings.beginReadout("hold") });
         }}
         trackCameraContinuously={windParticlesOn || packed != null}
         allowPitch={packed == null}

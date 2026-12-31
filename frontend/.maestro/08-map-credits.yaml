@@ -1,0 +1,38 @@
+appId: ${APP_ID}
+name: map credits after pinning a point during playback
+---
+- runFlow:
+    when:
+      platform: iOS
+    commands:
+      - launchApp:
+          clearState: true
+          permissions:
+            all: deny
+      - runFlow: common/dismiss-system-prompts.yaml
+      - runFlow:
+          file: common/open-tab.yaml
+          env:
+            TAB: Radar
+      - extendedWaitUntil:
+          visible: "Play radar animation"
+          timeout: 30000
+      - assertVisible: "Map credits"
+      - extendedWaitUntil:
+          visible:
+            id: "radar-close-(ready|fallback)"
+          timeout: 30000
+      # A cleared marker stays mounted at its last position.
+      - tapOn: "Play radar animation"
+      - assertVisible: "Pause radar animation"
+      - longPressOn:
+          point: "38%,54%"
+      - runFlow: common/check-pinned-credits.yaml
+      - tapOn: "Play radar animation"
+      - assertVisible: "Pause radar animation"
+      - tapOn:
+          point: "62%,46%"
+      - runFlow: common/check-pinned-credits.yaml
+      - tapOn:
+          point: "32%,43%"
+      - runFlow: common/check-pinned-credits.yaml

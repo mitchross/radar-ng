@@ -13,6 +13,10 @@ on:
       - '.github/workflows/build-ios.yml'
   workflow_dispatch:
     inputs:
+      diagnose_credits:
+        description: Exercise map credits on iPhone and iPad simulators instead of building an IPA
+        type: boolean
+        default: false
       scheme:
         description: Xcode scheme
         required: true
@@ -37,7 +41,46 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  credits:
+    if: github.event_name == 'workflow_dispatch' && inputs.diagnose_credits && github.repository == 'mitchross/radar-ng'
+    runs-on: [self-hosted, ios]
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: credits-test
+          persist-credentials: false
+      - name: Verify map taps and credits without signing or uploading
+        working-directory: credits-test/frontend
+        env:
+          MAESTRO_FLOW: .maestro/08-map-credits.yaml
+          EXPO_PUBLIC_PERFORMANCE_ENABLED: '0'
+          EXPO_PUBLIC_TELEMETRY_ENABLED: '0'
+          EXPO_PUBLIC_GLITCHTIP_DSN: ''
+          SENTRY_DISABLE_AUTO_UPLOAD: 'true'
+        run: |
+          set -euo pipefail
+          nohup caffeinate -is -t 2400 >/dev/null 2>&1 &
+          export QA_OUTPUT="$RUNNER_TEMP/credits"
+          export SIMULATOR_UDID
+          for model in 'iPhone 16 Pro' 'iPad Pro 11-inch (M4)'; do
+            echo "Checking $model"
+            SIMULATOR_UDID=$(xcrun simctl create "Radar credits $GITHUB_RUN_ID" "$model")
+            trap 'xcrun simctl delete "$SIMULATOR_UDID"' EXIT
+            if ! bash scripts/test-ios-simulator.sh; then
+              maestro --device "$SIMULATOR_UDID" hierarchy 2>/dev/null |
+                grep -Eo 'radar-close-[a-z]+|Play radar animation|Pause radar animation|Map credits|Clear inspected point|at pinned point|Close radar|Close map options|Full details|Zoom in|Zoom out' | sort -u || true
+              grep -Eho 'longPressOn|longPress|[0-9]+%,[0-9]+%|Clear inspected point|Map credits|Play radar animation|Pause radar animation' "$QA_OUTPUT"/maestro/commands-*.json | tail -24 || true
+              exit 1
+            fi
+            xcrun simctl shutdown "$SIMULATOR_UDID"
+            xcrun simctl delete "$SIMULATOR_UDID"
+            trap - EXIT
+            export SKIP_BUILD=1
+          done
+
   ipa:
+    if: github.event_name == 'push' || !inputs.diagnose_credits
     runs-on: [self-hosted, ios]
     timeout-minutes: 60
     env:

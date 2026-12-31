@@ -156,6 +156,9 @@ void serverPalettesReady.then((p) => {
 });
 void initAnalytics();
 window.addEventListener("pagehide", timings.flush);
+window.addEventListener("rng:analytics-changed", () => {
+  if (!analyticsEnabled()) timings.clear();
+});
 if (globalThis.PerformanceObserver?.supportedEntryTypes?.includes("paint")) {
   const paints = new PerformanceObserver(entries => {
     const fcp = entries.getEntriesByName("first-contentful-paint")[0];
@@ -487,6 +490,7 @@ function showCurrentFrame() {
   if (!map || !styleReady || state.seq.length === 0) return;
   const frame = currentFrame();
   if (!frame) return;
+  timings.mark("source");
   overlays?.setFrameTime(frame.time);
   ensurePackedLayer();
   const keep = new Set<string>();
@@ -2635,6 +2639,7 @@ $("sheet-body").addEventListener("change", (e) => {
     void renderNextHour();
   } else if (el.id === "analytics") {
     void setAnalyticsEnabled(el.checked);
+    if (!el.checked) timings.clear();
   } else if (el.id === "tornado-history-toggle") {
     state.tornadoHistory = el.checked;
     store("rng.tornadoHistory", el.checked);
@@ -2727,9 +2732,12 @@ document.addEventListener("keydown", (e) => {
 const popup = map ? new maplibregl.Popup({ closeButton: true, maxWidth: "260px" }) : null;
 let clickSeq = 0;
 if (map && popup && overlays) {
+  map.on("moveend", () => timings.mark("move"));
+  map.on("webglcontextlost", () => timings.mark("contextlost"));
   map.on("click", async (e) => {
     const click = ++clickSeq;
     if (replaying()) return showReplayWarningPopup(e);
+    const readout = timings.beginReadout();
     const outlook = pointOutlookHtml(e.lngLat.lng, e.lngLat.lat);
     const layers = overlays.clickable();
     const hit = layers.length ? map.queryRenderedFeatures(e.point, { layers })[0] : undefined;
@@ -2787,8 +2795,8 @@ if (map && popup && overlays) {
     const { lat, lng } = e.lngLat;
     popup.setLngLat(e.lngLat).setHTML('<div class="readout"><small>Reading…</small></div>').addTo(map);
     const detail: { note?: string | null } = {};
-    const value = await readPoint(state.layer, frame.source, frame.timestamp, lat, lng, detail).catch(() => null);
-    if (click !== clickSeq) return; // a newer click owns the popup now
+    const value = await readPoint(state.layer, frame.source, frame.timestamp, lat, lng, detail, readout).catch(() => null);
+    if (click !== clickSeq || !popup.isOpen()) return;
     track("point_inspected", { layer: state.layer, source: frame.source, has_value: value != null });
     const title = forecastTitle(frame.source, frame.time, nowSec()) ?? SOURCE_TITLE[frame.source] ?? (LAYERS.find((l) => l.id === state.layer)?.name ?? severeLayer(state.layer)?.name ?? winterLayer(state.layer)?.name ?? "").toUpperCase();
     let text = "No data here";
@@ -2809,6 +2817,9 @@ if (map && popup && overlays) {
       else text = `${value.toFixed(1)}`;
     }
     popup.setHTML(`<div class="readout"><b>${title}</b><div class="v">${text}</div><small>${lat.toFixed(3)}, ${lng.toFixed(3)}</small></div><div class="outlook-slot">Loading storm risk outlook…</div>`);
+    if (readout) requestAnimationFrame(() => {
+      if (click === clickSeq && popup.isOpen() && !document.hidden) readout.finish();
+    });
     const outlookHtml = await outlook;
     if (click !== clickSeq) return;
     const slot = popup.getElement()?.querySelector(".outlook-slot");
