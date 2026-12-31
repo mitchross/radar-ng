@@ -49,5 +49,5 @@ export function useBasemapStyle(serverUrl: string, mapStyle: MapStyleId) {
 
   const labelFont = useMemo(() => labelFontFor(query.data), [query.data]);
 
-  return { style, labelFont };
+  return { style, labelFont, document: query.data };
 }

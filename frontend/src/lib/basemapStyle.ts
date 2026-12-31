@@ -6,8 +6,30 @@
 export interface StyleDocument {
   glyphs?: string;
   sprite?: string | { id: string; url: string }[];
-  sources?: Record<string, { tiles?: string[]; url?: string }>;
+  sources?: Record<string, { tiles?: string[]; url?: string; attribution?: string }>;
   layers?: { layout?: Record<string, unknown> }[];
+}
+
+/** The iOS native credits sheet can crash while walking live map sources. */
+export function mapCreditsFor(style: StyleDocument | undefined, satellite: boolean): string {
+  const credits = new Set<string>();
+  for (const [id, source] of Object.entries(style?.sources ?? {})) {
+    const html = source?.attribution;
+    const text = typeof html === "string"
+      ? html.replace(/<[^>]*>/g, "").replace(/&copy;/gi, "©").replace(/&amp;/gi, "&").trim()
+      : "";
+    if (text) {
+      credits.add(text);
+    } else if (id === "versatiles-shortbread") {
+      credits.add("VersaTiles · © OpenStreetMap contributors");
+    }
+  }
+  if (!credits.size) {
+    credits.add(satellite ? "USDA, USGS The National Map: Orthoimagery" : "© OpenStreetMap contributors");
+  }
+  const data = [...credits].join("\n");
+  const license = /OpenStreetMap/i.test(data) ? "\nOpen Database License (ODbL)\nopenstreetmap.org/copyright" : "";
+  return `${data}${license}\n\nMapLibre Native`;
 }
 
 const absolute = (value: string, serverUrl: string) =>

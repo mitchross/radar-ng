@@ -1,4 +1,28 @@
-import { absolutizeStyle, DEFAULT_LABEL_FONT, labelFontFor } from "../../src/lib/basemapStyle";
+import { absolutizeStyle, DEFAULT_LABEL_FONT, labelFontFor, mapCreditsFor } from "../../src/lib/basemapStyle";
+
+describe("mapCreditsFor", () => {
+  it("credits the deployed VersaTiles style even without attribution metadata", () => {
+    const text = mapCreditsFor({ sources: { "versatiles-shortbread": {} } }, false);
+    expect(text).toContain("VersaTiles");
+    expect(text).toContain("OpenStreetMap contributors");
+    expect(text).toContain("openstreetmap.org/copyright");
+  });
+
+  it("renders source credits as plain text once, including custom styles", () => {
+    const source = { attribution: '<a href="https://maps.example">Protomaps</a> © <a>OpenStreetMap</a>' };
+    const text = mapCreditsFor({ sources: { base: source, labels: source, extra: { attribution: "A &amp; B" } } }, false);
+    expect(text).toContain("Protomaps © OpenStreetMap\nA & B");
+    expect(text.match(/Protomaps/g)).toHaveLength(1);
+    expect(text).not.toContain("<");
+  });
+
+  it("keeps credits available before an external style loads", () => {
+    expect(mapCreditsFor(undefined, false)).toContain("OpenStreetMap");
+    const imagery = mapCreditsFor(undefined, true);
+    expect(imagery).toContain("USDA, USGS");
+    expect(imagery).not.toContain("OpenStreetMap");
+  });
+});
 
 describe("absolutizeStyle", () => {
   it("rewrites relative tiles, glyphs and sprite onto the server and leaves absolute URLs alone", () => {

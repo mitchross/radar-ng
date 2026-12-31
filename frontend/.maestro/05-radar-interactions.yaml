@@ -23,6 +23,16 @@ name: radar playback styles layers and foreground recovery
       - tapOn: "(48|72)h radar timeline"
       - tapOn: "1h radar timeline"
 - tapOn: "Pause radar animation"
+- runFlow:
+    when:
+      platform: iOS
+    commands:
+      - tapOn:
+          point: "50%,40%"
+      - assertVisible: "Clear inspected point"
+      - tapOn: "Map credits"
+      - tapOn: "OK"
+      - tapOn: "Clear inspected point"
 - tapOn: "Choose radar layer"
 - tapOn: "Dark map style"
 - takeScreenshot: dark-radar

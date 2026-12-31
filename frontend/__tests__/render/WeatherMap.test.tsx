@@ -1,10 +1,10 @@
 import { act, fireEvent, screen } from "@testing-library/react-native";
-import { StyleSheet } from "react-native";
+import { Alert, StyleSheet } from "react-native";
 import { WeatherMap } from "../../src/components/map/WeatherMap";
 import { useWeatherStore } from "../../src/stores/useWeatherStore";
 import { renderWithProviders } from "./helpers";
 
-const mockMapHandlers: { onPress?: (event: any) => void; onLongPress?: (event: any) => void } = {};
+const mockMapHandlers: { onPress?: (event: any) => void; onLongPress?: (event: any) => void; attribution?: boolean } = {};
 
 const mockCamera = { setStop: jest.fn(), fitBounds: jest.fn() };
 
@@ -12,9 +12,8 @@ jest.mock("@maplibre/maplibre-react-native", () => {
   const { forwardRef, useImperativeHandle } = jest.requireActual<typeof import("react")>("react");
   const { View } = jest.requireActual<typeof import("react-native")>("react-native");
   return {
-    Map: forwardRef(function Map({ children, onPress, onLongPress }: { children?: React.ReactNode; onPress?: (event: any) => void; onLongPress?: (event: any) => void }, _ref) {
-      mockMapHandlers.onPress = onPress;
-      mockMapHandlers.onLongPress = onLongPress;
+    Map: forwardRef(function Map({ children, onPress, onLongPress, attribution }: typeof mockMapHandlers & { children?: React.ReactNode }, _ref) {
+      Object.assign(mockMapHandlers, { onPress, onLongPress, attribution });
       return <View testID="map">{children}</View>;
     }),
     Camera: forwardRef(function Camera(_props, ref) {
@@ -31,7 +30,11 @@ jest.mock("expo-router", () => ({
 }));
 
 jest.mock("../../src/hooks/useBasemapStyle", () => ({
-  useBasemapStyle: () => ({ style: { version: 8, sources: {}, layers: [] }, labelFont: ["Noto Sans Regular"] }),
+  useBasemapStyle: () => ({
+    style: "https://maps.example/styles/light.json",
+    document: { sources: { "versatiles-shortbread": {} } },
+    labelFont: ["Noto Sans Regular"],
+  }),
 }));
 
 beforeEach(() => {
@@ -64,6 +67,22 @@ test("zoom controls are labelled buttons with 44-point targets", async () => {
   }
   await fireEvent.press(screen.getByRole("button", { name: "Zoom in" }));
   expect(mockCamera.setStop).toHaveBeenCalledWith({ zoom: 8, duration: 220 });
+});
+
+test("after a map tap, iOS opens credits without MapLibre's native attribution button", async () => {
+  const tap = jest.fn();
+  const alert = jest.spyOn(Alert, "alert").mockImplementation(() => {});
+  try {
+    await renderWithProviders(<WeatherMap onPress={tap} />);
+    await act(async () => mockMapHandlers.onPress?.({ nativeEvent: { lngLat: [-85.5, 43] } }));
+    expect(mockMapHandlers.attribution).toBe(false);
+    const credits = screen.getByRole("button", { name: "Map credits" });
+    await fireEvent.press(credits);
+    expect(alert).toHaveBeenCalledWith("Map credits", expect.stringContaining("VersaTiles"));
+    expect(tap).toHaveBeenCalledTimes(1);
+  } finally {
+    alert.mockRestore();
+  }
 });
 
 test("an alert's area is framed once, then the request is dropped", async () => {
