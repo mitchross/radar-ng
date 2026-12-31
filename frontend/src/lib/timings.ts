@@ -2,6 +2,7 @@ import { uuid } from "expo";
 import { Platform } from "react-native";
 import { timingReporter, type Operation } from "../../../web/src/shared/timings";
 import { SELF_HOSTED } from "./constants";
+import { transaction } from "./crashReporting";
 
 const operations: Record<string, Operation> = {
   "api.fetchSelfHostedManifest": "manifest",
@@ -50,5 +51,5 @@ export const timings = timingReporter(
       clearTimeout(timeout);
     }
   },
-  { uuid: () => uuid.v4(), accepts: url => url.startsWith(SELF_HOSTED.DEFAULT_URL + "/") },
+  { uuid: () => uuid.v4(), accepts: url => url.startsWith(SELF_HOSTED.DEFAULT_URL + "/"), transaction },
 );

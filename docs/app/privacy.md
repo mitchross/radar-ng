@@ -143,6 +143,11 @@ The server exports these spans to the configured collector. The stack logs accep
 The trace ID can link a timing to the corresponding access log, which can include the rounded position described above.
 The web build reports timings to the same origin and respects Do Not Track and the analytics preference.
 
+Official iOS, Android and web clients also send selected timings to the same self-hosted GlitchTip project as crash reports.
+Each client sends at most one transaction per operation every ten seconds and 20 transactions per minute.
+Transactions contain fixed operation names, outcomes, timing phases, build information and random trace IDs.
+The app's performance setting and the web analytics preference also control these transactions.
+
 Additional SDK diagnostics are opt-in and
 inert unless `EXPO_PUBLIC_TELEMETRY_ENABLED=1` is set at build time, and then goes only to the
 app's own stack, which relays it to its collector when `OTLP_UPSTREAM` is set.

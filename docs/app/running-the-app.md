@@ -170,6 +170,11 @@ The Mac keeps pending symbols under `~/.radar-ng/pending-dsyms` and retries them
 It also checks the previous archive and Xcode intermediates for recoverable symbols.
 Symbols alone cannot collect crashes from standalone Watch and widget processes.
 
+Open GlitchTip Performance to compare transactions such as `ios / tile`, `android / map` and `web / paint`.
+For requests, the first phase measures time until fetch returns. The second includes reading and processing the response body.
+Neither phase isolates network time. Match the trace ID in Grafana to check server time.
+Use Grafana for the full set of reported samples. GlitchTip receives a rate-limited subset.
+
 The upstream web build sends errors to the same origin only on `radar.vanillax.me`.
 The trusted Mac runner regenerates hidden maps on master pushes with the same Bun runtime and analytics
 settings as the web image. The public build removes the maps. Keep `build:symbols` output private.

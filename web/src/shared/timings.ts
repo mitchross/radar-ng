@@ -3,9 +3,13 @@ export type Operation = "manifest" | "forecast" | "compare" | "alerts" | "nowcas
   | "marine" | "tides" | "altitude" | "isobars" | "archive" | "briefing" | "explain" | "snow" | "prefetch" | "status" | "other";
 type Outcome = "ok" | "error" | "cancelled";
 type Trace = { traceparent: string; started_ms: number };
-type Sample = { operation: Operation; ms: number; outcome: Outcome } & Partial<Trace>;
+export type Sample = { operation: Operation; ms: number; outcome: Outcome } & Partial<Trace>;
 export type TimedFetch = (url: string, init?: RequestInit) => Promise<Response>;
-type Tracing = { uuid: () => string; accepts: (url: string) => boolean };
+type Tracing = {
+  uuid: () => string;
+  accepts: (url: string) => boolean;
+  transaction?: (platform: "web" | "ios" | "android", sample: Sample, responseMs?: number) => void;
+};
 
 export function timingReporter(
   platform: "web" | "ios" | "android",
@@ -36,17 +40,20 @@ export function timingReporter(
     }
   }
 
-  function record(operation: Operation, elapsed: number, outcome: Outcome = "ok", trace?: Trace) {
+  function record(operation: Operation, elapsed: number, outcome: Outcome = "ok", trace?: Trace, responseMs?: number) {
     if (!active() || !Number.isFinite(elapsed) || elapsed < 0 || elapsed > 300_000) return;
     if (!trace && !hasSpace(operation)) return;
-    samples.push({ operation, ms: Math.round(elapsed), outcome, ...trace });
+    const sample = { operation, ms: Math.round(elapsed), outcome, ...trace };
+    samples.push(sample);
     timer ??= setTimeout(flush, 3000);
+    try { tracing?.transaction?.(platform, sample, responseMs); } catch { /* Diagnostics must never fail a request. */ }
   }
 
   async function measure<T>(operation: Operation, work: (request: TimedFetch) => Promise<T>): Promise<T> {
     const start = performance.now();
     const started_ms = Date.now();
     let trace: Trace | undefined;
+    let responseMs: number | undefined;
     let failed = false;
     const request: TimedFetch = async (url, init) => {
       if (tracing && !trace && active() && hasSpace(operation)) {
@@ -63,15 +70,17 @@ export function timingReporter(
         } catch { /* Missing platform UUID support must never block a request. */ }
       }
       const response = init ? await fetch(url, init) : await fetch(url);
+      responseMs ??= Math.round(performance.now() - start);
       failed = response.status >= 400;
       return response;
     };
     try {
       const result = await work(request);
-      record(operation, performance.now() - start, failed ? "error" : "ok", trace);
+      record(operation, performance.now() - start, failed ? "error" : "ok", trace, responseMs);
       return result;
     } catch (err) {
-      record(operation, performance.now() - start, err instanceof Error && err.name === "AbortError" ? "cancelled" : "error", trace);
+      const cancelled = typeof err === "object" && err !== null && "name" in err && err.name === "AbortError";
+      record(operation, performance.now() - start, cancelled ? "cancelled" : "error", trace, responseMs);
       throw err;
     } finally {
       if (trace) pending--;

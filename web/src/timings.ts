@@ -1,4 +1,5 @@
 import { analyticsEnabled } from "./analytics";
+import { transaction } from "./crashReporting";
 import { timingReporter, type Operation } from "./shared/timings";
 
 export const timings = timingReporter("web", () => import.meta.env.PROD && analyticsEnabled(), body =>
@@ -7,6 +8,7 @@ export const timings = timingReporter("web", () => import.meta.env.PROD && analy
     credentials: "omit", referrerPolicy: "no-referrer", keepalive: true,
   }), {
     uuid: () => crypto.randomUUID(),
+    transaction,
     accepts: url => new URL(url, location.href).origin === location.origin,
   });
 
