@@ -13,6 +13,10 @@ on:
       - '.github/workflows/build-ios.yml'
   workflow_dispatch:
     inputs:
+      diagnose_credits:
+        description: Run iOS simulator memory diagnostics instead of building an IPA
+        type: boolean
+        default: false
       scheme:
         description: Xcode scheme
         required: true
@@ -37,7 +41,20 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  credits:
+    if: github.event_name == 'workflow_dispatch' && inputs.diagnose_credits && github.repository == 'mitchross/radar-ng'
+    runs-on: [self-hosted, ios]
+    timeout-minutes: 40
+    steps:
+      - name: Check simulator tools
+        run: |
+          xcodebuild -version
+          xcrun simctl list runtimes | grep '^iOS'
+          command -v maestro >/dev/null && echo "Maestro available"
+          df -g "$RUNNER_TEMP" | awk 'NR == 2 {print $4 " GiB free"}'
+
   ipa:
+    if: github.event_name == 'push' || !inputs.diagnose_credits
     runs-on: [self-hosted, ios]
     timeout-minutes: 60
     env:
