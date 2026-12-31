@@ -69,7 +69,8 @@ jobs:
             trap 'xcrun simctl delete "$SIMULATOR_UDID"' EXIT
             if ! bash scripts/test-ios-simulator.sh; then
               maestro --device "$SIMULATOR_UDID" hierarchy 2>/dev/null |
-                grep -Eo 'Play radar animation|Pause radar animation|Map credits|Clear inspected point|at pinned point|Close radar|Close map options|Full details|Zoom in|Zoom out' | sort -u || true
+                grep -Eo 'radar-close-[a-z]+|Play radar animation|Pause radar animation|Map credits|Clear inspected point|at pinned point|Close radar|Close map options|Full details|Zoom in|Zoom out' | sort -u || true
+              grep -Eho 'longPressOn|longPress|[0-9]+%,[0-9]+%|Clear inspected point|Map credits|Play radar animation|Pause radar animation' "$QA_OUTPUT"/maestro/commands-*.json | tail -24 || true
               exit 1
             fi
             xcrun simctl shutdown "$SIMULATOR_UDID"

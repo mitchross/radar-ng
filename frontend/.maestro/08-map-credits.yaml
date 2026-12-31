@@ -18,17 +18,21 @@ name: map credits after pinning a point during playback
           visible: "Play radar animation"
           timeout: 30000
       - assertVisible: "Map credits"
-      - repeat:
-          times: 3
-          commands:
-            - tapOn: "Play radar animation"
-            - assertVisible: "Pause radar animation"
-            # Stay clear of the location marker anchored at the center.
-            - tapOn:
-                point: "66%,34%"
-            - assertVisible: "Play radar animation"
-            - assertVisible: "Clear inspected point"
-            - tapOn: "Map credits"
-            - tapOn: "OK"
-            - tapOn: "Clear inspected point"
-            - assertVisible: "Play radar animation"
+      - extendedWaitUntil:
+          visible:
+            id: "radar-close-(ready|fallback)"
+          timeout: 30000
+      # A cleared marker stays mounted at its last position.
+      - tapOn: "Play radar animation"
+      - assertVisible: "Pause radar animation"
+      - longPressOn:
+          point: "38%,54%"
+      - runFlow: common/check-pinned-credits.yaml
+      - tapOn: "Play radar animation"
+      - assertVisible: "Pause radar animation"
+      - tapOn:
+          point: "62%,46%"
+      - runFlow: common/check-pinned-credits.yaml
+      - tapOn:
+          point: "32%,43%"
+      - runFlow: common/check-pinned-credits.yaml
